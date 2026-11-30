@@ -145,9 +145,9 @@ const documentQuittance = (d) => {
 const coordonnees = (c) => {
   if (!c) return '';
   const telephones = [valeurRenseignee(c.Mobile), valeurRenseignee(c.Telephone)].filter(Boolean).filter((t, i, l) => l.indexOf(t) === i).join(' / ');
+  // Pas de profession, comme sur le modèle de facture MINENE (« AUTRE PROFESSION », valeur de remplissage des fiches, retirée le 2026-11-30)
   return [
     c.Nom && `<b>${echapper(c.Nom)}</b>`,
-    valeurRenseignee(c.Profession) && echapper(c.Profession),
     valeurRenseignee(c.Adresse) && echapper(c.Adresse),
     telephones && `Tél. : ${echapper(telephones)}`,
     valeurRenseignee(c.Email) && echapper(c.Email),
