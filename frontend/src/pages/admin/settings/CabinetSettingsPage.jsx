@@ -7,7 +7,7 @@ import { TableBareme } from '../../../components/admin/TableBareme';
 import { LigneParametre } from '../../../components/admin/LigneParametre';
 import { parametrageApi } from '../../../api/endpoints';
 import { messageErreurApi } from '../../../utils/financeUtils';
-import { chargerParametrage } from '../../../utils/parametrage';
+import { chargerParametrage, SIGNATURE_CABINET_ORIGINE } from '../../../utils/parametrage';
 import { useToast } from '../../../context/ToastContext';
 
 const ONGLETS = [
@@ -193,11 +193,11 @@ export const CabinetSettingsPage = () => {
 
       {onglet === 'documents' && (
         <>
-          <SectionParametrage icone={Printer} titre="Logos du cabinet" description="Logos imprimés en haut et en bas des devis, factures, conditions particulières et bordereaux. Les logos des compagnies se règlent dans « Compagnies partenaires ».">
+          <SectionParametrage icone={Printer} titre="Logos et signature du cabinet" description="Logos imprimés en haut et en bas des devis, factures, conditions particulières et bordereaux ; signature et cachet sous « Pour OREOLE ASSURANCES » des documents que le cabinet signe. Les logos des compagnies se règlent dans « Compagnies partenaires ».">
             <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1rem' }}>
               {documents.filter((p) => p.Type === 'image').map((p) => (
                 <ChampImage key={p.Cle} libelle={p.Libelle} aide={p.Aide} valeur={logos[p.Cle] || ''}
-                  imageOrigine={p.Cle === 'documents.logo_entete' ? '/assets/print/logo-oreole-entete.png' : '/assets/print/logo-oreole-pied.png'}
+                  imageOrigine={{ 'documents.logo_entete': '/assets/print/logo-oreole-entete.png', 'documents.signature_cabinet': SIGNATURE_CABINET_ORIGINE }[p.Cle] || '/assets/print/logo-oreole-pied.png'}
                   onChange={(v) => enregistrerLogo(p.Cle, v)} />
               ))}
             </div>

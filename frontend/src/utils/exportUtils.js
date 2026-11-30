@@ -3,7 +3,7 @@
  * Conforme aux exigences réglementaires du Code CIMA et de la comptabilité générale.
  */
 import { annexeFlotteApi, cashApi, conditionsParticulieresFlotteApi, conditionsParticulieresMonoApi, conditionsParticulieresMrhApi, contractApi, customerApi, dommagesApi, impressionIaApi, impressionMrhApi, impressionRcApi, impressionVoyageApi, quoteApi, transportApi } from '../api/endpoints';
-import { arrondirMontant, construireModeleAttestation, documentsCompagnie, logoCabinetEntete, logoCabinetPied, logoCompagnie, mentionCabinet, modeleAttestationVoyage, nomCabinet, parametre, ttcRetombe, villeSignature } from './parametrage';
+import { arrondirMontant, construireModeleAttestation, documentsCompagnie, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, logoCompagnie, mentionCabinet, modeleAttestationVoyage, nomCabinet, parametre, ttcRetombe, villeSignature } from './parametrage';
 import { cedeaoDansPrimeNette } from './tarificationAuto';
 import { estDevisSante, imprimerDocumentSante } from './impressionsSante';
 import { ouvrirApercuImpression } from './apercuImpression';
@@ -337,7 +337,7 @@ export const exportToPdf = ({ filename, title, subtitle, metadata = {}, headers,
     </div>
     <div class="sig-col" style="text-align: right;">
       <div style="font-weight: 700; color: #334155;">Pour la Direction Générale / Visa CIMA :</div>
-      <div class="sig-space" style="justify-content: flex-end; color: #0284c7; font-weight: 700;">[ Cachet Officiel ]</div>
+      ${imageSignatureCabinet({ position: 'droite', hauteur: '24mm' })}
     </div>
   </div>` : ''}
 
@@ -2854,7 +2854,7 @@ export const buildFacturePrimeDommages = (p) => {
     <div class="fp-texte">En votre règlement par chèque à l'ordre de <b>${e(p.OrdreCheque || d.Compagnie || '')}</b> de la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
     <div class="fp-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
     <div class="fp-fait">Fait à ${e(villeSignature())}, le ${e(fait)}</div>
-    <div class="fp-signe">Pour la société</div>
+    <div class="fp-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>
     ${marque ? `<div class="fp-marque">${e(marque)}</div>` : ''}
     <div class="fp-pied">
       <img src="${e(logoCabinetPied())}" alt="" />
@@ -3021,7 +3021,7 @@ export const buildFacturePrimeRc = (q, { contrat = true } = {}) => {
     <div class="fp-texte">En votre aimable règlement par chèque à l'ordre de <b>${e(compagnie)}</b> ou par tout règlement la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
     <div class="fp-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
     <div class="fp-fait">Fait à ${e(villeSignature())}, le ${e(fait)}</div>
-    <div class="fp-signe">Pour la société</div>
+    <div class="fp-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>
   </div>`;
 };
 
@@ -3143,7 +3143,7 @@ export const buildReleveCompte = (releve, lignes) => {
           <td class="n">${f(somme(lignes, 'Encaissement'))}</td><td class="n">${f(somme(lignes, 'Solde'))}</td><td></td></tr>
       </table>
       <div class="rlv-fait">Fait à ${e(villeSignature())}, le ${e(aujourdhui)}</div>
-      <div class="rlv-signe">POUR LA SOCIETE</div>
+      <div class="rlv-signe">POUR LA SOCIETE${imageSignatureCabinet({ position: 'droite' })}</div>
     </div>
     ${marque ? `<div class="rlv-marque">${e(marque)}</div>` : ''}
     <div class="rlv-pied">
@@ -4928,7 +4928,7 @@ export const printEtatDecisionnelDocument = ({
     </div>
     <div class="sig-block" style="text-align:right;">
       <div style="font-weight:700;color:#334155;">Pour la Direction Générale / Visa CIMA :</div>
-      <div class="sig-space" style="color:#0284c7;font-weight:700;">[ Cachet Officiel ]</div>
+      ${imageSignatureCabinet({ position: 'droite', hauteur: '24mm' })}
     </div>
   </div>
 

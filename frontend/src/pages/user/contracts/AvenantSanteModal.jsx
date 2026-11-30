@@ -8,6 +8,7 @@ import { useToast } from '../../../context/ToastContext';
 import { fcfa, messageErreurApi } from '../../../utils/financeUtils';
 import { formatDate } from '../../../utils/dateUtils';
 import { reglagesMinene } from '../../../utils/parametrage';
+import { libelleAjustementPolice } from '../../../utils/impressionsSante';
 
 const aujourdhui = () => new Date().toISOString().split('T')[0];
 const jours = (debut, fin) => (debut && fin ? Math.round((new Date(fin) - new Date(debut)) / 86400000) + 1 : 0);
@@ -92,6 +93,10 @@ export const AvenantSanteModal = ({ isOpen, onClose, idContrat }) => {
   // Retrait : membre qui sort (0 = toute la famille)
   const [idAffilie, setIdAffilie] = useState(0);
   const [envoi, setEnvoi] = useState(false);
+  // Réduction ou majoration de la police : appliquée à l'incorporé seulement si cochée (demande du 2026-11-30) ; d'office pour
+  // un changement de formule seul, la famille gardant son ajustement
+  const [ajustementIncorpore, setAjustementIncorpore] = useState(false);
+  useEffect(() => { setAjustementIncorpore(mode === 'formule'); }, [mode]);
   const surprimes = reglagesMinene().surprimes;
 
   useEffect(() => {
@@ -163,6 +168,7 @@ export const AvenantSanteModal = ({ isOpen, onClose, idContrat }) => {
     accessoire: Number(detailEcart.Accessoire),
     taxe: Number(detailEcart.Taxe),
   } : null;
+  const ajustementPolice = donnees?.OptionAjustement ? libelleAjustementPolice(donnees.Ajustement) : '';
   const age = ageAu(membre.DateNaissance, dateEffet);
   const certificatPropose = membre.Lien === 'E' && age !== null && age > Number(surprimes.ageMaxEnfant);
   const affectionsMax = Math.max(0, Number(surprimes.affectionsMax) || 0);
@@ -245,6 +251,7 @@ export const AvenantSanteModal = ({ isOpen, onClose, idContrat }) => {
       if (!famille) { toastError('Choisissez la famille concernée.'); return; }
       envoiAvenant = { DateEffet: dateEffet, Sortie: { IdAdherent: famille.IdAdherent, IdAffilie: Number(idAffilie) || 0 } };
     }
+    if (mode !== 'sortie') envoiAvenant = { ...envoiAvenant, AjustementIncorpore: ajustementIncorpore };
     setEnvoi(true);
     try {
       const r = await santeApi.creerAvenant(idContrat, envoiAvenant);
@@ -588,6 +595,13 @@ export const AvenantSanteModal = ({ isOpen, onClose, idContrat }) => {
                   L'avenant reprend la composition en vigueur et s'ouvre dans l'écran Santé : ajout d'un membre, d'une couverture
                   ou toute autre modification. Un membre ajouté à une famille complète la fait passer d'office dans la formule de sa taille.
                 </div>
+              )}
+
+              {ajustementPolice && mode !== 'sortie' && (
+                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
+                  <input type="checkbox" checked={ajustementIncorpore} onChange={(e) => setAjustementIncorpore(e.target.checked)} />
+                  Appliquer {mode === 'formule' ? 'au changement de formule' : 'à l\'incorporé'} {ajustementPolice} de la police
+                </label>
               )}
 
               {donnees.Avenants?.length > 0 && (

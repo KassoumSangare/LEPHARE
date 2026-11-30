@@ -31,7 +31,7 @@ from .views import (
     annuler_saisie_affilie,
     annuler_saisie_filiale,
 )
-from .avenant import avenant_sante
+from .avenant import ajustement_avenant_sante, avenant_sante
 from .views_devis_sante import (
     apercu_devis_sante_vue,
     bordereau_primes,
@@ -145,6 +145,7 @@ urlpatterns = [
     path(r"devissante/contrat/<int:idcontrat>/bordereau/", bordereau_primes_contrat, name="bordereau_primes_contrat_sante"),
     # Avenant de modification d'un contrat en cours (changement de formule, incorporation) : préparation et devis
     path(r"devissante/avenant/<int:idcontrat>/", avenant_sante, name="avenant_sante"),
+    path(r"devissante/avenant/devis/<int:iddevis>/ajustement/", ajustement_avenant_sante, name="avenant_sante_ajustement"),
     # Branche Oreole Santé : package Santé + IA + AFA (sante/oreole.py)
     path(r"oreole/referentiels/", oreole.referentiels, name="oreole-referentiels"),
     path(r"oreole/apercu/", oreole.calcul, name="oreole-apercu"),

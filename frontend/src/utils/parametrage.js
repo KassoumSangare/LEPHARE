@@ -166,6 +166,23 @@ export const mentionCabinet = () => [
 ].filter(Boolean).join(' • ');
 export const logoCabinetEntete = () => parametre('documents.logo_entete', '/assets/print/logo-oreole-entete.png');
 export const logoCabinetPied = () => parametre('documents.logo_pied', '/assets/print/logo-oreole-pied.png');
+// Signature et cachet du cabinet (demande du 2026-11-30, repris de l'avenant RAFAS EXAT AGRICULTURE signé « Pour OREOLE
+// ASSURANCES ») : imprimés sur les documents que le cabinet signe ; remplaçables dans Administration > Cabinet > Documents
+export const SIGNATURE_CABINET_ORIGINE = '/assets/print/signature-oreole.png';
+export const signatureCabinet = () => parametre('documents.signature_cabinet', SIGNATURE_CABINET_ORIGINE);
+const POSITIONS_SIGNATURE = { droite: '2mm 0 0 auto', centre: '2mm auto 0', gauche: '2mm auto 0 0' };
+/**
+ * <img> de la signature et du cachet du cabinet, sous la mention « Pour OREOLE ASSURANCES » d'un document imprimé :
+ * adresse absolue (les fenêtres d'impression sont about:blank), hauteur fixe, position dans la colonne de la mention.
+ */
+export const imageSignatureCabinet = ({ hauteur = '28mm', position = 'centre' } = {}) => {
+  const source = signatureCabinet();
+  if (!source) return '';
+  let adresse = source;
+  try { adresse = new URL(source, window.location.origin).href; } catch { /* adresse gardée telle quelle */ }
+  return `<img class="signature-cabinet" src="${String(adresse).replace(/"/g, '&quot;')}" alt="Signature et cachet ${nomCabinet().replace(/[<>"&]/g, '')}" `
+    + `style="display:block;height:${hauteur};width:auto;max-width:100%;margin:${POSITIONS_SIGNATURE[position] || POSITIONS_SIGNATURE.centre};" />`;
+};
 
 // ------------------------------------------------------------------ compagnies
 // Logos livrés avec l'application : seulement si la compagnie n'a aucun réglage de documents

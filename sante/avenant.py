@@ -149,10 +149,13 @@ def detail_avenant_modification(cursor, id_devis):
     precedent = _dernier_devis(cursor, police, effet_base, expiration_base, exclu=id_devis) or id_base
     jours = (expiration - effet).days + 1 if effet and expiration else 0
     jours_periode = (expiration_base - effet_base).days + 1
-    # Prime annuelle d'avant la modification : référence tarifée à la création de l'avenant, à défaut le dernier contrat
+    # Prime annuelle d'avant la modification : référence tarifée à la création de l'avenant, à défaut le dernier contrat ;
+    # sans l'ajustement de la police quand l'option de l'incorporation n'est pas cochée (sp v13)
+    option = option_ajustement(cursor, id_devis)
+    colonne = "montantsansajustement" if option is False else "montant"
     cursor.execute(
-        """SELECT COUNT(*) FILTER (WHERE idgarantie <> 0), COALESCE(SUM(montant) FILTER (WHERE idgarantie <> 0), 0)
-           FROM lephare_avenant_sante_reference WHERE iddevis = %s""", [id_devis])
+        f"""SELECT COUNT(*) FILTER (WHERE idgarantie <> 0), COALESCE(SUM({colonne}) FILTER (WHERE idgarantie <> 0), 0)
+            FROM lephare_avenant_sante_reference WHERE iddevis = %s""", [id_devis])
     nombre_reference, total_reference = cursor.fetchone()
     annuelle_precedente = float(total_reference) if nombre_reference else _annuelle(cursor, precedent)
     forfaitaire = _forfaitaire(cursor, id_devis)
@@ -163,16 +166,19 @@ def detail_avenant_modification(cursor, id_devis):
         "Prorata": 1 if forfaitaire else round(min(max(jours / jours_periode, 0), 1), 6) if jours_periode > 0 else 0,
         "PrimeAnnuelle": float(annuelle), "PrimeAnnuellePrecedente": annuelle_precedente,
         "EcartAnnuel": float(annuelle) - annuelle_precedente,
+        # Réduction ou majoration de la police et option « appliquée à l'incorporation » (None : avenant d'avant la v13)
+        "Ajustement": ajustement_police(cursor, id_devis, id_base), "AjustementIncorpore": option,
     }
 
 
 SQL_CREATION = "CALL sp_creation_devis_sante(" + ", ".join(["%s"] * 26) + ")"
 
 
-def _tarifer(cursor, user_id, id_devis, reference=False):
+def _tarifer(cursor, user_id, id_devis, reference=False, sans_ajustement=False):
     """sp_creation_devis_sante sur le devis d'avenant avec ses propres données (offre, primes, taux, dates). reference :
     composition d'avant la modification tarifée en primes annuelles (lephare.avenant_reference), gardées par garantie
-    (idgarantie 0 : accessoire) dans lephare_avenant_sante_reference."""
+    (idgarantie 0 : accessoire) dans lephare_avenant_sante_reference ; sans_ajustement : la même composition tarifée sans la
+    réduction ni la majoration de la police (lephare.sans_ajustement, sp v13), gardée en montantsansajustement."""
     cursor.execute(
         """SELECT d.idintermediaire, d.idcompagnie, d.idproduit, dd.idoffre, d.idavenant, d.idclient, d.idassure,
                   d.dateeffet::date, d.dateexpiration::date, dd.idtarif, COALESCE(c.primefamille, 0), COALESCE(c.primeaffilie, 0),
@@ -190,16 +196,27 @@ def _tarifer(cursor, user_id, id_devis, reference=False):
     try:
         # Point de sauvegarde : un refus de la base n'interrompt pas la transaction de la vue
         with transaction.atomic():
-            cursor.execute("SELECT set_config('lephare.avenant_reference', %s, true)", ["on" if reference else ""])
+            cursor.execute("SELECT set_config('lephare.avenant_reference', %s, true), set_config('lephare.sans_ajustement', %s, true)",
+                           ["on" if reference else "", "on" if reference and sans_ajustement else ""])
             cursor.execute(SQL_CREATION, [
                 intermediaire, compagnie, produit, offre, avenant, client, assure, False, False, effet, expiration, date.today(),
                 tarif, famille, affilie, globale, surprime, accessoire, taux, type_contrat, gestionnaire, duree, police_compagnie,
                 user_id, id_devis, ""])
-            cursor.execute("SELECT set_config('lephare.avenant_reference', '', true)")
+            cursor.execute("SELECT set_config('lephare.avenant_reference', '', true), set_config('lephare.sans_ajustement', '', true)")
     except DatabaseError as erreur:
         raise ErreurRenouvellement("Composition du contrat non tarifable : "
                                    + str(erreur).splitlines()[0].split(" : ")[0][:250]) from erreur
-    if reference:
+    if reference and sans_ajustement:
+        cursor.execute(
+            """INSERT INTO lephare_avenant_sante_reference (iddevis, idgarantie, montant, montantsansajustement, datecreation)
+               SELECT %(devis)s, g.idgarantie, 0, SUM(g.primeannuelle), NOW()
+               FROM stddevisdetgarantie g JOIN stddevisdetail dd ON dd.iddevisdetail = g.iddevisdet
+               WHERE dd.iddevis = %(devis)s GROUP BY g.idgarantie
+               UNION ALL
+               SELECT %(devis)s, 0, 0, COALESCE(accessoire, 0), NOW() FROM stddevis WHERE iddevis = %(devis)s
+               ON CONFLICT (iddevis, idgarantie) DO UPDATE SET montantsansajustement = EXCLUDED.montantsansajustement""",
+            {"devis": id_devis})
+    elif reference:
         cursor.execute("DELETE FROM lephare_avenant_sante_reference WHERE iddevis = %s", [id_devis])
         cursor.execute(
             """INSERT INTO lephare_avenant_sante_reference (iddevis, idgarantie, montant, datecreation)
@@ -209,6 +226,55 @@ def _tarifer(cursor, user_id, id_devis, reference=False):
                UNION ALL
                SELECT %(devis)s, 0, COALESCE(accessoire, 0), NOW() FROM stddevis WHERE iddevis = %(devis)s""",
             {"devis": id_devis})
+
+
+def _taux_complement(cursor, id_devis):
+    cursor.execute(
+        """SELECT COALESCE(c.tauxreductioncommerciale, 0) FROM stddevisdetail dd
+           JOIN stdcomplementdevisdetailsante c ON c.iddevisdetail = dd.iddevisdetail
+           WHERE dd.iddevis = %s ORDER BY dd.iddevisdetail LIMIT 1""", [id_devis])
+    ligne = cursor.fetchone()
+    return float(ligne[0]) if ligne and id_devis else 0.0
+
+
+def ajustement_police(cursor, id_devis_composition, id_devis_base):
+    """Réduction (taux positif) ou majoration (négatif) de la police, comme sp_creation_devis_sante la porte sur un avenant :
+    taux de l'année de la composition recopiée ; pour un renouvellement, taux de l'an dernier (devis renouvelé)."""
+    cursor.execute(
+        """SELECT a.codeavenant, d.idoldhist FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant
+           WHERE d.iddevis = %s""", [id_devis_base])
+    ligne = cursor.fetchone()
+    precedent = _taux_complement(cursor, ligne[1]) if ligne and ligne[0] == "REN" else 0.0
+    return {"Taux": _taux_complement(cursor, id_devis_composition), "TauxPrecedent": precedent}
+
+
+def _option_disponible(cursor):
+    """Migration production 0232 appliquée (table d'option, référence sans ajustement, sp_creation_devis_sante v13) ? Sans elle,
+    les avenants se créent et se calculent comme avant, avec la réduction ou la majoration de la police."""
+    cursor.execute("SELECT to_regclass('public.lephare_avenant_sante_option') IS NOT NULL")
+    return bool(cursor.fetchone()[0])
+
+
+def option_ajustement(cursor, id_devis):
+    """Option d'un avenant : True (réduction / majoration de la police appliquée à l'incorporation), False (sans), None pour un
+    avenant créé avant la v13 (sans référence sans ajustement : il garde l'ajustement et l'option ne s'y règle pas)."""
+    if not _option_disponible(cursor):
+        return None
+    cursor.execute(
+        """SELECT EXISTS (SELECT 1 FROM lephare_avenant_sante_reference WHERE iddevis = %(d)s AND montantsansajustement IS NOT NULL),
+                  (SELECT ajustementincorpore FROM lephare_avenant_sante_option WHERE iddevis = %(d)s)""", {"d": id_devis})
+    reference_brute, option = cursor.fetchone()
+    if not reference_brute:
+        return None
+    return bool(option) if option is not None else True
+
+
+def _poser_option(cursor, id_devis, applique, id_operateur):
+    cursor.execute(
+        """INSERT INTO lephare_avenant_sante_option (iddevis, ajustementincorpore, idoperateur, datemodification)
+           VALUES (%s, %s, %s, NOW())
+           ON CONFLICT (iddevis) DO UPDATE SET ajustementincorpore = EXCLUDED.ajustementincorpore, idoperateur = EXCLUDED.idoperateur,
+                                               datemodification = NOW()""", [id_devis, bool(applique), id_operateur])
 
 
 def _membre(valeur):
@@ -559,6 +625,9 @@ def avenant_sante(request, idcontrat):
                     "Familles": familles,
                     # Police MINENE (tarif forfaitaire par formule) : avenant sans prorata
                     "Forfaitaire": bool(composition) and _forfaitaire(cursor, composition),
+                    # Réduction ou majoration de la police : appliquée à l'incorporation seulement si l'option est cochée
+                    "Ajustement": ajustement_police(cursor, composition, base["iddevis"]) if composition else {"Taux": 0, "TauxPrecedent": 0},
+                    "OptionAjustement": _option_disponible(cursor),
                     "Avenants": avenants,
                     "EnCours": en_cours,
                 })
@@ -578,6 +647,13 @@ def avenant_sante(request, idcontrat):
             raise ErreurRenouvellement("Une sortie se fait seule : sans incorporation ni changement de formule dans le même avenant.")
         if sortie:
             id_adherent = sortie["adherent"]
+        # Réduction ou majoration de la police appliquée à la prime de l'avenant (demande du 2026-11-30) : seulement si l'option
+        # est cochée pour une incorporation ; d'office pour un changement de formule seul (la famille garde son ajustement)
+        option_ajustement_envoyee = donnees.get("AjustementIncorpore")
+        if option_ajustement_envoyee is None:
+            applique_ajustement = bool(id_offre and not membre and not nouvelle_famille and not sortie)
+        else:
+            applique_ajustement = option_ajustement_envoyee in (True, "true", "1", 1)
         with transaction.atomic(), connection.cursor() as cursor:
             base = _base_sante(cursor, idcontrat)
             encours = _en_cours(cursor, base)
@@ -610,8 +686,16 @@ def avenant_sante(request, idcontrat):
             id_devis, message = cursor.fetchone()
             if not id_devis:
                 raise ErreurRenouvellement(message or "Devis d'avenant refusé par la base.")
-            # Référence : composition recopiée tarifée avant toute modification (même calcul, mêmes conditions)
+            # Référence : composition recopiée tarifée avant toute modification (même calcul, mêmes conditions), avec puis sans la
+            # réduction ou la majoration de la police, pour que l'option de l'incorporation se règle aussi après la création
+            option_disponible = _option_disponible(cursor)
+            if option_disponible:
+                _poser_option(cursor, id_devis, applique_ajustement, request.user.id)
+            else:
+                applique_ajustement = True
             _tarifer(cursor, request.user.id, id_devis, reference=True)
+            if option_disponible:
+                _tarifer(cursor, request.user.id, id_devis, reference=True, sans_ajustement=True)
 
             nouvelle = None
             if choisie:
@@ -667,7 +751,49 @@ def avenant_sante(request, idcontrat):
             "Membre": f"{membre['nom']} {membre['prenom']}".strip() if membre else "", "MessageMembre": message_membre,
             "Sortie": sortant, "SortieFamille": bool(sortie and not sortie["affilie"]),
             "PrimeNette": float(prime_nette), "PrimeTtc": float(prime_ttc), "Message": message,
+            "AjustementIncorpore": applique_ajustement,
         }, status=status.HTTP_201_CREATED)
+    except (ErreurRenouvellement, ValueError) as erreur:
+        return Response({"error": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
+    except DatabaseError as erreur:
+        return Response({"error": str(erreur).splitlines()[0].split(" : ")[0][:300]}, status=status.HTTP_400_BAD_REQUEST)
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def ajustement_avenant_sante(request, iddevis):
+    """POST /api/devissante/avenant/devis/<iddevis>/ajustement/ {Applique} : réduction ou majoration de la police appliquée, ou non,
+    à la prime de l'incorporation d'un avenant en cours de saisie ; l'avenant est retarifé aussitôt (sp_creation_devis_sante v13)."""
+    try:
+        applique = request.data.get("Applique") in (True, "true", "1", 1)
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute(
+                """SELECT a.codeavenant, d.idproduit, COALESCE(d.confirme, FALSE), COALESCE(d.archive, FALSE)
+                   FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant WHERE d.iddevis = %s""", [iddevis])
+            ligne = cursor.fetchone()
+            if not ligne or ligne[0] != "MOD" or ligne[1] != ID_PRODUIT_SANTE:
+                raise ErreurRenouvellement("Ce devis n'est pas un avenant Santé de modification.")
+            if ligne[2] or ligne[3]:
+                raise ErreurRenouvellement("Avenant déjà confirmé ou archivé : son calcul ne change plus.")
+            if not _option_disponible(cursor):
+                raise ErreurRenouvellement("Option indisponible : la mise à jour de la base (migration production 0232) n'est pas appliquée.")
+            if option_ajustement(cursor, iddevis) is None:
+                raise ErreurRenouvellement("Avenant créé avant cette option : il garde la réduction ou la majoration de la police. "
+                                           "Supprimez-le puis recréez-le pour la régler.")
+            # Composition saisie au nom de l'opérateur de l'avenant (sp_creation_devis_sante lit ses adhérents)
+            cursor.execute("SELECT idoperateur FROM stdadherent WHERE iddevis = %s ORDER BY idadherent LIMIT 1", [iddevis])
+            operateur = cursor.fetchone()
+            if not operateur:
+                raise ErreurRenouvellement("Avenant sans famille : rien à tarifer.")
+            _poser_option(cursor, iddevis, applique, request.user.id)
+            _tarifer(cursor, operateur[0], iddevis)
+            cursor.execute("SELECT COALESCE(primenette, 0), COALESCE(accessoire, 0), COALESCE(taxe, 0), COALESCE(primettc, 0) FROM stddevis WHERE iddevis = %s",
+                           [iddevis])
+            prime_nette, accessoire, taxe, prime_ttc = (float(x) for x in cursor.fetchone())
+            detail = detail_avenant_modification(cursor, iddevis)
+        return Response({"AjustementIncorpore": applique, "PrimeNette": prime_nette, "Accessoire": accessoire, "Taxe": taxe,
+                         "PrimeTtc": prime_ttc, "Avenant": detail})
     except (ErreurRenouvellement, ValueError) as erreur:
         return Response({"error": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
     except DatabaseError as erreur:

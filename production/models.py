@@ -4462,6 +4462,10 @@ class AvenantSanteReference(models.Model):
     iddevis = models.IntegerField(db_column="iddevis")
     idgarantie = models.IntegerField(db_column="idgarantie")
     montant = models.DecimalField(max_digits=18, decimal_places=4, default=0, db_column="montant")
+    # Même composition tarifée sans la réduction ni la majoration de la police (v13, demande du 2026-11-30) : référence d'une
+    # incorporation dont l'option « ajustement de la police » n'est pas cochée ; vide pour un avenant créé avant
+    montantsansajustement = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True,
+                                                db_column="montantsansajustement")
     datecreation = models.DateTimeField(auto_now_add=True, db_column="datecreation")
 
     class Meta:
@@ -4469,3 +4473,19 @@ class AvenantSanteReference(models.Model):
         unique_together = (("iddevis", "idgarantie"),)
         verbose_name = "Référence d'avenant Santé"
         verbose_name_plural = "Références d'avenants Santé"
+
+
+class AvenantSanteOption(models.Model):
+    """Avenant Santé de modification : la réduction ou la majoration de la police s'applique-t-elle à la prime de
+    l'incorporation ? (demande du 2026-11-30 : « tant que ces options ne sont pas marquées pour l'incorporé, sa prime est
+    calculée sans réduction ou majoration »). Lu par sp_creation_devis_sante v13 ; sans ligne, l'avenant garde l'ajustement."""
+
+    iddevis = models.IntegerField(primary_key=True, db_column="iddevis")
+    ajustementincorpore = models.BooleanField(default=False, db_column="ajustementincorpore")
+    idoperateur = models.IntegerField(null=True, blank=True, db_column="idoperateur")
+    datemodification = models.DateTimeField(auto_now=True, db_column="datemodification")
+
+    class Meta:
+        db_table = "lephare_avenant_sante_option"
+        verbose_name = "Option d'avenant Santé"
+        verbose_name_plural = "Options d'avenants Santé"

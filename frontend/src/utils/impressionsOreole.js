@@ -4,7 +4,7 @@
    Conditions particulières, barème de soins, liste des adhérents, quittance et facture du package, état des cotisations.
    ========================================================================= */
 import { oreoleApi } from '../api/endpoints';
-import { logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
+import { imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 import { documentFactureHtml, valeurRenseignee } from './impressionsSante';
@@ -95,7 +95,7 @@ const documentCP = (d, offres, r) => documentHtml('Conditions particulières Ore
   ${offresDu(d, offres).map((o, i) => `<div class="${i === 0 ? 'saut' : ''}">${bareme(o, r)}</div>`).join('')}
   <p style="margin-top:14px">Réseau de soins et réseau de pharmacies en annexe. La liste des adhérents est jointe aux présentes.</p>
   <p>Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission)}</p>
-  <div class="signatures"><span>Le Souscripteur</span><span>Pour ${echapper(nomCabinet())}</span></div>
+  <div class="signatures"><span>Le Souscripteur</span><span>Pour ${echapper(nomCabinet())}${imageSignatureCabinet()}</span></div>
 `);
 
 const documentBareme = (d, offres, r) => documentHtml('Barème de soins Oreole Santé', `
@@ -136,7 +136,7 @@ const documentQuittance = (d) => {
   </table>
   <p style="margin-top:10px">Arrêtée la présente quittance à la somme de <b>${echapper(numberToFrenchWords(Math.round(d.Totaux.Cotisation)))} francs CFA</b>.</p>
   <p>Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission)}</p>
-  <div class="signatures"><span></span><span>Pour ${echapper(nomCabinet())}</span></div>
+  <div class="signatures"><span></span><span>Pour ${echapper(nomCabinet())}${imageSignatureCabinet()}</span></div>
 `);
 };
 
@@ -214,7 +214,7 @@ const documentFacture = (d, offres, r) => {
     <div class="fm-cima">Conformément à l'article 13 du Code CIMA, la prise d'effet des garanties est subordonnée au paiement intégral de la prime.</div>
     <div class="fm-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
     <div class="fm-fait">Fait à ${echapper(villeSignature())}, le ${dateFr(f.DateEmission || d.DateEmission) || new Date().toLocaleDateString('fr-FR')}</div>
-    <div class="fm-signe">Pour la société</div>`);
+    <div class="fm-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>`);
 };
 
 const documentCotisations = (d) => documentHtml('État des cotisations Oreole Santé', `

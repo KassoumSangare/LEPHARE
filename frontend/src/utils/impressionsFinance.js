@@ -1,6 +1,6 @@
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
-import { logoCabinetEntete, logoCabinetPied, nomCabinet, parametre } from './parametrage';
+import { imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre } from './parametrage';
 
 /* =========================================================================
    DOCUMENTS D'OREOLE AUX COMPAGNIES (dossier FInance_LEPHARE, 2026-10-19)
@@ -139,7 +139,7 @@ export const construireBordereau = (b) => {
       ${ligneTotal(b, 'TOTAL', b.Totaux || {})}
       </tbody>
     </table>
-    <div class="brd-signatures"><span>POUR ${e(nomCabinet().toUpperCase())}</span><span>POUR ${e(b.NomBordereau || b.Compagnie)}</span></div>
+    <div class="brd-signatures"><span>POUR ${e(nomCabinet().toUpperCase())}${imageSignatureCabinet()}</span><span>POUR ${e(b.NomBordereau || b.Compagnie)}</span></div>
     ${cheques ? `<div class="brd-cheques">${cheques}</div>` : ''}
   </div>`;
 };
@@ -371,7 +371,7 @@ export const imprimerRecapitulatifReclamation = (rc, reglages = {}) => {
       ${totalRecap('TOTAL', lignes)}
     </table>
     <div class="brd-arrete">Arrêté le présent bordereau à la somme de <b>${e(lettres)} francs CFA</b> (${f(reclame)} FCFA), montant des commissions réclamées${!paye ? '' : Number(rc.Reste) > 0 ? ` ; déjà réglé : ${f(paye)} FCFA, reste dû : ${f(rc.Reste)} FCFA` : ', réglé en totalité'}.</div>
-    <div class="brd-signatures"><span>POUR ${e(nomCabinet().toUpperCase())}</span><span>POUR ${e(nom)}</span></div>
+    <div class="brd-signatures"><span>POUR ${e(nomCabinet().toUpperCase())}${imageSignatureCabinet()}</span><span>POUR ${e(nom)}</span></div>
   </div>`;
   ecrire(`Bordereau recapitulatif ${rc.Reference}`, STYLES_RECAP, corps, true);
 };

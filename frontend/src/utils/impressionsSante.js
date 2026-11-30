@@ -8,7 +8,7 @@
    adhérents, affiliés) et, pour un contrat, ayants droit de l'IA MINENE rattachée à la police.
    ========================================================================= */
 import { impressionSanteApi } from '../api/endpoints';
-import { formuleSante, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
+import { formuleSante, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 
@@ -17,6 +17,14 @@ const TARIFS_MINENE = [87, 102, 153];
 const MENTIONS_LEGALES = "SARL Unipersonnelle au capital de 5 000 000 FCFA I C.B : SGCI : CI008 01111 011157481298 32 I C.C : 1005723 Y I RCCM : CI-ABJ-01-2009-B13-06768 Centre des impôts de Cocody Contrat R C N°1186583100012N I Siège social : Cocody cité des arts, Bd Latrille, face SODEMI, Imm. « LES 7 COLONNES » BP : 27 B.P 112 Abj 27 Agrément N° 141/MEF/DGTCP/DA du 24 MARS 2010 Tél : +225 27 22 48 76 86 / + 225 27 22 48 73 49 / +225 27 22 48 71 24 / +225 27 22 22 13 57 Cel : +2250102938218 Site web : oreoleassurances-ci.com";
 
 export const estDevisSante = (quote) => /sant/i.test(String(quote?.branche || quote?.produit || ''));
+
+// Réduction (taux positif) ou majoration (négatif) d'une police Santé, de l'année et de l'an dernier (sante/avenant.py) :
+// « la réduction de 10 % », « la majoration de 20 % et la réduction de 5 % de l'an dernier » ; vide sans ajustement
+export const libelleAjustementPolice = (a) => {
+  const partie = (taux, suffixe) => (Number(taux)
+    ? `la ${Number(taux) > 0 ? 'réduction' : 'majoration'} de ${Math.abs(Number(taux)).toLocaleString('fr-FR')} %${suffixe}` : '');
+  return [partie(a?.Taux, ''), partie(a?.TauxPrecedent, ' de l\'an dernier')].filter(Boolean).join(' et ');
+};
 
 const echapper = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const texte = (x) => echapper(String(x ?? '').trim());
@@ -609,7 +617,7 @@ const pageFactureMinene = (d) => {
     <div class="fm-cima">Conformément à l'article 13 du Code CIMA, la prise d'effet des garanties est subordonnée au paiement intégral de la prime.</div>
     <div class="fm-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
     <div class="fm-fait">Fait à ${texte(villeSignature())}, le ${date(avenant?.DateEffet || q.DateEmission) || new Date().toLocaleDateString('fr-FR')}</div>
-    <div class="fm-signe">Pour la société</div>`);
+    <div class="fm-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>`);
 };
 
 // Facture Oreole Santé (impressionsOreole.js) : même gabarit, mêmes styles et même pied que la facture MINENE (demande du 2026-11-30)

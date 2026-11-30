@@ -310,6 +310,9 @@ REGLES = [
     R("GET", r"devissante/avenant/\d+/?$", "contrats.view"),
     R("POST", r"devissante/avenant/(?P<idcontrat>\d+)/?$", "contrats.avenant", objet="contrat", cles=("idcontrat",),
       instantane=instantane_contrat),
+    # Réduction ou majoration de la police appliquée, ou non, à l'incorporation d'un avenant en cours (sp_creation_devis_sante v13)
+    R("POST", r"devissante/avenant/devis/(?P<iddevis>\d+)/ajustement/?$", "contrats.avenant", objet="devis", cles=("iddevis",),
+      instantane=instantane_devis),
     # Import des adhérents et affiliés Santé (avant la règle générale de devissante/)
     R("POST", r"devissante/importation/", "imports.excel", objet="import"),
     # Aperçu des primes Santé : calcul sans écriture (point de sauvegarde annulé)

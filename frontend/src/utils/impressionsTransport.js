@@ -1,6 +1,6 @@
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
-import { logoCabinetEntete, nomCabinet } from './parametrage';
+import { imageSignatureCabinet, logoCabinetEntete, nomCabinet } from './parametrage';
 
 /* =========================================================================
    TRANSPORT HORS GUCE : ressortie mensuelle d'une police d'abonnement (voyages du mois et facture de prime),
@@ -88,7 +88,7 @@ export const imprimerRessortie = (police, ressortie, voyages) => {
         <div><span>Prime TTC</span><span>${f(ttc)} F</span></div>
       </div>
     </div>
-    <div class="rs-signature">Le Courtier</div>
+    <div class="rs-signature">Le Courtier${imageSignatureCabinet({ position: 'droite', hauteur: '24mm' })}</div>
     <div class="rs-pied"><span>${e(nomCabinet())}</span><span>Édité le ${new Date().toLocaleDateString('fr-FR')}</span></div>
   </div>`;
   const html = `<!DOCTYPE html><html lang="fr"><head><meta charset="UTF-8" /><title>Ressortie ${e(police.NumeroPolice)} ${e(ressortie.Mois)}</title>

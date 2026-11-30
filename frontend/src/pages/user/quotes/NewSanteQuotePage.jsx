@@ -33,6 +33,7 @@ import { DureeContratSelect } from '../../../components/common/DureeContratSelec
 import { AmountInput } from '../../../components/common/AmountInput';
 import { BoutonBrouillon, useBrouillon } from '../../../utils/brouillons';
 import { formulesSante, parametre, reglagesMinene, compagnieParDefaut } from '../../../utils/parametrage';
+import { libelleAjustementPolice } from '../../../utils/impressionsSante';
 import {
   ID_TERME_PAR_DEFAUT,
   dureeSelonTerme,
@@ -202,6 +203,21 @@ export const NewSanteQuotePage = () => {
   const [codeAvenant, setCodeAvenant] = useState('');
   // Devis d'avenant de modification d'un contrat en cours (changement de formule, incorporation) : police, période, prorata
   const [avenantModification, setAvenantModification] = useState(null);
+  // Avenant d'incorporation : réduction ou majoration de la police appliquée, ou non, à l'incorporé ; l'avenant est retarifé aussitôt
+  const [basculeAjustement, setBasculeAjustement] = useState(false);
+  const basculerAjustementIncorpore = async (applique) => {
+    setBasculeAjustement(true);
+    try {
+      const r = await santeApi.ajustementAvenant(idDevis, applique);
+      if (r.Avenant) setAvenantModification(r.Avenant);
+      setTotauxEnregistres({ primeNette: r.PrimeNette, taxe: r.Taxe, accessoire: r.Accessoire, primeTtc: r.PrimeTtc });
+      success(`Prime de l'avenant : ${Math.round(r.PrimeTtc).toLocaleString('fr-FR')} F TTC.`);
+    } catch (err) {
+      toastError(err?.response?.data?.error || 'Option de l\'avenant non enregistrée. Veuillez réessayer.');
+    } finally {
+      setBasculeAjustement(false);
+    }
+  };
   const [garanties, setGaranties] = useState([]);
 
   const [step, setStep] = useState(1);
@@ -989,6 +1005,15 @@ export const NewSanteQuotePage = () => {
             FAMILLE PLUS). La prime de l'avenant est l'écart de prime annuelle avec la composition d'avant la modification, soit
             l'écart entre les deux formules pour une famille qui en change, {avenantModification.Forfaitaire ? 'dû en entier' : 'au prorata'}, sans
             ristourne ; enregistrez le devis après toute modification.
+            {/* Réduction ou majoration de la police : appliquée à l'incorporé seulement si cochée (sp_creation_devis_sante v13) ;
+                avenant créé avant cette option (AjustementIncorpore null) : il garde l'ajustement */}
+            {avenantModification.AjustementIncorpore != null && libelleAjustementPolice(avenantModification.Ajustement) && (
+              <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', marginTop: '0.5rem', color: 'var(--text-primary)', fontWeight: 600 }}>
+                <input type="checkbox" checked={avenantModification.AjustementIncorpore} disabled={basculeAjustement || !idDevis}
+                  onChange={(e) => basculerAjustementIncorpore(e.target.checked)} />
+                Appliquer à l'incorporé {libelleAjustementPolice(avenantModification.Ajustement)} de la police
+              </label>
+            )}
           </span>
         </div>
       )}

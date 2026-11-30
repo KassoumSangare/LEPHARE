@@ -3,7 +3,7 @@
    (conditions particulières, effectif assuré, cotisation annuelle par collège, honoraires, barème en annexe), lettre d'appel de fonds et
    facture de commission ou d'honoraires. Aperçu dans l'application (apercuImpression.js).
    ========================================================================= */
-import { logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
+import { imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 
@@ -111,7 +111,7 @@ export const imprimerConditions = (convention, exercice) => {
   <ul><li>Pour ${echapper(convention.gestionnaire)} : ${taux(exercice.taux_honoraires)} des cotisations ci-dessus sur l'ensemble des familles bénéficiant des prestations.</li>
     <li>Pour ${echapper(cabinet)} : commission de courtage de ${taux(exercice.taux_commission)} des cotisations ci-dessus sur l'ensemble des familles bénéficiant des prestations.</li></ul>
   <p style="text-align:right">Fait à ${echapper(villeSignature())}, le ${dateFr(exercice.date_signature || exercice.date_effet)}</p>
-  <div class="signatures"><div>Pour ${echapper(convention.souscripteur)}</div><div>Pour ${echapper(cabinet)}</div></div>
+  <div class="signatures"><div>Pour ${echapper(convention.souscripteur)}</div><div>Pour ${echapper(cabinet)}${imageSignatureCabinet()}</div></div>
   ${exercice.colleges.map((c) => `<div class="saut"></div>${bareme(c)}`).join('')}`;
   imprimer(`${avenant ? `Avenant ${exercice.rang}` : 'Convention'} RAFAS ${convention.souscripteur}`, corps);
 };
@@ -137,7 +137,7 @@ export const imprimerAppel = (convention, fonds, appel) => {
     <tr><td>Rythme mensuel moyen des dépenses</td><td class="m">${montant(fonds.Rythme)} F</td></tr>
   </table>
   <p>Nous restons à votre disposition pour tout renseignement et vous prions d'agréer, Madame, Monsieur, l'expression de nos salutations distinguées.</p>
-  <div class="signatures"><div></div><div>Pour ${echapper(cabinet)}</div></div>`;
+  <div class="signatures"><div></div><div>Pour ${echapper(cabinet)}${imageSignatureCabinet()}</div></div>`;
   imprimer(`Appel de fonds ${appel.numero}`, corps);
 };
 
@@ -165,7 +165,7 @@ export const imprimerMouvement = (convention, fonds, m) => {
   </table>
   ${m.Motif ? `<p>Motif : ${echapper(m.Motif)}</p>` : ''}
   <p>Les autres conditions de la convention restent inchangées.</p>
-  <div class="signatures"><div>Le souscripteur</div><div>Pour ${echapper(cabinet)}</div></div>`;
+  <div class="signatures"><div>Le souscripteur</div><div>Pour ${echapper(cabinet)}${imageSignatureCabinet()}</div></div>`;
   imprimer(`Avenant ${m.Numero}`, corps);
 };
 
@@ -187,6 +187,6 @@ export const imprimerFacture = (convention, exercice, h) => {
   <p>Arrêté${courtier ? 'e' : 's'} à la somme de ${echapper(numberToFrenchWords(Math.round(Number(h.montant) || 0)))} francs CFA.</p>
   <p>Base : cotisations annuelles par famille de chaque collège de la convention, sur l'ensemble des familles bénéficiant des prestations.</p>
   ${h.date_paiement ? `<p><b>Réglé le ${dateFr(h.date_paiement)}</b>${h.mode ? ` par ${echapper(h.mode.toLowerCase())}` : ''}${h.reference ? `, référence ${echapper(h.reference)}` : ''}.</p>` : ''}
-  <div class="signatures"><div></div><div>Pour ${echapper(courtier ? cabinet : convention.gestionnaire)}</div></div>`;
+  <div class="signatures"><div></div><div>Pour ${echapper(courtier ? cabinet : convention.gestionnaire)}${courtier ? imageSignatureCabinet() : ''}</div></div>`;
   imprimer(`${courtier ? 'Facture de commission' : 'Honoraires'} ${h.numero}`, corps);
 };
