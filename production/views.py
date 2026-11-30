@@ -5836,7 +5836,7 @@ class ResumeFinancierDevisView(APIView):
 
     Exemples d'utilisation :
 
-    curl http://localhost:8000/api/mrh/devis/456/resume-financier/
+    curl http://localhost:8001/api/mrh/devis/456/resume-financier/
 
     Réponse :
     {

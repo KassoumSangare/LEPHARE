@@ -1,15 +1,18 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 
-// API Django : runserver en développement, serveur_production.py (waitress) en production
+// API Django : runserver en développement, serveur_production.py (waitress) en production.
+// Port 8001 par défaut (8000 est pris par un autre projet du poste), réglable par LEPHARE_PORT comme côté Django.
+const API = `http://127.0.0.1:${process.env.LEPHARE_PORT || '8001'}`;
+
 const proxy = {
   '/api': {
-    target: 'http://127.0.0.1:8000',
+    target: API,
     changeOrigin: true,
   },
   // Fichiers envoyés (liens signés, core/fichiers.py)
   '/media': {
-    target: 'http://127.0.0.1:8000',
+    target: API,
     changeOrigin: true,
   },
 };

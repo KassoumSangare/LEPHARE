@@ -1163,6 +1163,8 @@ const fcfa = (v) => String(Math.round(Number(v) || 0)).replace(/\B(?=(\d{3})+(?!
 
 const buildConditionsParticulieres = (quote, cp) => {
   const rc = estDevisRc(quote);
+  // Santé : ni FGA ni CEDEAO, lignes absentes du récapitulatif (demande du 2026-11-30)
+  const sante = estDevisSante(quote);
   const val = (v) => (v === undefined || v === null || v === '' ? VIDE : v);
   const date = (v) => (v ? formatFrDate(v) : VIDE);
   const client = cp.client || {};
@@ -1287,8 +1289,8 @@ const buildConditionsParticulieres = (quote, cp) => {
         <tr><td class="label">Prime Nette</td><td class="g-num">${fcfa(primeNette)}</td></tr>
         <tr><td class="label">Accessoire</td><td class="g-num">${fcfa(m.accessoire)}</td></tr>
         <tr><td class="label">Taxe d'enregistrement</td><td class="g-num">${fcfa(m.taxe)}</td></tr>
-        <tr><td class="label">FGA</td><td class="g-num">${fcfa(m.fga)}</td></tr>
-        <tr><td class="label">CEDEAO</td><td class="g-num">${fcfa(m.cedeao)}</td></tr>
+        ${sante ? '' : `<tr><td class="label">FGA</td><td class="g-num">${fcfa(m.fga)}</td></tr>
+        <tr><td class="label">CEDEAO</td><td class="g-num">${fcfa(m.cedeao)}</td></tr>`}
         <tr><td class="label">Prime TTC</td><td class="g-num">${fcfa(primeTtc)}</td></tr>
         <tr class="ligne-total"><td class="label">TOTAL NET A PAYER</td><td class="g-num">${fcfa(primeTtc)} FCFA</td></tr>
       </table>

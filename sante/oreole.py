@@ -1107,6 +1107,53 @@ def _etat_devis(cursor, id_devis):
     }
 
 
+def _coordonnees(cursor, id_client):
+    """Coordonnées imprimées d'un client (vue_client), None s'il n'existe pas."""
+    if not id_client:
+        return None
+    lignes = _lignes(cursor, """
+        SELECT TRIM(COALESCE(nom, '') || ' ' || COALESCE(prenoms, '')) AS nom, adresse1, adresse2, telephone, mobile, email, profession_client
+        FROM vue_client WHERE idclient = %s""", [id_client])
+    if not lignes:
+        return None
+    c = lignes[0]
+    return {
+        "IdClient": id_client, "Nom": c["nom"] or "", "Adresse": (c["adresse1"] or "").strip() or (c["adresse2"] or "").strip(),
+        "Telephone": (c["telephone"] or "").strip(), "Mobile": (c["mobile"] or "").strip(), "Email": (c["email"] or "").strip(),
+        "Profession": (c["profession_client"] or "").strip(),
+    }
+
+
+def _facture(cursor, id_devis, produits):
+    """
+    Facture du package au modèle de la facture MINENE (demande du 2026-11-30) : numéro de facture de la police Santé (du devis
+    tant qu'il n'est pas confirmé), souscripteur et assuré principal, date d'émission, nature des encaissements des trois quittances.
+    """
+    lignes = _lignes(cursor, """
+        SELECT COALESCE(NULLIF(TRIM(c.numerofacture), ''), NULLIF(TRIM(d.numerofacture), '')) AS numero,
+               COALESCE(c.dateemission, d.dateemission)::date AS dateemission, d.idclient, COALESCE(NULLIF(c.idassure, 0), NULLIF(d.idassure, 0)) AS idassure
+        FROM stddevis d
+        LEFT JOIN LATERAL (SELECT x.numerofacture, x.dateemission, x.idassure FROM stdcontrat x
+                           WHERE x.iddevis = d.iddevis AND COALESCE(x.idcontratannulation, 0) = 0 ORDER BY x.idcontrat DESC LIMIT 1) c ON TRUE
+        WHERE d.iddevis = %s""", [id_devis])
+    f = lignes[0]
+    quittances = [p["NumeroQuittance"] for p in produits if p.get("NumeroQuittance")]
+    nature = ""
+    if quittances:
+        cursor.execute("""SELECT DISTINCT e.dateencaissement::date, INITCAP(TRIM(COALESCE(m.libellemodepaiement, '')))
+                          FROM stddetailencaissement de JOIN stdencaissement e ON e.idencaissement = de.idencaissement
+                          LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = e.idmodepaiement
+                          WHERE de.numeroquittance = ANY(%s) AND NOT COALESCE(e.piece_annulee, FALSE)
+                          ORDER BY 1""", [quittances])
+        nature = " / ".join(f"{mode or 'Encaissement'} du {jour:%d/%m/%Y}" for jour, mode in cursor.fetchall())
+    souscripteur = _coordonnees(cursor, f["idclient"])
+    assure = _coordonnees(cursor, f["idassure"]) if f["idassure"] and f["idassure"] != f["idclient"] else None
+    return {
+        "Numero": f["numero"] or "", "DateEmission": _iso(f["dateemission"]), "Souscripteur": souscripteur, "Assure": assure,
+        "Encaisse": sum(p["Encaisse"] for p in produits), "Nature": nature,
+    }
+
+
 def lire(cursor, id_devis):
     package = _package(cursor, id_devis)
     if not package:
@@ -1168,6 +1215,7 @@ def lire(cursor, id_devis):
             "ResteAEncaisser": sum(p["ResteAEncaisser"] for p in produits),
         },
         "TauxHonoraires": {"Cabinet": _nombre(regles["HonoraireCabinet"]), "Gestionnaire": _nombre(regles["HonoraireGestionnaire"])},
+        "Facture": _facture(cursor, id_devis, produits),
     }
 
 

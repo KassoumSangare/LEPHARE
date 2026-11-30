@@ -31,7 +31,7 @@ Récupère la liste des devis associés à un client spécifique pour un produit
 #### Exemple de requête
 
 ```http
-GET http://localhost:8000/api/devisclient/?idclient=61&idproduit=1
+GET http://localhost:8001/api/devisclient/?idclient=61&idproduit=1
 Authorization: Token <votre_token>
 ```
 
@@ -106,7 +106,7 @@ Permet de consolider plusieurs devis existants en un seul nouveau devis. Les dev
 #### Exemple de requête
 
 ```http
-POST http://localhost:8000/api/consolidationdevis/
+POST http://localhost:8001/api/consolidationdevis/
 Authorization: Token <votre_token>
 Content-Type: application/json
 
@@ -150,5 +150,5 @@ Content-Type: application/json
 ## Notes
 
 - Tous les endpoints retournent des données au format JSON
-- L'URL de base utilisée dans les exemples est `http://localhost:8000` (environnement de développement)
+- L'URL de base utilisée dans les exemples est `http://localhost:8001` (environnement de développement)
 - Assurez-vous de remplacer `<votre_token>` par votre token d'authentification valide

@@ -7,6 +7,7 @@ import { oreoleApi } from '../api/endpoints';
 import { logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
+import { documentFactureHtml, valeurRenseignee } from './impressionsSante';
 
 const echapper = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
 const montant = (x) => Math.round(Number(x) || 0).toLocaleString('fr-FR').replace(/[   ]/g, ' ');
@@ -139,17 +140,82 @@ const documentQuittance = (d) => {
 `);
 };
 
-const documentFacture = (d) => documentHtml('Facture du package Oreole Santé', `
-  <h1>${d.Produits.Sante.NumeroPolice ? 'FACTURE' : 'FACTURE PROFORMA'} : OREOLE SANTÉ</h1>
-  ${enTete(d)}
-  <table style="margin-top:8px">
-    ${lignesPackage(d)}
-    <tr class="total"><td colspan="3">Total à payer</td><td class="m">${montant(d.Totaux.Cotisation)} F CFA</td></tr>
-  </table>
-  <p style="margin-top:10px">Arrêtée la présente facture à la somme de <b>${echapper(numberToFrenchWords(Math.round(d.Totaux.Cotisation)))} francs CFA</b>.</p>
-  <p>Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission)}</p>
-  <div class="signatures"><span></span><span>Pour ${echapper(nomCabinet())}</span></div>
-`);
+// Facture du package au modèle de la facture MINENE (demande du 2026-11-30) : souscripteur et assuré principal, polices des
+// trois assurances, effectif, primes par assurance, encaissement, solde et montant en lettres.
+const coordonnees = (c) => {
+  if (!c) return '';
+  const telephones = [valeurRenseignee(c.Mobile), valeurRenseignee(c.Telephone)].filter(Boolean).filter((t, i, l) => l.indexOf(t) === i).join(' / ');
+  return [
+    c.Nom && `<b>${echapper(c.Nom)}</b>`,
+    valeurRenseignee(c.Profession) && echapper(c.Profession),
+    valeurRenseignee(c.Adresse) && echapper(c.Adresse),
+    telephones && `Tél. : ${echapper(telephones)}`,
+    valeurRenseignee(c.Email) && echapper(c.Email),
+  ].filter(Boolean).join('<br/>');
+};
+const enumeration = (l) => (l.length > 1 ? `${l.slice(0, -1).join(', ')} ET ${l[l.length - 1]}` : l[0]);
+
+const documentFacture = (d, offres, r) => {
+  const f = d.Facture || {};
+  const { Sante: sante, IA: ia, AFA: afa } = d.Produits;
+  const contrat = Boolean(sante.NumeroPolice);
+  const total = Number(d.Totaux.Cotisation) || 0;
+  const encaisse = contrat ? Number(f.Encaisse) || 0 : 0;
+  const solde = contrat ? Number(d.Totaux.ResteAEncaisser) || 0 : total;
+  // Familles facturées par ce devis, d'après leur complément : cotisation entière d'une nouvelle famille ; supplément d'enfants
+  // et cartes (part Santé seule) d'un ajout d'ayants droit ; 0 pour une famille recopiée par une incorporation
+  const facturees = d.Adherents.filter((a) => Number(a.Complement) > 0).map((a) => {
+    const entiere = Math.abs(Number(a.Complement) - Number(a.Cotisation)) < 1;
+    return {
+      nom: `${a.Nom} ${a.Prenoms || ''}`.trim(), personnes: Number(a.Personnes) || 1 + (a.Ayants || []).length, total: Number(a.Complement),
+      sante: entiere ? a.PartSante : a.Complement, ia: entiere ? a.PartIA : 0, afa: entiere ? a.PartAFA : 0,
+    };
+  });
+  const familles = facturees.length && Math.abs(facturees.reduce((s, x) => s + x.total, 0) - total) < facturees.length ? facturees : null;
+  const adherents = familles ? familles.length : d.Adherents.length;
+  const personnes = familles ? familles.reduce((s, x) => s + x.personnes, 0) : d.Adherents.reduce((s, a) => s + (Number(a.Personnes) || 1), 0);
+  const souscripteur = coordonnees(f.Souscripteur) || `<b>${echapper(d.Client)}</b>`;
+  const assure = coordonnees(f.Assure) || souscripteur;
+  const numero = f.Numero || sante.NumeroPolice || d.NumeroDevis;
+  const police = (produit) => (!produit ? 'Non souscrite' : echapper(produit.NumeroPolice || 'À émettre'));
+  const effectif = `${adherents} adhérent${adherents > 1 ? 's' : ''}, ${personnes} assuré${personnes > 1 ? 's' : ''}`;
+  const tableFamilles = familles && familles.length > 1 ? `
+    <table class="fm-familles">
+      <tr><th>Adhérent</th><th>Assurés</th><th>Prime TTC Santé</th>${ia ? '<th>Prime TTC IA</th>' : ''}${afa ? '<th>Prime TTC AFA</th>' : ''}<th>Prime totale TTC</th></tr>
+      ${familles.map((x) => `<tr><td>${echapper(x.nom)}</td><td class="m">${x.personnes}</td><td class="m">${montant(x.sante)}</td>
+        ${ia ? `<td class="m">${montant(x.ia)}</td>` : ''}${afa ? `<td class="m">${montant(x.afa)}</td>` : ''}<td class="m"><b>${montant(x.total)}</b></td></tr>`).join('')}
+    </table>` : '';
+  return documentFactureHtml(`Facture Oreole Santé ${numero}`, `
+    <div class="fm-titre">FACTURE OREOLE SANTÉ N° ${echapper(numero)}</div>
+    <div class="fm-objet">OREOLE SANTÉ : ${enumeration(['SANTÉ', ia && 'INDIVIDUELLE ACCIDENTS', afa && 'ASSISTANCE FUNÉRAIRE'].filter(Boolean))}</div>
+    ${contrat ? '' : `<div class="fm-proforma">Facture proforma du devis N° ${echapper(d.NumeroDevis)}, non encore confirmé en contrat</div>`}
+    ${contrat && d.Acte === 'INC' ? `<div class="fm-proforma">Avenant d'incorporation à effet du ${dateFr(d.DateEffet)}</div>` : ''}
+    <table class="fm-table">
+      <colgroup><col style="width:20%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/></colgroup>
+      <tr><td class="cie" colspan="6">Gestionnaire Santé : <b>${echapper(r?.Gestionnaire || sante.Compagnie)}</b>${ia ? ` &nbsp;·&nbsp; IA : <b>${echapper(ia.Compagnie)}</b>` : ''}${afa ? ` &nbsp;·&nbsp; AFA : <b>${echapper(afa.Compagnie)}</b>` : ''} &nbsp;·&nbsp; Intermédiaire : <b>${echapper(nomCabinet())}</b></td></tr>
+      <tr><th colspan="3">SOUSCRIPTEUR</th><th colspan="3">ASSURÉ PRINCIPAL</th></tr>
+      <tr><td class="pers" colspan="3">${souscripteur}</td><td class="pers" colspan="3">${assure}</td></tr>
+      <tr><th>${contrat ? 'Police Santé' : 'Devis Santé'}</th><th>Police IA</th><th>Police AFA</th><th>Effet</th><th>Échéance</th><th>Effectif</th></tr>
+      <tr><td class="v">${echapper(sante.NumeroPolice || d.NumeroDevis)}</td><td class="v">${police(ia)}</td><td class="v">${police(afa)}</td>
+        <td class="v">${dateFr(d.DateEffet)}</td><td class="v">${dateFr(d.DateExpiration)}</td><td class="v">${adherents} adh. / ${personnes} ass.</td></tr>
+    </table>
+    ${tableFamilles}
+    <table class="fm-recap">
+      <tr class="titre"><td colspan="2">OREOLE SANTÉ : ${effectif}</td></tr>
+      <tr><td>Prime TTC Santé</td><td class="m">${montant(d.Totaux.PartSante)}</td></tr>
+      ${ia ? `<tr><td>Prime TTC Individuelle Accidents</td><td class="m">${montant(d.Totaux.PartIA)}</td></tr>` : ''}
+      ${afa ? `<tr><td>Prime TTC Assistance funéraire</td><td class="m">${montant(d.Totaux.PartAFA)}</td></tr>` : ''}
+      <tr class="titre"><td>PRIME TOTALE TTC</td><td class="m">${montant(total)}</td></tr>
+      <tr><td>Encaissement</td><td class="m">${montant(encaisse)}</td></tr>
+      <tr class="solde"><td>Solde à payer</td><td class="m">${montant(solde)}</td></tr>
+    </table>
+    <div class="fm-texte">Arrêtée la présente facture à la somme de <b>${echapper(numberToFrenchWords(Math.round(total)))} FRANCS CFA</b> (${montant(total)} F CFA)${solde > 0 && solde !== total ? `, dont <b>${montant(solde)} F CFA</b> restant à régler` : solde <= 0 ? ', entièrement réglée' : ''}.</div>
+    ${f.Nature ? `<div class="fm-texte">Encaissements : ${echapper(f.Nature)}.</div>` : ''}
+    <div class="fm-cima">Conformément à l'article 13 du Code CIMA, la prise d'effet des garanties est subordonnée au paiement intégral de la prime.</div>
+    <div class="fm-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
+    <div class="fm-fait">Fait à ${echapper(villeSignature())}, le ${dateFr(f.DateEmission || d.DateEmission) || new Date().toLocaleDateString('fr-FR')}</div>
+    <div class="fm-signe">Pour la société</div>`);
+};
 
 const documentCotisations = (d) => documentHtml('État des cotisations Oreole Santé', `
   <h1>ÉTAT DES COTISATIONS : OREOLE SANTÉ</h1>

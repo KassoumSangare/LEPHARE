@@ -843,7 +843,7 @@ export default function NewOreolePage() {
                 <section className="glass-panel" style={carte}>
                   <h2 style={titreCarte}><FileText size={18} color={COULEUR} /> Documents</h2>
                   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 200px), 1fr))', gap: '0.45rem' }}>
-                    {[['cp', 'Conditions particulières'], ['bareme', 'Barème de soins'], ['liste', 'Liste des adhérents'], ['facture', 'Facture du package'], ['cotisations', 'État des cotisations']].map(([type, libelle]) => (
+                    {[['cp', 'Conditions particulières'], ['bareme', 'Barème de soins'], ['liste', 'Liste des adhérents'], ['facture', 'Facture Oreole Santé'], ['cotisations', 'État des cotisations']].map(([type, libelle]) => (
                       <button key={type} type="button" className="btn btn-secondary" style={{ justifyContent: 'flex-start', display: 'flex', alignItems: 'center', gap: '0.4rem', fontSize: '0.8rem' }} onClick={() => imprimerOreole(type, package_.IdDevis)}>
                         <FileText size={14} /> {libelle}
                       </button>

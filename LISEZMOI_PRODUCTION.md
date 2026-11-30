@@ -17,7 +17,9 @@ npm run build
 npm run preview
 ```
 
-L'adresse ne change pas : http://<serveur>:3000. L'interface renvoie toujours `/api` vers l'API sur 127.0.0.1:8000.
+L'adresse ne change pas : http://<serveur>:3000. L'interface renvoie toujours `/api` vers l'API sur 127.0.0.1:8001
+(port 8000 laissé à un autre projet depuis le 2026-11-30 ; autre port possible par la variable `LEPHARE_PORT`, à
+définir pour l'API et pour vite).
 
 Après chaque mise à jour du code de l'interface, relancer `npm run build` (le `.bat` le fait) : `vite preview` sert
 le dossier `frontend\dist` compilé, il ne voit pas les fichiers modifiés tant qu'on ne recompile pas.

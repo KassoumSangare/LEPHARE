@@ -484,11 +484,11 @@ export const ContractDetailPage = () => {
             Documents
           </h3>
           {/* Selon la branche : Dommages (relevé de compte, cotation, pièces), Voyage (attestation seule), Santé (listes
-              et barème), Automobile (attestation, carte brune) ; documentsContrat.jsx */}
+              et barème), Automobile seule (attestation, carte brune) ; documentsContrat.jsx */}
           {/* Oreole Santé : une seule quittance et une seule facture pour le package, quelle que soit la police ouverte */}
           <ListeDocumentsContrat documents={devisOreole
             ? [
-              ...[['quittance', 'Quittance du package'], ['facture', 'Facture du package'],
+              ...[['quittance', 'Quittance du package'], ['facture', 'Facture Oreole Santé'],
                 ...(contratSante ? [['cp', 'Conditions particulières'], ['bareme', 'Barème de soins'], ['liste', 'Liste des adhérents'], ['cotisations', 'État des cotisations']] : [])]
                 .map(([cle, libelle]) => ({ cle, libelle, action: 'Imprimer', ouvrir: () => imprimerOreole(cle, devisOreole), fenetre: false })),
               ...(contratSante ? [] : documents.filter((d) => d.cle !== 'facture')),

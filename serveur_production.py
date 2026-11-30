@@ -6,10 +6,11 @@ modification et ne tient pas la charge de plusieurs postes. Ici l'API tourne sou
 compatible Windows), avec plusieurs fils d'exécution pour servir les postes en parallèle.
 
 Installation (une fois) :   pip install waitress
-Lancement :                 python serveur_production.py            (127.0.0.1:8000, 16 fils)
-Options :                   python serveur_production.py --port 8000 --hote 0.0.0.0 --fils 24
+Lancement :                 python serveur_production.py            (127.0.0.1:8001, 16 fils)
+Options :                   python serveur_production.py --port 8001 --hote 0.0.0.0 --fils 24
 
-Le frontend (vite preview, voir LISEZMOI_PRODUCTION.md) renvoie /api vers 127.0.0.1:8000 : l'hôte par défaut suffit.
+Le frontend (vite preview, voir LISEZMOI_PRODUCTION.md) renvoie /api vers 127.0.0.1:8001 : l'hôte par défaut suffit.
+Pour un autre port, définir LEPHARE_PORT avant de lancer ce script et vite (le proxy lit la même variable).
 """
 import argparse
 import os
@@ -26,7 +27,7 @@ os.environ.setdefault("DJANGO_SETTINGS_MODULE", "uranus.settings")
 def main():
     parametres = argparse.ArgumentParser(description="API LE PHARE en production (waitress)")
     parametres.add_argument("--hote", default=os.environ.get("LEPHARE_HOTE", "127.0.0.1"))
-    parametres.add_argument("--port", type=int, default=int(os.environ.get("LEPHARE_PORT", "8000")))
+    parametres.add_argument("--port", type=int, default=int(os.environ.get("LEPHARE_PORT", "8001")))
     parametres.add_argument("--fils", type=int, default=int(os.environ.get("LEPHARE_FILS", "16")),
                             help="requêtes traitées en même temps (une connexion PostgreSQL par fil)")
     args = parametres.parse_args()

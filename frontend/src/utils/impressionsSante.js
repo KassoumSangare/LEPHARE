@@ -612,6 +612,10 @@ const pageFactureMinene = (d) => {
     <div class="fm-signe">Pour la société</div>`);
 };
 
+// Facture Oreole Santé (impressionsOreole.js) : même gabarit, mêmes styles et même pied que la facture MINENE (demande du 2026-11-30)
+export const documentFactureHtml = (titre, corps) => documentHtml(titre, [page(corps)], FACTURE);
+export { renseigne as valeurRenseignee };
+
 // ------------------------------------------------------------------ Ayants droit (IA MINENE)
 const pageAyantsDroit = (d) => {
   const ayants = d.ayantsDroit || [];

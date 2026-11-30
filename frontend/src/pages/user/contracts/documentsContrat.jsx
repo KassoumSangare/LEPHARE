@@ -30,9 +30,12 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
   const contratDommages = Boolean(contract) && estDevisDommages(contrat);
   // Santé : barème MINENE, liste des assurés et ayants droit de l'IA MINENE (comme URANUS)
   const contratSante = Boolean(contract) && estDevisSante(contrat);
-  // RC (produit 8) : ni attestation automobile ni carte brune
   const idProduit = Number(contrat.raw?.idproduit?.id_produit ?? contrat.raw?.idproduit?.IdProduit ?? contrat.raw?.idproduit) || 0;
   const contratRc = idProduit === 8 || /responsabilit/i.test(String(contrat.produit || ''));
+  // Attestation et carte brune : Automobile (produit 1) seulement (demande du 2026-11-30). La branche normalisée ne
+  // sert qu'à défaut de produit : brancheDuProduit range en « Auto » un produit qu'elle ne reconnaît pas.
+  const contratAuto = idProduit ? idProduit === 1 : Boolean(contract) && contrat.branche === 'Auto'
+    && !contratVoyage && !contratDommages && !contratSante && !contratRc;
 
   const [releveOuvert, setReleveOuvert] = useState(false);
   const [fenetreDocument, setFenetreDocument] = useState(null);
@@ -101,8 +104,8 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
     // MINENE (police Santé, ou IA / RC qui lui est rattachée) : facture des trois assurances, à l'en-tête du client
     ...(idContratFactureMinene ? [imprimer('facture-minene', 'Facture MINENE',
       () => imprimerDocumentSante('facture', { idcontrat: idContratFactureMinene }))] : []),
-    // Santé, Voyage, RC et Dommages : ni attestation automobile ni carte brune
-    ...(!contratVoyage && !contratRc && !contratDommages && !contratSante ? [
+    // Automobile seulement : aucune autre branche n'a d'attestation automobile ni de carte brune
+    ...(contratAuto ? [
       { cle: 'attestation', libelle: 'Editions Attestation', action: 'Editer', ouvrir: () => setFenetreDocument('attestation'), fenetre: true },
       { cle: 'carte_brune', libelle: 'Carte Brune', action: 'Imprimer', ouvrir: () => setFenetreDocument('carte_brune'), fenetre: true },
     ] : []),
