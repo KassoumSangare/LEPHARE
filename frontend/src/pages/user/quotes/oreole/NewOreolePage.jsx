@@ -42,6 +42,16 @@ const TYPES_REDUCTION = [{ code: 'M', libelle: 'Montant (F)' }, { code: 'P', lib
 const LIENS = [{ code: 'C', libelle: 'Conjoint' }, { code: 'E', libelle: 'Enfant' }];
 const ayantVide = (lien = 'E') => ({ cle: nouvelleCle(), Lien: lien, Nom: '', Prenoms: '', DateNaissance: '', Sexe: '' });
 const libelleOffre = (o) => `${fcfa(o.Cotisation)} F${!o.PartIA && !o.PartAFA ? ' - Santé seule' : ''}`;
+// Famille enregistrée sans IA ou sans AFA (part à 0, produit non émis) : parts retirées et nature de sa cotisation imposée.
+// Depuis le 2026-11-12 la cotisation imposée est enregistrée nette des parts retirées ; avant (ou fichier sans colonnes IA et AFA),
+// elle les comprend déjà. Nette quand, parts de l'offre rajoutées, elle retombe sur le prix de l'offre (ou le prix négocié).
+const partsRetirees = (ligne, emis) => ['PartIA', 'PartAFA'].filter((c) => !emis[c] && !Number(ligne[c]));
+const cotisationNette = (ligne, offre, prixFamille, retirees) => {
+  const imposee = Number(ligne.CotisationImposee) || 0;
+  if (!imposee || !offre || !retirees.length) return false;
+  const reprise = retirees.reduce((s, c) => s + (Number(offre[c]) || 0), 0);
+  return Math.abs(imposee + reprise - (Number(prixFamille) || Number(offre.Cotisation) || 0)) < 1;
+};
 const erreursLigne = (l, effet) => {
   const erreurs = [];
   if (!String(l.Nom || '').trim()) erreurs.push('nom à saisir');
@@ -199,6 +209,9 @@ export default function NewOreolePage() {
           const repris = d.Adherents.map((a) => ligneVide({
             ...a, PartFichier: a.CotisationImposee > 0,
             PartRetiree: { PartIA: sansIA && !Number(a.PartIA), PartAFA: sansAFA && !Number(a.PartAFA) },
+            // Recochée, la part n'est ajoutée qu'à une cotisation imposée nette : sinon elle y est déjà (comptée deux fois)
+            ImposeeNette: cotisationNette(a, ref.Offres.find((o) => o.IdOffre === Number(a.IdOffre)), d.PrixFamille,
+              partsRetirees(a, { PartIA: !sansIA, PartAFA: !sansAFA })),
             Ayants: (a.Ayants || []).map((x) => ({ ...x, cle: nouvelleCle() })),
           }));
           setLignes(repris);
@@ -222,7 +235,20 @@ export default function NewOreolePage() {
           setApporteurValeur(b.ApporteurValeur || 0);
           setApporteurConvention(Boolean(b.ApporteurValeur));
           if (acteDemande === 'REN') {
-            setLignes(b.Adherents.map((a) => ligneVide({ ...a, IdAdherent: undefined, PartFichier: a.CotisationImposee > 0, Ayants: (a.Ayants || []).map((x) => ({ ...x, cle: nouvelleCle() })) })));
+            // IA ou AFA non émise sur la police (part à 0) : la part de l'offre est reprise et la case « Émettre » décide seule, cochée
+            // la part compte, décochée elle sort de la cotisation (demande du 2026-11-30 : primes IA et AFA restées à 0 F une fois cochées).
+            // Cotisation imposée nette de ces parts : remise au cumul des trois produits, sur lequel le serveur retire une case décochée.
+            setLignes(b.Adherents.map((a) => {
+              const retirees = partsRetirees(a, { PartIA: b.AvecIA, PartAFA: b.AvecAFA });
+              const offre = ref.Offres.find((o) => o.IdOffre === Number(a.IdOffre));
+              const reprise = cotisationNette(a, offre, b.PrixFamille, retirees) ? retirees.reduce((s, c) => s + (Number(offre[c]) || 0), 0) : 0;
+              return ligneVide({
+                ...a, IdAdherent: undefined, PartFichier: a.CotisationImposee > 0,
+                ...Object.fromEntries(retirees.map((c) => [c, undefined])),
+                CotisationImposee: (Number(a.CotisationImposee) || 0) + reprise,
+                Ayants: (a.Ayants || []).map((x) => ({ ...x, cle: nouvelleCle() })),
+              });
+            }));
             setEtape(2);
           }
         }
@@ -373,7 +399,7 @@ export default function NewOreolePage() {
       const part = Number(offres.find((o) => o.IdOffre === Number(l.IdOffre || idOffre))?.[champ]) || 0;
       return {
         ...l, [champ]: part, PartRetiree: { ...l.PartRetiree, [champ]: false },
-        CotisationImposee: Number(l.CotisationImposee) > 0 ? Number(l.CotisationImposee) + part : l.CotisationImposee,
+        CotisationImposee: Number(l.CotisationImposee) > 0 && l.ImposeeNette ? Number(l.CotisationImposee) + part : l.CotisationImposee,
       };
     }));
   };

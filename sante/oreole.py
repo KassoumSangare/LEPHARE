@@ -1675,9 +1675,12 @@ def preparation(id_contrat, acte):
         base, package = _base_sante(cursor, id_contrat)
         donnees = lire(cursor, package["iddevis_sante"])
         effet = base["dateexpiration"] + timedelta(days=1)
+        emis = lambda produit: bool(donnees["Produits"][produit] and not donnees["Produits"][produit]["Archive"])  # noqa: E731
         retour = {
             "IdContratBase": base["idcontrat"], "NumeroPolice": base["numeropolice"], "Client": base["client"], "IdClient": base["idclient"], "Cible": package["cible"],
             "PeriodeEffet": _iso(base["dateeffet"]), "PeriodeExpiration": _iso(base["dateexpiration"]), "Acte": acte,
+            # Produits liés émis sur la police : une famille sans IA ou sans AFA reprend au renouvellement la part de son offre si la case est cochée
+            "AvecIA": emis("IA"), "AvecAFA": emis("AFA"),
             "Adherents": donnees["Adherents"], "IdOffre": donnees["IdOffre"], "PrixFamille": donnees["PrixFamille"], "Carte": donnees["Carte"],
             "IdApporteur": donnees["IdApporteur"], "ApporteurMode": donnees["ApporteurMode"], "ApporteurValeur": donnees["ApporteurValeur"],
         }
