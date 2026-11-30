@@ -452,6 +452,11 @@ REGLES = [
       action="corrections.cheque_solde"),
     R("POST", r"corrections/contrats/(?P<id_contrat>\d+)/realignement/?$", _correction("contrats.admin_update"), objet="contrat",
       cles=("id_contrat",), action="corrections.contrat_realignement"),
+    # Correction d'un contrat par un fichier réimporté : état, ouverture (devis rouvert), abandon ; bandeau des écrans de branche
+    R("GET", r"corrections/contrats/\d+/fichier/?$", _correction("contrats.admin_update")),
+    R("POST,DELETE", r"corrections/contrats/(?P<id_contrat>\d+)/fichier/?$", _correction("contrats.admin_update"), objet="contrat",
+      cles=("id_contrat",), action="corrections.contrat_fichier"),
+    R("GET", r"corrections/devis/\d+/fichier/?$", "devis.view"),
     R("DELETE", r"cheques/(?P<id_cheque>\d+)/", "encaissements.cancel", objet="cheque", cles=("id_cheque",)),
     R("PUT,PATCH,DELETE", r"encaissement/(?P<pk>\d+)", "encaissements.cancel", objet="encaissement", cles=("pk",)),
     R("POST", r"(enregistrementencaissement|cheques/echeancier/|initiationpaiementmobile|quittances-cima/$|encaissement/$|"

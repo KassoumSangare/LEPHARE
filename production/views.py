@@ -3339,6 +3339,33 @@ def _confirmation_oreole(donnees):
                         status=status.HTTP_201_CREATED, safe=False)
 
 
+def _confirmation_correction(donnees, request):
+    """Devis rouvert par une correction par fichier (Administration > Corrections) : sa confirmation refait le contrat d'origine
+    (même police, même quittance, encaissements gardés) au lieu d'en créer un nouveau (production/correction_fichier.py)."""
+    from django.db import DatabaseError
+
+    from autorisations.journal import completer_audit
+
+    from .correction_fichier import ErreurCorrectionFichier, PermissionCorrectionFichier, appliquer
+
+    id_devis = int(donnees.get("IdDevis") or 0)
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            id_contrat = appliquer(cursor, id_devis, request.user)
+            if id_contrat is None:
+                return None
+            cursor.execute("SELECT TRIM(numeropolice), primettc FROM stdcontrat WHERE idcontrat = %s", [id_contrat])
+            police, ttc = cursor.fetchone()
+    except PermissionCorrectionFichier as erreur:
+        return JsonResponse([{"ObjectId": 0, "OutputMessage": str(erreur)}], status=status.HTTP_403_FORBIDDEN, safe=False)
+    except (ErreurCorrectionFichier, DatabaseError) as erreur:
+        return JsonResponse([{"ObjectId": 0, "OutputMessage": str(erreur).split("\n")[0][:400]}], status=status.HTTP_400_BAD_REQUEST, safe=False)
+    completer_audit(request, module="corrections", action="corrections.contrat_fichier", objet_type="contrat", objet_id=id_contrat,
+                    description=f"Police {police} : contrat corrigé depuis son devis réimporté (TTC {float(ttc or 0):,.0f} F)".replace(",", " "))
+    return JsonResponse([{"ObjectId": id_contrat, "OutputMessage": f"Contrat {police} corrigé : même police, même quittance."}],
+                        status=status.HTTP_201_CREATED, safe=False)
+
+
 def _confirmation_minene(donnees, id_utilisateur):
     """Devis Santé MINENE (affaire nouvelle ou renouvellement) confirmé d'où que ce soit : Santé, IA et RC émises ensemble (minene_package)."""
     from .minene_package import ErreurMinene, confirmation_depuis_registre
@@ -3364,6 +3391,10 @@ def create_contract(request):
         data=confirmationdevis_data
     )
     if confirmationdevis_serializer.is_valid():
+        # Correction par fichier ouverte sur ce devis : le contrat d'origine est refait, avant tout autre circuit de confirmation
+        reponse_correction = _confirmation_correction(confirmationdevis_data, request)
+        if reponse_correction is not None:
+            return reponse_correction
         reponse_oreole = _confirmation_oreole(confirmationdevis_data)
         if reponse_oreole is not None:
             return reponse_oreole

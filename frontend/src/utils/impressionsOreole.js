@@ -77,6 +77,35 @@ const offresDu = (d, offres) => {
   return ids.map((id) => offres.find((o) => o.IdOffre === id)).filter(Boolean);
 };
 
+// Clause réglable de la convention (Réglages Oreole Santé, onglet « Conditions particulières ») : un paragraphe par ligne
+const clause = (texte, style = '') => String(texte || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+  .map((l, i) => `<p${style && i === 0 ? ` style="${style}"` : ''}>${echapper(l)}</p>`).join('');
+
+// Contrat à plusieurs formules : familles, personnes et cotisation de chacune (demande du 2026-11-30)
+const formulesDuContrat = (d, offres) => {
+  const parOffre = new Map();
+  d.Adherents.forEach((a) => {
+    const f = parOffre.get(a.IdOffre) || { familles: 0, personnes: 0, cotisation: 0, libelle: a.Offre };
+    f.familles += 1;
+    f.personnes += Number(a.Personnes) || 1 + (a.Ayants || []).length;
+    f.cotisation += Number(a.Cotisation) || 0;
+    parOffre.set(a.IdOffre, f);
+  });
+  if (parOffre.size < 2) return '';
+  const lignes = [...parOffre.entries()].map(([id, f]) => ({ ...f, offre: offres.find((o) => o.IdOffre === id) }))
+    .sort((a, b) => (Number(a.offre?.Cotisation) || 0) - (Number(b.offre?.Cotisation) || 0));
+  const libelle = (l) => (l.offre
+    ? `Cotisation de ${montant(l.offre.Cotisation)} F : ${l.offre.SoinsExternes} % soins externes, ${l.offre.Hospitalisation} % hospitalisation`
+    : echapper(l.libelle));
+  const total = (cle) => lignes.reduce((s, l) => s + l[cle], 0);
+  return `<h2>Formules du contrat</h2>
+  <table>
+    <tr><th>Formule</th><th class="m">Familles</th><th class="m">Personnes</th><th class="m">Cotisation annuelle</th></tr>
+    ${lignes.map((l) => `<tr><td>${libelle(l)}</td><td class="m">${l.familles}</td><td class="m">${l.personnes}</td><td class="m">${montant(l.cotisation)}</td></tr>`).join('')}
+    <tr class="total"><td>Total</td><td class="m">${total('familles')}</td><td class="m">${total('personnes')}</td><td class="m">${montant(total('cotisation'))}</td></tr>
+  </table>`;
+};
+
 const documentCP = (d, offres, r) => documentHtml('Conditions particulières Oreole Santé', `
   <h1>CONDITIONS PARTICULIÈRES : OREOLE SANTÉ</h1>
   ${enTete(d)}
@@ -88,12 +117,13 @@ const documentCP = (d, offres, r) => documentHtml('Conditions particulières Ore
     ${d.Produits.AFA ? `<tr><td>Assistance funéraire</td><td>${echapper(d.Produits.AFA.Compagnie)}</td><td>${echapper(d.Produits.AFA.NumeroPolice || '-')}</td><td class="m">${montant(d.Totaux.PartAFA)}</td></tr>` : ''}
     <tr class="total"><td colspan="3">Cotisation totale</td><td class="m">${montant(d.Totaux.Cotisation)}</td></tr>
   </table>
-  <p>Chaque cotisation couvre l'assuré principal, son conjoint et quatre enfants. La cotisation est forfaitaire : elle n'est ni proratisée ni remboursée en cours de contrat.</p>
-  <p>Offre susceptible de modifications en fonction de certains antécédents médicaux et de l'existence de pathologies chroniques, celles-ci pouvant avoir un impact sur la sinistralité.</p>
+  ${formulesDuContrat(d, offres)}
+  ${clause(r.TexteCouverture)}
+  ${clause(r.TexteReserve)}
   <h2>Délais de carence</h2>
   ${CARENCES(r)}
   ${offresDu(d, offres).map((o, i) => `<div class="${i === 0 ? 'saut' : ''}">${bareme(o, r)}</div>`).join('')}
-  <p style="margin-top:14px">Réseau de soins et réseau de pharmacies en annexe. La liste des adhérents est jointe aux présentes.</p>
+  ${clause(r.TexteAnnexes, 'margin-top:14px')}
   <p>Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission)}</p>
   <div class="signatures"><span>Le Souscripteur</span><span>Pour ${echapper(nomCabinet())}${imageSignatureCabinet()}</span></div>
 `);

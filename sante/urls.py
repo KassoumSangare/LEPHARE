@@ -153,6 +153,7 @@ urlpatterns = [
     path(r"oreole/devis/<int:iddevis>/", oreole.lecture, name="oreole-lecture"),
     path(r"oreole/devis/<int:iddevis>/emission/", oreole.emission, name="oreole-emission"),
     path(r"oreole/lien/<int:iddevis>/", oreole.lien, name="oreole-lien"),
+    path(r"oreole/registre/", oreole.registre, name="oreole-registre"),
     path(r"oreole/devis/<int:iddevis>/encaissement/", oreole.encaissement, name="oreole-encaissement"),
     path(r"oreole/caisse/", oreole.caisse, name="oreole-caisse"),
     path(r"oreole/polices/", oreole.polices, name="oreole-polices"),

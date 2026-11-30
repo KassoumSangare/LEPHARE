@@ -93,6 +93,24 @@ class TarifOreole(SimpleTestCase):
         t = tarifer_adherent(OFFRE_436, {"Age": 40, "CotisationImposee": D(400000), "ReductionType": "P", "ReductionValeur": D(5)}, REGLES)
         self.assertEqual(t["Cotisation"], 380000)
 
+    # Majoration (demande du 2026-11-30) : valeur négative, en pourcentage ou en montant ; seuls les frais courtiers montent
+    def test_majoration_en_pourcentage_sur_la_cotisation_surprimee(self):
+        t = tarifer_adherent(OFFRE_436, {"Age": 40, "Affections": 1, "ReductionType": "P", "ReductionValeur": D(-10)}, REGLES)
+        self.assertEqual((t["MontantMajoration"], t["MontantReduction"]), (56784, 0))  # 567 840 x 10 %
+        self.assertEqual(t["Cotisation"], 567840 + 56784)
+        self.assertEqual((t["PrimeHt"], t["PartIA"], t["PartAFA"]), (123333, 6000, 7500))
+        self.assertEqual(t["FraisCourtiers"], 289967 + 131040 + 56784)
+
+    def test_majoration_en_montant_hors_cartes(self):
+        t = tarifer_adherent(OFFRE_436, {"Age": 40, "Personnes": 3, "ReductionType": "M", "ReductionValeur": D(-63200)}, REGLES, carte=True)
+        self.assertEqual(t["MontantMajoration"], 63200)
+        self.assertEqual(t["Cotisation"], 500000 + 9000)
+
+    def test_majoration_sur_cotisation_imposee(self):
+        t = tarifer_adherent(OFFRE_575, {"Age": 40, "CotisationImposee": D(575000), "ReductionType": "P", "ReductionValeur": D(-20)}, REGLES)
+        self.assertEqual(t["Cotisation"], 690000)
+        self.assertEqual((t["PartIA"], t["PartAFA"], t["PartSante"]), (17000, 15000, 658000))
+
     def test_sans_type_ou_valeur_aucune_reduction(self):
         self.assertEqual(tarifer_adherent(OFFRE_436, {"Age": 40, "ReductionValeur": D(10)}, REGLES)["Cotisation"], 436800)
         self.assertEqual(tarifer_adherent(OFFRE_436, {"Age": 40, "ReductionType": "P"}, REGLES)["MontantReduction"], 0)

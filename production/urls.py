@@ -913,6 +913,9 @@ urlpatterns = [
     path("corrections/clients/fusion/", corrections.vue_fusion_clients, name="corrections-clients-fusion"),
     path("corrections/cheques/<int:id_cheque>/solde/", corrections.vue_solde_cheque, name="corrections-cheque-solde"),
     path("corrections/contrats/<int:id_contrat>/realignement/", corrections.vue_realignement_contrat, name="corrections-contrat-realignement"),
+    # Correction d'un contrat par un fichier réimporté (production/correction_fichier.py)
+    path("corrections/contrats/<int:id_contrat>/fichier/", corrections.vue_correction_fichier, name="corrections-contrat-fichier"),
+    path("corrections/devis/<int:id_devis>/fichier/", corrections.vue_correction_devis, name="corrections-devis-fichier"),
     # Guichet « Encaissement des Primes » : toutes les quittances à encaisser, chèques du client (production/caisse_guichet.py)
     path("caisse/a-encaisser/", caisse_guichet.vue_a_encaisser, name="caisse-a-encaisser"),
     path("caisse/clients/<int:id_client>/cheques/", caisse_guichet.vue_cheques_client, name="caisse-cheques-client"),

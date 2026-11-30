@@ -76,7 +76,9 @@ GARANTIE_SANTE, GARANTIE_SURPRIME_AFFECTION, GARANTIE_SURPRIME_AGE = 98, 99, 167
 TYPE_PARTICULIER, TYPE_SOCIETE = 1, 2
 ACTES = ("AFN", "REN", "INC")
 ENFANTS_COMPRIS = 4
-TYPES_REDUCTION = ("M", "P")  # réduction d'une famille : montant ou pourcentage
+TYPES_REDUCTION = ("M", "P")  # ajustement d'une famille : montant ou pourcentage
+SENS_AJUSTEMENT = ("R", "M")  # réduction ou majoration (demande du 2026-11-30) ; une majoration est enregistrée en valeur négative
+MAJORATION_MAX_POURCENT = Decimal(500)
 TAILLE_FICHIER_MAX = 8 * 1024 * 1024
 ZERO = Decimal(0)
 # Option de l'effectif (numérotation MCI, contraire aux tarifs) : offre proposée quand la prime ne désigne aucune offre
@@ -178,7 +180,19 @@ def reglages():
         },
         "AlerteBons": int(nombre("oreole.alerte_bons", 15)),
         "AlertePharmacie": nombre("oreole.alerte_pharmacie", 200000),
+        # Clauses des conditions particulières (convention), réglables dans l'admin (demande du 2026-11-30)
+        "TexteCouverture": str(valeur_parametre("oreole.cp_couverture", TEXTE_CP_COUVERTURE)),
+        "TexteReserve": str(valeur_parametre("oreole.cp_reserve", TEXTE_CP_RESERVE)),
+        "TexteAnnexes": str(valeur_parametre("oreole.cp_annexes", TEXTE_CP_ANNEXES)),
     }
+
+
+# Clauses d'origine des conditions particulières (configuration_api 0113 les reprend comme valeurs d'origine)
+TEXTE_CP_COUVERTURE = ("Chaque cotisation couvre l'assuré principal, son conjoint et quatre enfants. La cotisation est forfaitaire : "
+                       "elle n'est ni proratisée ni remboursée en cours de contrat.")
+TEXTE_CP_RESERVE = ("Offre susceptible de modifications en fonction de certains antécédents médicaux et de l'existence de pathologies "
+                    "chroniques, celles-ci pouvant avoir un impact sur la sinistralité.")
+TEXTE_CP_ANNEXES = "Réseau de soins et réseau de pharmacies en annexe. La liste des adhérents est jointe aux présentes."
 
 
 COLONNES_OFFRE = """idoffre, code, cible, nature, libelle, cotisation, primeht, accessoires, partia, partafa, idoffreia, capitalia,
@@ -274,18 +288,23 @@ def tarifer_adherent(offre, ligne, regles, prix_famille=None, carte=False):
         "Cotisation": cotisation, "PartSante": part_sante, "PartIA": part_ia, "PartAFA": part_afa,
         "PrimeHt": offre["primeht"], "Accessoires": offre["accessoires"], "FraisCourtiers": frais,
         "SurprimeAffection": _franc(surprime_affection), "SurprimeAge": _franc(surprime_age), "MontantEnfants": _franc(enfants),
-        "MontantCartes": _franc(cartes), "MontantReduction": _franc(reduction), "TauxAffection": taux_aff, "TauxAge": taux_ag,
+        "MontantCartes": _franc(cartes), "MontantReduction": _franc(max(reduction, ZERO)), "MontantMajoration": _franc(max(-reduction, ZERO)),
+        "TauxAffection": taux_aff, "TauxAge": taux_ag,
         "PrixOffre": offre["cotisation"], "Ecart": cotisation - offre["cotisation"],
     }
 
 
 def montant_reduction(cotisation, type_reduction, valeur):
-    """Réduction accordée à une famille (demande du 2026-11-23) : montant (M) ou pourcentage (P) de sa cotisation hors cartes,
-    surprimes et enfants en plus compris (ou de la cotisation imposée). Comme les surprimes, elle ne touche que les frais
-    courtiers : la prime HT de MCI, l'IA et l'AFA ne changent pas (cotisation sous la part de MCI refusée par _lire_saisie)."""
+    """Ajustement d'une famille, positif pour une réduction (demande du 2026-11-23), négatif pour une majoration (valeur négative,
+    demande du 2026-11-30) : montant (M) ou pourcentage (P) de sa cotisation hors cartes, surprimes et enfants en plus compris (ou de
+    la cotisation imposée). Comme les surprimes, il ne touche que les frais courtiers : la prime HT de MCI, l'IA et l'AFA ne changent
+    pas (cotisation sous la part de MCI refusée par _lire_saisie)."""
     valeur = valeur or ZERO
-    if valeur <= 0 or type_reduction not in TYPES_REDUCTION:
+    if not valeur or type_reduction not in TYPES_REDUCTION:
         return ZERO
+    if valeur < 0:
+        majoration = -valeur
+        return -(cotisation * min(majoration, MAJORATION_MAX_POURCENT) / 100 if type_reduction == "P" else majoration)
     if type_reduction == "P":
         return cotisation * min(valeur, Decimal(100)) / 100
     return min(valeur, cotisation)
@@ -361,17 +380,28 @@ def _ligne_saisie(rang, brut, offres, regles, effet, correspondances, offre_defa
         erreurs.append(str(erreur))
         affections, taux_affection, taux_age_saisi, surprime, cotisation_imposee = 0, None, None, ZERO, ZERO
         part_ia_saisie, part_afa_saisie, reduction_valeur = None, None, ZERO
+    # Ajustement de la famille : réduction ou majoration (AjustementSens R ou M ; une valeur négative reçue vaut majoration),
+    # en montant (M) ou en pourcentage (P) ; enregistré signé, négatif pour une majoration
     reduction_type = _texte(brut.get("ReductionType")).upper()[:1]
+    sens = _texte(brut.get("AjustementSens")).upper()[:1] or "R"
+    if sens not in SENS_AJUSTEMENT:
+        sens = "R"
+    if reduction_valeur < 0:
+        sens, reduction_valeur = "M", -reduction_valeur
     if reduction_valeur > 0 and reduction_type not in TYPES_REDUCTION:
         reduction_type = "M"
     if reduction_valeur <= 0:
-        reduction_type, reduction_valeur = "", ZERO
+        reduction_type, reduction_valeur, sens = "", ZERO, "R"
     if affections < 0 or affections > regles["AffectionsMax"]:
         erreurs.append(f"affections : de 0 à {regles['AffectionsMax']}")
-    if surprime < 0 or cotisation_imposee < 0 or reduction_valeur < 0:
+    if surprime < 0 or cotisation_imposee < 0:
         erreurs.append("montant négatif")
-    if reduction_type == "P" and reduction_valeur >= 100:
+    if reduction_type == "P" and sens == "R" and reduction_valeur >= 100:
         erreurs.append("réduction : moins de 100 %")
+    if reduction_type == "P" and sens == "M" and reduction_valeur > MAJORATION_MAX_POURCENT:
+        erreurs.append(f"majoration : {MAJORATION_MAX_POURCENT:.0f} % au plus")
+    if sens == "M":
+        reduction_valeur = -reduction_valeur
 
     enfants_en_plus = max(_entier(brut.get("EnfantsEnPlus")), enfants_declares - ENFANTS_COMPRIS, 0)
     personnes = max(_entier(brut.get("Personnes")), 1 + len(ayants), 1)
@@ -489,7 +519,8 @@ def _totaux(lignes, regles):
         "Familles": len(lignes), "Cotisation": somme("Cotisation"), "PartSante": somme("PartSante"), "PartIA": somme("PartIA"),
         "PartAFA": somme("PartAFA"), "PrimeHt": prime_ht, "Accessoires": somme("Accessoires"), "FraisCourtiers": somme("FraisCourtiers"),
         "SurprimeAffection": somme("SurprimeAffection"), "SurprimeAge": somme("SurprimeAge"), "MontantEnfants": somme("MontantEnfants"),
-        "MontantCartes": somme("MontantCartes"), "MontantReduction": somme("MontantReduction"), "Ecart": somme("Ecart"),
+        "MontantCartes": somme("MontantCartes"), "MontantReduction": somme("MontantReduction"),
+        "MontantMajoration": sum((t.get("MontantMajoration", ZERO) for t in tarifs), ZERO), "Ecart": somme("Ecart"),
         "HonoraireCabinet": _franc(prime_ht * regles["HonoraireCabinet"] / 100),
         "HonoraireGestionnaire": _franc(prime_ht * regles["HonoraireGestionnaire"] / 100),
         "PartMCI": prime_ht + somme("Accessoires"),
@@ -584,6 +615,22 @@ def _filiale(cursor, entete, id_devis, id_offre, id_utilisateur):
     return cursor.fetchone()[0]
 
 
+def _sens_disponible(cursor):
+    """Migration production 0234 appliquée (colonne ajustementsens : réduction ou majoration d'une famille) ?"""
+    cursor.execute("""SELECT 1 FROM information_schema.columns WHERE table_name = 'lephare_oreole_adherent' AND column_name = 'ajustementsens'""")
+    return cursor.fetchone() is not None
+
+
+def _ajustement_a_ecrire(cursor, ligne, tarif):
+    """(type, valeur saisie, montant calculé, sens) de l'ajustement d'une famille, valeurs positives comme l'exige la base."""
+    valeur = ligne.get("ReductionValeur") or ZERO
+    sens = "M" if valeur < 0 else "R"
+    montant = (tarif.get("MontantMajoration") if sens == "M" else tarif.get("MontantReduction")) or ZERO
+    if sens == "M" and not _sens_disponible(cursor):
+        raise ErreurOreole(f"{ligne.get('Libelle', 'Famille')} : la majoration demande la mise à jour de la base (migration production 0234).")
+    return ligne.get("ReductionType") or "", abs(valeur), montant, sens
+
+
 def _ecrire_adherent(cursor, entete, id_devis, id_filiale, ligne, id_utilisateur, complement=None):
     tarif = ligne["Tarif"]
     cursor.execute(
@@ -601,18 +648,20 @@ def _ecrire_adherent(cursor, entete, id_devis, id_filiale, ligne, id_utilisateur
     for ayant in ligne["Ayants"]:
         _ecrire_affilie(cursor, entete, id_devis, id_adherent, id_utilisateur, ayant["Lien"], ayant["Nom"], ayant["Prenoms"], ayant["DateNaissance"],
                         ayant["Sexe"], "", ZERO, 0, ZERO)
+    type_ajustement, valeur_ajustement, montant_ajustement, sens = _ajustement_a_ecrire(cursor, ligne, tarif)
+    avec_sens = _sens_disponible(cursor)
     cursor.execute(
-        """INSERT INTO lephare_oreole_adherent (iddevis, idadherent, idclient, idoffre, affections, tauxaffection, tauxage, surprimeimposee,
+        f"""INSERT INTO lephare_oreole_adherent (iddevis, idadherent, idclient, idoffre, affections, tauxaffection, tauxage, surprimeimposee,
                cotisationimposee, enfantsenplus, personnes, beneficiaires, cotisation, partsante, partia, partafa, primeht, accessoires, fraiscourtiers,
                surprimeaffection, surprimeage, montantenfants, montantcartes, idoffreia, capitalia, capitalafa, complement, reductiontype,
-               reductionvaleur, montantreduction)
-           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+               reductionvaleur, montantreduction{", ajustementsens" if avec_sens else ""})
+           VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s{", %s" if avec_sens else ""})""",
         [id_devis, id_adherent, ligne.get("IdClient") or None, ligne["IdOffre"], ligne["Affections"], ligne["TauxAffection"], ligne["TauxAge"],
          ligne["SurprimeImposee"], ligne["CotisationImposee"], ligne["EnfantsEnPlus"], ligne["Personnes"], ligne["Beneficiaires"], tarif["Cotisation"],
          tarif["PartSante"], tarif["PartIA"], tarif["PartAFA"], tarif["PrimeHt"], tarif["Accessoires"], tarif["FraisCourtiers"],
          tarif["SurprimeAffection"], tarif["SurprimeAge"], tarif["MontantEnfants"], tarif["MontantCartes"], ligne["IdOffreIA"], ligne["CapitalIA"],
-         ligne["CapitalAFA"], tarif["Cotisation"] if complement is None else complement, ligne.get("ReductionType") or "",
-         ligne.get("ReductionValeur") or ZERO, tarif.get("MontantReduction") or ZERO],
+         ligne["CapitalAFA"], tarif["Cotisation"] if complement is None else complement, type_ajustement, valeur_ajustement, montant_ajustement,
+         *([sens] if avec_sens else [])],
     )
     return id_adherent
 
@@ -758,7 +807,14 @@ def _ecrire_afa(cursor, entete, lignes, id_devis, id_utilisateur, id_contrat_ren
 
 
 def _retirer_devis(cursor, id_devis):
-    """Produit lié décoché avant confirmation : son devis est archivé, jamais un contrat."""
+    """Produit lié décoché avant confirmation : son devis est archivé, jamais un contrat. Police déjà émise (package rouvert par une
+    correction par fichier) : refus, son retrait passe par un avenant."""
+    cursor.execute("""SELECT d.idproduit, TRIM(c.numeropolice) FROM stddevis d JOIN stdcontrat c ON c.iddevis = d.iddevis
+                      AND COALESCE(c.idcontratannulation, 0) = 0 WHERE d.iddevis = %s LIMIT 1""", [id_devis])
+    emise = cursor.fetchone()
+    if emise:
+        produit = "L'IA" if emise[0] == ID_PRODUIT_IA else "L'AFA"
+        raise ErreurOreole(f"{produit} est déjà émise (police {emise[1]}) : le fichier corrigé doit la garder ; son retrait passe par un avenant.")
     cursor.execute("UPDATE stddevis SET archive = TRUE, datearchivage = now() WHERE iddevis = %s AND NOT COALESCE(confirme, FALSE)", [id_devis])
 
 
@@ -995,14 +1051,16 @@ def _police_compagnie(cursor, id_devis):
 
 def _recopier_detail_adherents(cursor, id_devis_source, id_devis, base):
     """sp_avenant_creation_devis_initial recopie les familles de la dernière composition émise : leur détail suit, sans rien facturer."""
+    avec_sens = _sens_disponible(cursor)
+    sens, sens_source = (", ajustementsens", ", s.ajustementsens") if avec_sens else ("", "")
     cursor.execute(
-        """
+        f"""
         INSERT INTO lephare_oreole_adherent (iddevis, idadherent, idclient, idoffre, affections, tauxaffection, tauxage, surprimeimposee, cotisationimposee,
             enfantsenplus, personnes, beneficiaires, cotisation, partsante, partia, partafa, primeht, accessoires, fraiscourtiers, surprimeaffection,
-            surprimeage, montantenfants, montantcartes, idoffreia, capitalia, capitalafa, complement, reductiontype, reductionvaleur, montantreduction)
+            surprimeage, montantenfants, montantcartes, idoffreia, capitalia, capitalafa, complement, reductiontype, reductionvaleur, montantreduction{sens})
         SELECT %s, nouveau.idadherent, s.idclient, s.idoffre, s.affections, s.tauxaffection, s.tauxage, s.surprimeimposee, s.cotisationimposee, s.enfantsenplus,
             s.personnes, s.beneficiaires, s.cotisation, s.partsante, s.partia, s.partafa, s.primeht, s.accessoires, s.fraiscourtiers, s.surprimeaffection,
-            s.surprimeage, s.montantenfants, s.montantcartes, s.idoffreia, s.capitalia, s.capitalafa, 0, s.reductiontype, s.reductionvaleur, s.montantreduction
+            s.surprimeage, s.montantenfants, s.montantcartes, s.idoffreia, s.capitalia, s.capitalafa, 0, s.reductiontype, s.reductionvaleur, s.montantreduction{sens_source}
         FROM stdadherent nouveau
         JOIN stdadherent ancien ON ancien.iddevis = %s AND UPPER(TRIM(ancien.nom)) = UPPER(TRIM(nouveau.nom))
              AND UPPER(TRIM(COALESCE(ancien.prenom, ''))) = UPPER(TRIM(COALESCE(nouveau.prenom, '')))
@@ -1154,6 +1212,16 @@ def _facture(cursor, id_devis, produits):
     }
 
 
+def _correction_ouverte(cursor, package):
+    """Une police du package est-elle en correction par fichier (production/correction_fichier.py) ?"""
+    cursor.execute("SELECT to_regclass('public.lephare_correction_contrat') IS NOT NULL")
+    if not cursor.fetchone()[0]:
+        return False
+    ids = [i for i in (package["iddevis_sante"], package["iddevis_ia"], package["iddevis_afa"]) if i]
+    cursor.execute("SELECT 1 FROM lephare_correction_contrat WHERE iddevis = ANY(%s) AND statut = 'OUVERTE' LIMIT 1", [ids])
+    return cursor.fetchone() is not None
+
+
 def lire(cursor, id_devis):
     package = _package(cursor, id_devis)
     if not package:
@@ -1166,11 +1234,12 @@ def lire(cursor, id_devis):
         FROM stddevis d LEFT JOIN stdclient cl ON cl.idclient = d.idclient LEFT JOIN stdavenant a ON a.idavenant = d.idavenant
         WHERE d.iddevis = %s""", [id_devis])
     e = entetes[0]
-    adherents = _lignes(cursor, """
+    avec_sens = _sens_disponible(cursor)
+    adherents = _lignes(cursor, f"""
         SELECT a.idadherent, a.matricule, a.nom, a.prenom, a.sexe, a.datenaissance, s.idclient, s.idoffre, s.affections, s.tauxaffection, s.tauxage, s.surprimeimposee,
                s.cotisationimposee, s.enfantsenplus, s.personnes, s.beneficiaires, s.cotisation, s.partsante, s.partia, s.partafa, s.primeht, s.accessoires,
                s.fraiscourtiers, s.surprimeaffection, s.surprimeage, s.montantenfants, s.montantcartes, s.idoffreia, s.capitalia, s.capitalafa, s.complement,
-               s.reductiontype, s.reductionvaleur, s.montantreduction, o.libelle AS offre
+               s.reductiontype, s.reductionvaleur, s.montantreduction, {"s.ajustementsens" if avec_sens else "'R'"} AS ajustementsens, o.libelle AS offre
         FROM stdadherent a JOIN lephare_oreole_adherent s ON s.idadherent = a.idadherent LEFT JOIN lephare_oreole_offre o ON o.idoffre = s.idoffre
         WHERE a.iddevis = %s ORDER BY a.idadherent""", [id_devis])
     ayants = _lignes(cursor, """SELECT idadherent, lien, nom, prenom, datenaissance, sexe FROM stdaffilie WHERE iddevis = %s AND lien <> 'A' ORDER BY idaffilie""", [id_devis])
@@ -1187,8 +1256,11 @@ def lire(cursor, id_devis):
         "Beneficiaires": a["beneficiaires"] or "", "Cotisation": _nombre(a["cotisation"]), "PartSante": _nombre(a["partsante"]), "PartIA": _nombre(a["partia"]),
         "PartAFA": _nombre(a["partafa"]), "PrimeHt": _nombre(a["primeht"]), "Accessoires": _nombre(a["accessoires"]), "FraisCourtiers": _nombre(a["fraiscourtiers"]),
         "SurprimeAffection": _nombre(a["surprimeaffection"]), "SurprimeAge": _nombre(a["surprimeage"]), "MontantEnfants": _nombre(a["montantenfants"]),
-        "MontantCartes": _nombre(a["montantcartes"]), "ReductionType": (a["reductiontype"] or "").strip(), "ReductionValeur": _nombre(a["reductionvaleur"]),
-        "MontantReduction": _nombre(a["montantreduction"]), "CapitalIA": _nombre(a["capitalia"]), "CapitalAFA": _nombre(a["capitalafa"]), "Complement": _nombre(a["complement"]),
+        "MontantCartes": _nombre(a["montantcartes"]), "ReductionType": (a["reductiontype"] or "").strip(),
+        # Ajustement : valeur positive et sens (R réduction, M majoration, enregistrée négative)
+        "AjustementSens": a["ajustementsens"] or "R", "ReductionValeur": _nombre(a["reductionvaleur"]),
+        "MontantReduction": _nombre(a["montantreduction"]) if a["ajustementsens"] != "M" else 0,
+        "MontantMajoration": _nombre(a["montantreduction"]) if a["ajustementsens"] == "M" else 0, "CapitalIA": _nombre(a["capitalia"]), "CapitalAFA": _nombre(a["capitalafa"]), "Complement": _nombre(a["complement"]),
         "Ayants": par_adherent.get(a["idadherent"], []),
     } for a in adherents]
     sante, ia, afa = _etat_devis(cursor, id_devis), _etat_devis(cursor, package["iddevis_ia"]), _etat_devis(cursor, package["iddevis_afa"])
@@ -1216,6 +1288,7 @@ def lire(cursor, id_devis):
         },
         "TauxHonoraires": {"Cabinet": _nombre(regles["HonoraireCabinet"]), "Gestionnaire": _nombre(regles["HonoraireGestionnaire"])},
         "Facture": _facture(cursor, id_devis, produits),
+        "CorrectionOuverte": _correction_ouverte(cursor, package),
     }
 
 
@@ -1292,8 +1365,20 @@ def packages_a_encaisser():
 
 
 # ------------------------------------------------------------------ émission
-def _confirmer(cursor, id_devis, police_mere=None):
-    """Confirme un devis lié dans la transaction en cours. Une erreur annule tout le package."""
+def _confirmer(cursor, id_devis, police_mere=None, utilisateur=None):
+    """Confirme un devis lié dans la transaction en cours. Une erreur annule tout le package. Devis rouvert par une correction par
+    fichier (production/correction_fichier.py) : sa police déjà émise est refaite, même numéro et même quittance."""
+    from production import correction_fichier
+
+    try:
+        id_corrige = correction_fichier.appliquer(cursor, id_devis, utilisateur)
+    except correction_fichier.ErreurCorrectionFichier as erreur:
+        raise ErreurOreole(str(erreur)) from erreur
+    if id_corrige:
+        cursor.execute("""UPDATE stdcontrat c SET commissiongestionnaire = d.commissiongestionnaire FROM stddevis d
+                          WHERE c.idcontrat = %s AND d.iddevis = c.iddevis""", [id_corrige])
+        cursor.execute("SELECT numeropolice FROM stdcontrat WHERE idcontrat = %s", [id_corrige])
+        return id_corrige, cursor.fetchone()[0]
     if police_mere:
         cursor.execute("UPDATE stddevis SET numeropoliceconnexe = %s WHERE iddevis = %s", [police_mere, id_devis])
     erreur, resultat = save_contract({"IdDevis": id_devis})
@@ -1307,8 +1392,9 @@ def _confirmer(cursor, id_devis, police_mere=None):
     return ligne.ObjectId, cursor.fetchone()[0]
 
 
-def emettre(id_devis, produits=None):
-    """Confirme les devis du package non encore confirmés. produits : sous-ensemble de {Sante, IA, AFA}, tous par défaut."""
+def emettre(id_devis, produits=None, utilisateur=None):
+    """Confirme les devis du package non encore confirmés. produits : sous-ensemble de {Sante, IA, AFA}, tous par défaut. Package en
+    correction par fichier : chaque police déjà émise est refaite (production/correction_fichier.py), les trois ensemble."""
     choisis = set(produits or ("Sante", "IA", "AFA"))
     with transaction.atomic(), connection.cursor() as cursor:
         package = _package(cursor, id_devis)
@@ -1322,15 +1408,17 @@ def emettre(id_devis, produits=None):
                 module_cartes.controler_emission(cursor, id_devis)
             except module_cartes.CarteDejaFacturee as erreur:
                 raise ErreurOreole(str(erreur)) from erreur
-            _idc, police = _confirmer(cursor, id_devis)
+            _idc, police = _confirmer(cursor, id_devis, utilisateur=utilisateur)
             emis.append("Santé")
         for cle, id_lie, libelle in (("IA", package["iddevis_ia"], "IA"), ("AFA", package["iddevis_afa"], "AFA")):
             if cle not in choisis or not id_lie:
                 continue
             lie = _etat_devis(cursor, id_lie)
             if lie and not lie["Confirme"] and not lie["Archive"]:
-                _confirmer(cursor, id_lie, police)
+                _confirmer(cursor, id_lie, police, utilisateur=utilisateur)
                 emis.append(libelle)
+        if _correction_ouverte(cursor, package):
+            raise ErreurOreole("Les trois polices du package se corrigent ensemble : émettez-les toutes.")
         resultat = lire(cursor, id_devis)
         resultat["Emis"] = emis
         return resultat
@@ -1852,11 +1940,48 @@ def lien(request, iddevis):
     return Response({"Oreole": bool(package), "IdDevis": package["iddevis_sante"] if package else None})
 
 
+def packages_du_registre():
+    """Registre des devis (demande du 2026-11-30 : « les utilisateurs confondent souvent » les devis Oreole Santé avec les autres) :
+    chaque package non archivé, ses trois devis liés (Santé, IA, AFA) avec leur compagnie et leur prime, familles et personnes,
+    pour présenter le package sur une seule ligne et dans l'aperçu."""
+    with connection.cursor() as cursor:
+        lignes = _lignes(cursor, """
+            SELECT p.iddevis_sante, p.acte, p.cible, ds.dateeffet::date AS dateeffet, ds.dateexpiration::date AS dateexpiration,
+                   COALESCE(ds.confirme, FALSE) AS confirme,
+                   (SELECT COUNT(*) FROM lephare_oreole_adherent s WHERE s.iddevis = p.iddevis_sante) AS familles,
+                   (SELECT COALESCE(SUM(GREATEST(s.personnes, 1)), 0) FROM lephare_oreole_adherent s WHERE s.iddevis = p.iddevis_sante) AS personnes,
+                   v.produit, v.iddevis, d.numerodevis, COALESCE(d.primettc, 0) AS primettc, TRIM(COALESCE(co.raisonsociale, '')) AS compagnie
+            FROM lephare_oreole_package p
+            JOIN stddevis ds ON ds.iddevis = p.iddevis_sante AND NOT COALESCE(ds.archive, FALSE)
+            CROSS JOIN LATERAL (VALUES (1, 'Sante', p.iddevis_sante), (2, 'IA', p.iddevis_ia), (3, 'AFA', p.iddevis_afa)) AS v(ordre, produit, iddevis)
+            JOIN stddevis d ON d.iddevis = v.iddevis AND NOT COALESCE(d.archive, FALSE)
+            LEFT JOIN stdcompagnie co ON co.idcompagnie = d.idcompagnie
+            ORDER BY p.iddevis_sante, v.ordre""")
+    packages = {}
+    for l in lignes:
+        p = packages.setdefault(l["iddevis_sante"], {
+            "IdDevis": l["iddevis_sante"], "Acte": l["acte"], "Cible": l["cible"], "DateEffet": _iso(l["dateeffet"]),
+            "DateExpiration": _iso(l["dateexpiration"]), "Confirme": l["confirme"], "Familles": l["familles"],
+            "Personnes": int(l["personnes"] or 0), "PrimeTtc": 0.0, "Produits": {},
+        })
+        p["Produits"][l["produit"]] = {"IdDevis": l["iddevis"], "NumeroDevis": l["numerodevis"], "Compagnie": l["compagnie"],
+                                       "PrimeTtc": _nombre(l["primettc"])}
+        p["PrimeTtc"] += _nombre(l["primettc"])
+    return list(packages.values())
+
+
+@api_view(["GET"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def registre(request):
+    return _reponse(packages_du_registre)
+
+
 @api_view(["POST"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def emission(request, iddevis):
-    return _reponse(emettre, iddevis, request.data.get("Produits"))
+    return _reponse(emettre, iddevis, request.data.get("Produits"), request.user)
 
 
 @api_view(["GET"])

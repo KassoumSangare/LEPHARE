@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { FileText, Link2, Loader2, Plus, RefreshCw, UserPlus, Wallet } from 'lucide-react';
+import { FileSpreadsheet, FileText, Link2, Loader2, Plus, RefreshCw, UserPlus, Wallet } from 'lucide-react';
 import { oreoleApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
@@ -87,10 +87,20 @@ export default function BlocOreole({ idContrat, onDetection }) {
             {donnees.Adherents.length} famille{donnees.Adherents.length > 1 ? 's' : ''}, du {dateFr(donnees.DateEffet)} au {dateFr(donnees.DateExpiration)}. Client, période et adhérents viennent de la police Santé.
           </div>
         </div>
-        {aLeDroit('contrats.avenant') && (
+        {(aLeDroit('contrats.avenant') || (aLeDroit('corrections.view') && aLeDroit('contrats.admin_update'))) && (
           <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
-            <button type="button" className="btn btn-secondary" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }} onClick={() => navigate(`/user/quotes/oreole-sante/nouveau?contrat=${idContrat}&acte=INC`)}><UserPlus size={15} /> Incorporer</button>
-            <button type="button" className="btn btn-secondary" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }} onClick={() => navigate(`/user/quotes/oreole-sante/nouveau?contrat=${idContrat}&acte=REN`)}><RefreshCw size={15} /> Renouveler</button>
+            {/* Liste des familles d'une police déjà émise remplacée par un fichier corrigé (Corrections > Corriger un contrat, onglet
+                « Fichier ») : les trois polices gardent leurs numéros, leurs quittances et leurs encaissements */}
+            {aLeDroit('corrections.view') && aLeDroit('contrats.admin_update') && (
+              <button type="button" className="btn btn-secondary" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}
+                onClick={() => navigate(`/admin/contracts/edit?contrat=${idContrat}&onglet=fichier`)}><FileSpreadsheet size={15} /> Changer le fichier</button>
+            )}
+            {aLeDroit('contrats.avenant') && (
+              <button type="button" className="btn btn-secondary" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }} onClick={() => navigate(`/user/quotes/oreole-sante/nouveau?contrat=${idContrat}&acte=INC`)}><UserPlus size={15} /> Incorporer</button>
+            )}
+            {aLeDroit('contrats.avenant') && (
+              <button type="button" className="btn btn-secondary" style={{ fontSize: '0.8rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }} onClick={() => navigate(`/user/quotes/oreole-sante/nouveau?contrat=${idContrat}&acte=REN`)}><RefreshCw size={15} /> Renouveler</button>
+            )}
           </div>
         )}
       </div>

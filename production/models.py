@@ -4489,3 +4489,32 @@ class AvenantSanteOption(models.Model):
         db_table = "lephare_avenant_sante_option"
         verbose_name = "Option d'avenant Santé"
         verbose_name_plural = "Options d'avenants Santé"
+
+
+class CorrectionContrat(models.Model):
+    """Correction d'un contrat par un fichier réimporté (Administration > Corrections, production/correction_fichier.py, demande
+    du 2026-11-30) : devis du contrat rouvert dans l'écran de sa branche, puis reporté sur le contrat à la confirmation
+    (sp_lephare_correction_contrat), qui garde sa police, sa quittance et ses encaissements. Empreinte : état du devis à
+    l'ouverture, pour n'abandonner qu'une correction sans modification."""
+
+    OUVERTE, APPLIQUEE, ABANDONNEE = "OUVERTE", "APPLIQUEE", "ABANDONNEE"
+
+    idcontrat = models.IntegerField(db_column="idcontrat")
+    iddevis = models.IntegerField(db_column="iddevis")
+    statut = models.CharField(max_length=12, default=OUVERTE, db_column="statut")
+    motif = models.TextField(blank=True, default="", db_column="motif")
+    numeropolice = models.CharField(max_length=50, blank=True, default="", db_column="numeropolice")
+    numeroquittance = models.CharField(max_length=30, blank=True, default="", db_column="numeroquittance")
+    empreinte = models.CharField(max_length=32, blank=True, default="", db_column="empreinte")
+    ttcavant = models.DecimalField(max_digits=18, decimal_places=4, default=0, db_column="ttcavant")
+    ttcapres = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True, db_column="ttcapres")
+    idouvertpar = models.IntegerField(null=True, blank=True, db_column="idouvertpar")
+    dateouverture = models.DateTimeField(auto_now_add=True, db_column="dateouverture")
+    idfermepar = models.IntegerField(null=True, blank=True, db_column="idfermepar")
+    datefermeture = models.DateTimeField(null=True, blank=True, db_column="datefermeture")
+
+    class Meta:
+        db_table = "lephare_correction_contrat"
+        indexes = [models.Index(fields=["iddevis", "statut"], name="lephare_corr_devis_statut")]
+        verbose_name = "Correction de contrat par fichier"
+        verbose_name_plural = "Corrections de contrats par fichier"

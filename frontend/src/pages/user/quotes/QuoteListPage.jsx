@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { confirmer } from '../../../utils/dialogue';
 import { useNavigate } from 'react-router-dom';
 import { DataTable } from '../../../components/common/DataTable';
@@ -16,9 +16,11 @@ import { Modal } from '../../../components/common/Modal';
 import { DeleteConfirmModal } from '../../../components/common/DeleteConfirmModal';
 import { EditQuoteModal } from './EditQuoteModal';
 import { ViewQuoteModal } from './ViewQuoteModal';
+import { ApercuDevis } from './ApercuDevis';
+import { PRODUITS as PRODUITS_OREOLE } from './oreole/oreoleCommun';
 import { SubscriptionIssuanceModal } from './SubscriptionIssuanceModal';
 import { dataStore } from '../../../api/dataStore';
-import { quoteApi, contractApi, brouillonApi } from '../../../api/endpoints';
+import { quoteApi, contractApi, brouillonApi, oreoleApi } from '../../../api/endpoints';
 import { TYPES_BROUILLON, etapeBrouillon, lienBrouillon } from '../../../utils/brouillons';
 import { useToast } from '../../../context/ToastContext';
 import { useAuth } from '../../../context/AuthContext';
@@ -89,6 +91,10 @@ export const QuoteListPage = () => {
   const [selectedQuote, setSelectedQuote] = useState(null);
   const [downloadingAttestationId, setDownloadingAttestationId] = useState(null);
   const [viewingQuote, setViewingQuote] = useState(null);
+  // Lecture d'un devis : aperçu en panneau latéral, puis détail et impressions (ViewQuoteModal)
+  const [apercu, setApercu] = useState(null);
+  // Packages Oreole Santé : leurs trois devis (Santé, IA, AFA) lus comme un seul (demande du 2026-11-30 : les utilisateurs confondent)
+  const [packagesOreole, setPackagesOreole] = useState([]);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
   const [editingQuote, setEditingQuote] = useState(null);
   const [deletingQuote, setDeletingQuote] = useState(null);
@@ -187,6 +193,7 @@ export const QuoteListPage = () => {
 
   const loadQuotes = async () => {
     setLoading(true);
+    oreoleApi.registre().then((p) => setPackagesOreole(Array.isArray(p) ? p : [])).catch(() => setPackagesOreole([]));
     try {
       const all = await quoteApi.getAllQuotes({ archive: 'false', confirme: 'false' });
       setRegistry(sortRecent(all.filter(isUnconfirmedQuote)
@@ -206,15 +213,29 @@ export const QuoteListPage = () => {
     loadQuotes();
   }, []);
 
+  // Devis de chaque package Oreole Santé : n° de devis -> { package, produit (Sante, IA, AFA) }
+  const partsOreole = useMemo(() => {
+    const parts = new Map();
+    packagesOreole.forEach((pkg) => Object.entries(pkg.Produits || {}).forEach(([produit, police]) => parts.set(Number(police.IdDevis), { pkg, produit })));
+    return parts;
+  }, [packagesOreole]);
+  // Devis IA ou AFA d'un package dont le devis Santé est dans la même liste : lu avec lui, sur sa ligne
+  const replieDansPackage = (q, presents) => {
+    const part = partsOreole.get(Number(q.iddevis));
+    return Boolean(part && part.produit !== 'Sante' && presents.has(Number(part.pkg.IdDevis)));
+  };
+
   // Liste affichée + compteurs, tous dérivés du même registre
   useEffect(() => {
     if (!registry) return;
-    const counts = { ALL: registry.length, CONSOLIDATED: 0, EXPIRED: 0 };
+    const presents = new Set(registry.map((q) => Number(q.iddevis)));
+    const expires = new Set(registry.filter(isExpiredQuote).map((q) => Number(q.iddevis)));
+    const counts = { ALL: registry.filter((q) => !replieDansPackage(q, presents)).length, CONSOLIDATED: 0, EXPIRED: 0 };
     registry.forEach((q) => {
       const onglet = getBranchOf(q);
       counts[onglet] = (counts[onglet] || 0) + 1;
       if (q.devis_consolide) counts.CONSOLIDATED += 1;
-      if (isExpiredQuote(q)) counts.EXPIRED += 1;
+      if (isExpiredQuote(q) && !replieDansPackage(q, expires)) counts.EXPIRED += 1;
     });
     setStats(counts);
     const liste = selectedBranchFilter === 'ALL' ? registry
@@ -224,7 +245,7 @@ export const QuoteListPage = () => {
     const flottes = liste.filter((q) => q.flotte).length;
     setComptesType({ mono: liste.length - flottes, flotte: flottes });
     setQuotes(typeDevis === 'tous' ? liste : liste.filter((q) => Boolean(q.flotte) === (typeDevis === 'flotte')));
-  }, [registry, selectedBranchFilter, typeDevis]);
+  }, [registry, selectedBranchFilter, typeDevis, partsOreole]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Onglet de la branche Automobile : libellés Mono / Flotte, sinon Individuel / Groupe
   const ongletAuto = ongletDuProduit(1);
@@ -372,6 +393,19 @@ export const QuoteListPage = () => {
     });
   };
 
+  // Devis d'un package Oreole Santé : le devis Santé porte le package (badge, cotisation totale, aperçu des trois polices) ; ses
+  // devis IA et AFA n'ont pas de ligne à eux quand le devis Santé est dans la liste, sinon ils y figurent comme part du package
+  const quotesAffiches = useMemo(() => {
+    const presents = new Set(quotes.map((q) => Number(q.iddevis)));
+    return quotes
+      .filter((q) => !replieDansPackage(q, presents))
+      .map((q) => {
+        const part = partsOreole.get(Number(q.iddevis));
+        return part ? { ...q, oreole: part.pkg, oreolePart: part.produit } : q;
+      });
+  }, [quotes, partsOreole]);
+  const ouvrirPackage = (pkg) => navigate(`/user/quotes/oreole-sante/nouveau?edit=${pkg.IdDevis}`);
+
   const columns = [
     {
       header: 'Réf. Devis',
@@ -395,6 +429,12 @@ export const QuoteListPage = () => {
             <div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
                 <strong style={{ color: '#fff', fontFamily: 'var(--font-mono)' }}>{row.numerodevis || `DEV-${row.id}`}</strong>
+                {row.oreole && (
+                  <span className="badge-package-oreole"
+                    title={Object.entries(row.oreole.Produits).map(([p, x]) => `${PRODUITS_OREOLE[p]?.long || p} : devis ${x.NumeroDevis}`).join(' · ')}>
+                    <HeartPulse size={11} /> {row.oreolePart === 'Sante' ? `Oreole Santé · ${Object.keys(row.oreole.Produits).length} polices` : `Oreole Santé · part ${PRODUITS_OREOLE[row.oreolePart]?.libelle}`}
+                  </span>
+                )}
                 {isConsolidated && (
                   <span
                     style={{
@@ -447,7 +487,9 @@ export const QuoteListPage = () => {
       accessor: 'categorie',
       sortable: true,
       render: (row) => (
-        row.categorie
+        row.oreole
+          ? <span style={{ fontWeight: 600, color: PRODUITS_OREOLE.Sante.couleur }}>Oreole Santé{row.oreolePart !== 'Sante' ? ` (${PRODUITS_OREOLE[row.oreolePart]?.long})` : ''}</span>
+          : row.categorie
           ? <span style={{ fontWeight: 600, color: '#e2e8f0' }}>{row.categorie}</span>
           : <span style={{ color: 'var(--text-muted)' }}>-</span>
       ),
@@ -517,11 +559,16 @@ export const QuoteListPage = () => {
       header: 'Prime TTC',
       accessor: 'prime_totale',
       sortable: true,
-      render: (row) => (
+      render: (row) => (row.oreole && row.oreolePart === 'Sante' ? (
+        <span title="Cotisation du package : Santé, IA et AFA">
+          <strong style={{ color: '#34d399', fontFamily: 'var(--font-mono)' }}>{Number(row.oreole.PrimeTtc || 0).toLocaleString('fr-FR')} FCFA</strong>
+          <span style={{ display: 'block', fontSize: '0.7rem', color: 'var(--text-muted)' }}>package</span>
+        </span>
+      ) : (
         <strong style={{ color: '#34d399', fontFamily: 'var(--font-mono)' }}>
           {Number(row.prime_totale || 0).toLocaleString('fr-FR')} FCFA
         </strong>
-      ),
+      )),
     },
     {
       header: 'Statut',
@@ -558,8 +605,8 @@ export const QuoteListPage = () => {
 
         return (
           <RowActions
-            onView={() => setViewingQuote(row)}
-            viewTitle="Consulter l'intégralité du devis et l'imprimer"
+            onView={() => setApercu(row)}
+            viewTitle={row.oreole ? 'Aperçu du package Oreole Santé' : 'Aperçu du devis'}
             showConfirm={!isConsolidated && canConvert}
             confirmLabel={isPendingApproval ? 'En Visa' : 'Confirmer'}
             confirmDisabled={isPendingApproval}
@@ -572,7 +619,9 @@ export const QuoteListPage = () => {
             }
             onConfirm={() => handleConvertContract(row)}
             onEdit={() => {
-              if (moduleDevis) {
+              if (row.oreole) {
+                ouvrirPackage(row.oreole);
+              } else if (moduleDevis) {
                 navigate(`/user/quotes/${moduleDevis}?edit=${row.iddevis}`);
               } else {
                 setEditingQuote(row);
@@ -788,8 +837,8 @@ export const QuoteListPage = () => {
               ? (selectedBranchFilter === 'EXPIRED' ? 'Aucun devis expiré' : 'Aucun devis en attente de confirmation')
               : selectedBranchFilter === 'EXPIRED'
                 ? <><strong>{quotes.length.toLocaleString('fr-FR')}</strong> devis expirés depuis le 1er janvier {new Date().getFullYear() - parametre('devis.registre_expires_annees', 1)} : confirmables avec leurs dates, ou à modifier avant pour une nouvelle période</>
-                : <><strong>{quotes.length.toLocaleString('fr-FR')}</strong> devis non confirmés{selectedBranchFilter !== 'ALL' ? ` (${getTabLabel(selectedBranchFilter)})` : ''}{(() => {
-                  const expires = quotes.filter(isExpiredQuote).length;
+                : <><strong>{quotesAffiches.length.toLocaleString('fr-FR')}</strong> devis non confirmés{selectedBranchFilter !== 'ALL' ? ` (${getTabLabel(selectedBranchFilter)})` : ''}{(() => {
+                  const expires = quotesAffiches.filter(isExpiredQuote).length;
                   return expires ? `, dont ${expires.toLocaleString('fr-FR')} expirés` : '';
                 })()}</>}
           </div>
@@ -813,11 +862,37 @@ export const QuoteListPage = () => {
         ) : (
           <DataTable
             columns={columns}
-            data={quotes}
+            data={quotesAffiches}
+            // N° de devis (et ceux des trois polices d'un package Oreole Santé), assuré, compagnie, branche, catégorie
+            texteRecherche={(row) => [
+              row.numerodevis, row.client_nom, row.nomcomplet, row.souscripteur, row.nomassure, row.compagnie, row.branche, row.produit, row.categorie,
+              ...(row.oreole ? ['Oreole Santé', ...Object.values(row.oreole.Produits).map((p) => p.NumeroDevis)] : []),
+            ].filter(Boolean).join(' ')}
             searchPlaceholder="Rechercher par n° devis, assuré, compagnie ou branche..."
           />
         )}
       </div>
+
+      {/* Aperçu d'un devis (panneau latéral) : l'essentiel d'un coup d'œil, puis détail et impressions */}
+      <ApercuDevis
+        devis={apercu}
+        branche={apercu ? getBranchOf(apercu) : null}
+        onClose={() => setApercu(null)}
+        onDetail={() => { setViewingQuote(apercu); setApercu(null); }}
+        onModifier={() => {
+          const produit = apercu?.raw?.produit;
+          const idProduit = Number(produit && typeof produit === 'object' ? produit.id_produit : apercu?.raw?.idproduit);
+          const moduleProduit = moduleDuProduit(idProduit) || (getBranchOf(apercu) === 'AUTO' ? 'auto' : null);
+          const moduleDevis = MODULES_EDITION_COMPLETE.includes(moduleProduit) ? moduleProduit : null;
+          if (moduleDevis) navigate(`/user/quotes/${moduleDevis}?edit=${apercu.iddevis}`);
+          else setEditingQuote(apercu);
+          setApercu(null);
+        }}
+        onConfirmer={() => { const q = apercu; setApercu(null); handleConvertContract(q); }}
+        onOuvrirPackage={() => { const pkg = apercu?.oreole; setApercu(null); if (pkg) ouvrirPackage(pkg); }}
+        peutModifier={canUser(user, 'edit', 'quotes') && !apercu?.devis_consolide}
+        peutConfirmer={canUser(user, 'convert', 'quotes')}
+      />
 
       {/* Modal Consultation Devis */}
       {viewingQuote && (

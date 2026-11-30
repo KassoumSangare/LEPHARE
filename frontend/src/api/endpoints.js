@@ -1319,6 +1319,8 @@ export const oreoleApi = {
   enregistrer: async (donnees) => (await apiClient.post('/oreole/devis/', donnees, { timeout: 300000 })).data,
   lire: async (idDevis) => (await apiClient.get(`/oreole/devis/${idDevis}/`)).data,
   lien: async (idDevis) => (await apiClient.get(`/oreole/lien/${idDevis}/`)).data,
+  // Registre des devis : chaque package et ses trois devis (Santé, IA, AFA), lus comme un seul
+  registre: async () => (await apiClient.get('/oreole/registre/')).data,
   emettre: async (idDevis, produits) => (await apiClient.post(`/oreole/devis/${idDevis}/emission/`, { Produits: produits }, { timeout: 300000 })).data,
   polices: async (q) => (await apiClient.get('/oreole/polices/', { params: { q: q || undefined } })).data,
   // Caisse : packages à encaisser, et règlement unique que le serveur répartit entre les quittances (mêmes champs que collectPremium)
@@ -2657,4 +2659,10 @@ export const correctionsApi = {
   fusionnerClients: async (garder, fusionner, motif) => (await apiClient.post('/corrections/clients/fusion/', { garder, fusionner, motif }, avecMotif(motif))).data,
   recalculerSoldeCheque: async (id, motif) => (await apiClient.post(`/corrections/cheques/${id}/solde/`, { motif }, avecMotif(motif))).data,
   realignerContrat: async (id, motif) => (await apiClient.post(`/corrections/contrats/${id}/realignement/`, { motif }, avecMotif(motif))).data,
+  // Correction d'un contrat par un fichier réimporté : état, ouverture (devis rouvert dans l'écran de sa branche), abandon ;
+  // la confirmation habituelle du devis refait le contrat (même police, même quittance)
+  correctionFichier: async (id) => (await apiClient.get(`/corrections/contrats/${id}/fichier/`)).data,
+  ouvrirCorrectionFichier: async (id, motif) => (await apiClient.post(`/corrections/contrats/${id}/fichier/`, { motif }, avecMotif(motif))).data,
+  abandonnerCorrectionFichier: async (id, motif) => (await apiClient.delete(`/corrections/contrats/${id}/fichier/`, { data: { motif }, ...avecMotif(motif) })).data,
+  correctionDuDevis: async (idDevis) => (await apiClient.get(`/corrections/devis/${idDevis}/fichier/`)).data,
 };

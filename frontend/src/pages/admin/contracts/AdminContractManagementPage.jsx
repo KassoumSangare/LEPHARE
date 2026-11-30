@@ -1,11 +1,11 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useSearchParams } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Car, ChevronDown, ChevronLeft,
   ChevronRight, ClipboardCheck, FileText, Loader2, Pencil, RefreshCw, RotateCcw,
-  Search, Save, Shield, ShieldCheck, X,
+  Search, Save, Shield, ShieldCheck, Upload, X,
 } from 'lucide-react';
-import { contractApi } from '../../../api/endpoints';
+import { contractApi, correctionsApi } from '../../../api/endpoints';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { MontantSaisi } from '../../../components/common/MontantSaisi';
 import { SqueletteTableau } from '../../../components/common/Squelette';
@@ -524,11 +524,125 @@ const construirePayload = (edition, initial) => ({
   }),
 });
 
-const EditeurContrat = ({ donnees, onEnregistre, onFermer }) => {
+// Branches dont l'écran importe la composition d'un fichier (Automobile : flotte seulement) : correction par fichier réimporté
+const PRODUITS_IMPORT = [1, 2, 4, 5, 10];
+const correctionParFichier = (idProduit, flotte) => PRODUITS_IMPORT.includes(Number(idProduit)) && (Number(idProduit) !== ID_PRODUIT_AUTO || Boolean(flotte));
+
+// Onglet « Fichier » : le devis du contrat est rouvert dans l'écran de sa branche, qui réimporte le fichier corrigé ; sa
+// confirmation habituelle refait le contrat (même police, même quittance, encaissements gardés) - production/correction_fichier.py
+const OngletFichier = ({ idContrat }) => {
+  const navigate = useNavigate();
+  const { success, error: toastError } = useToast();
+  const [etat, setEtat] = useState(null);
+  const [erreur, setErreur] = useState('');
+  const [motif, setMotif] = useState('');
+  const [envoi, setEnvoi] = useState(false);
+
+  const charger = useCallback(() => {
+    setErreur('');
+    correctionsApi.correctionFichier(idContrat).then(setEtat).catch((err) => setErreur(err?.response?.data?.erreur || messageErreurApi(err)));
+  }, [idContrat]);
+  useEffect(() => { charger(); }, [charger]);
+
+  const ecran = etat ? (etat.Route || `/user/quotes/${etat.Module}?edit=${etat.IdDevis}`) : '';
+  const ouvrir = async () => {
+    setEnvoi(true);
+    try {
+      const r = await correctionsApi.ouvrirCorrectionFichier(idContrat, motif.trim());
+      success(r.Message);
+      navigate(r.Route || `/user/quotes/${r.Module}?edit=${r.IdDevis}`);
+    } catch (err) {
+      toastError(err?.response?.data?.erreur || messageErreurApi(err));
+    } finally {
+      setEnvoi(false);
+    }
+  };
+  const abandonner = async () => {
+    setEnvoi(true);
+    try {
+      const r = await correctionsApi.abandonnerCorrectionFichier(idContrat, motif.trim());
+      success(r.Message);
+      setMotif('');
+      charger();
+    } catch (err) {
+      toastError(err?.response?.data?.erreur || messageErreurApi(err));
+    } finally {
+      setEnvoi(false);
+    }
+  };
+
+  if (erreur) return <section className="admin-panneau" role="tabpanel" aria-label="Fichier"><p className="admin-vide">{erreur}</p></section>;
+  if (!etat) return <section className="admin-panneau" role="tabpanel" aria-label="Fichier"><p className="admin-vide"><Loader2 size={15} className="spin" /> Chargement…</p></section>;
+  const correction = etat.Correction;
+  // Package Oreole Santé : ses polices (Santé, IA, AFA) se corrigent ensemble, depuis l'écran Oreole Santé
+  const polices = etat.Package && etat.Polices?.length
+    ? etat.Polices.map((p) => `${p.Produit} ${p.NumeroPolice}`).join(', ') : null;
+  const champMotif = (
+    <label className="form-group" style={{ maxWidth: 560 }}>
+      <span className="form-label">Motif de la correction *</span>
+      <input className="form-control" value={motif} onChange={(e) => setMotif(e.target.value)} placeholder="Ex. : noms et dates de naissance du fichier d'origine erronés" />
+    </label>
+  );
+  return (
+    <section className="admin-panneau" role="tabpanel" aria-label="Fichier" style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+      {correction ? (
+        <>
+          <p style={{ margin: 0 }}>
+            Correction ouverte le {dateFr(correction.DateOuverture)} ({correction.Motif}) : devis <strong>{etat.NumeroDevis}</strong> rouvert.
+            {polices
+              ? <> Importez la liste corrigée dans l’écran Oreole Santé, enregistrez puis cliquez sur « Confirmer et émettre » : les polices
+                {' '}<strong>{polices}</strong> gardent leurs numéros, leurs quittances et leurs encaissements.</>
+              : <> Importez le fichier corrigé dans l’écran {etat.Branche}, enregistrez puis confirmez le devis : le contrat garde la police
+                {' '}<strong>{etat.NumeroPolice}</strong>, sa quittance et ses encaissements.</>}
+          </p>
+          <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
+            <button type="button" className="btn btn-primary" onClick={() => navigate(ecran)} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <Upload size={15} /> Ouvrir l’écran {etat.Branche}
+            </button>
+          </div>
+          {!correction.Modifiee && (
+            <>
+              {champMotif}
+              <div>
+                <button type="button" className="btn btn-secondary" onClick={abandonner} disabled={envoi || motif.trim().length < 5}
+                  style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <X size={15} /> Abandonner la correction
+                </button>
+              </div>
+            </>
+          )}
+        </>
+      ) : etat.Blocages?.length ? (
+        <ul style={{ margin: 0, paddingLeft: '1.1rem', color: 'var(--accent-amber)' }}>
+          {etat.Blocages.map((b) => <li key={b}>{b}</li>)}
+        </ul>
+      ) : (
+        <>
+          <p style={{ margin: 0 }}>
+            {polices
+              ? <>Le package <strong>{etat.NumeroDevis}</strong> se rouvre dans l’écran Oreole Santé pour y réimporter la liste corrigée ; son
+                émission corrige ensemble les polices <strong>{polices}</strong>, qui gardent leurs numéros, leurs quittances et leurs encaissements.</>
+              : <>Le devis <strong>{etat.NumeroDevis}</strong> se rouvre dans l’écran {etat.Branche} pour y réimporter le fichier corrigé ; sa
+                confirmation corrige ce contrat, qui garde la police <strong>{etat.NumeroPolice}</strong>, sa quittance et ses encaissements.</>}
+          </p>
+          {champMotif}
+          <div>
+            <button type="button" className="btn btn-primary" onClick={ouvrir} disabled={envoi || motif.trim().length < 5}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              {envoi ? <Loader2 size={15} className="spin" /> : <Upload size={15} />} Corriger par un fichier
+            </button>
+          </div>
+        </>
+      )}
+    </section>
+  );
+};
+
+const EditeurContrat = ({ donnees, onEnregistre, onFermer, ongletInitial = 'contrat' }) => {
   const { success, warning, error: toastError } = useToast();
   const [initial, setInitial] = useState(donnees);
   const [edition, setEdition] = useState(donnees);
-  const [onglet, setOnglet] = useState('contrat');
+  const [onglet, setOnglet] = useState(ongletInitial);
   const [indexRisque, setIndexRisque] = useState(0);
   const [filtreRisques, setFiltreRisques] = useState('');
   const [motif, setMotif] = useState('');
@@ -741,6 +855,7 @@ const EditeurContrat = ({ donnees, onEnregistre, onFermer }) => {
     { cle: 'contrat', libelle: 'Contrat', compte: nbContrat, icone: FileText },
     { cle: 'risques', libelle: `${auto ? 'Véhicules' : 'Risques'} et garanties · ${details.length}`, compte: nbRisques, icone: auto ? Car : Shield },
     { cle: 'verification', libelle: 'Vérifier et enregistrer', compte: changements.length, icone: ClipboardCheck },
+    ...(correctionParFichier(contexte.IdProduit, initial.contrat.flotte) ? [{ cle: 'fichier', libelle: 'Fichier', compte: 0, icone: Upload }] : []),
   ];
 
   return (
@@ -803,6 +918,8 @@ const EditeurContrat = ({ donnees, onEnregistre, onFermer }) => {
           </button>
         ))}
       </nav>
+
+      {onglet === 'fichier' && <OngletFichier idContrat={initial.contrat.idcontrat} />}
 
       {onglet === 'contrat' && (
         <section className="admin-panneau" role="tabpanel" aria-label="Contrat">
@@ -1019,6 +1136,8 @@ export const AdminContractManagementPage = () => {
   const requeteListe = useRef(0);
   const [contratOuvert, setContratOuvert] = useState(null);
   const [ouverture, setOuverture] = useState(null);
+  // Onglet demandé par l'adresse (?onglet=fichier depuis le bloc Oreole Santé de la fiche contrat)
+  const [ongletDemande, setOngletDemande] = useState('contrat');
   // Contrat demandé par le centre des corrections (?contrat=<id>) : ouvert dès l'arrivée
   const [parametres, setParametres] = useSearchParams();
 
@@ -1078,6 +1197,7 @@ export const AdminContractManagementPage = () => {
   useEffect(() => {
     const id = Number(parametres.get('contrat'));
     if (!id) return;
+    setOngletDemande(parametres.get('onglet') || 'contrat');
     setParametres({}, { replace: true });
     ouvrirContrat(id);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
@@ -1135,8 +1255,9 @@ export const AdminContractManagementPage = () => {
         <EditeurContrat
           key={contratOuvert.contrat.idcontrat}
           donnees={contratOuvert}
+          ongletInitial={ongletDemande}
           onEnregistre={chargerListe}
-          onFermer={() => setContratOuvert(null)}
+          onFermer={() => { setContratOuvert(null); setOngletDemande('contrat'); }}
         />
       </div>
     );

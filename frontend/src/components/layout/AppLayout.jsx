@@ -3,6 +3,7 @@ import { Outlet, useLocation } from 'react-router-dom';
 import Navbar from './Navbar';
 import Sidebar from './Sidebar';
 import BandeauEtatServeur from './BandeauEtatServeur';
+import BandeauCorrectionContrat from './BandeauCorrectionContrat';
 import { ADMIN_MENU } from './adminMenu';
 import { useAuth } from '../../context/AuthContext';
 import { droitDeLaRoute } from '../../utils/droits';
@@ -69,6 +70,8 @@ export const AppLayout = () => {
           <main className="main-content">
             <div className="content-body">
               {/* Un conteneur par écran : apparition douce à chaque changement d'écran (index.css) */}
+              {/* Devis rouvert par une correction par fichier : sa confirmation corrige le contrat d'origine */}
+              <BandeauCorrectionContrat />
               <div key={location.pathname} className="page-transition">
                 {peut(droitEcran)
                   ? <Suspense fallback={<div className="page-container" role="status">Chargement de la page…</div>}><Outlet /></Suspense>

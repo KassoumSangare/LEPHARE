@@ -35,10 +35,13 @@ let compteur = 0;
 const nouvelleCle = () => { compteur += 1; return `l${compteur}`; };
 const ligneVide = (base = {}) => ({
   cle: nouvelleCle(), IdClient: 0, IdAdherentBase: 0, Matricule: '', Nom: '', Prenoms: '', DateNaissance: '', Sexe: '', IdOffre: null, Affections: 0, TauxAffection: '', TauxAge: '',
-  SurprimeImposee: 0, CotisationImposee: 0, ReductionType: 'M', ReductionValeur: 0, EnfantsEnPlus: 0, Personnes: 0, Ayants: [], Beneficiaires: '', Anomalies: [], ...base,
+  SurprimeImposee: 0, CotisationImposee: 0, AjustementSens: 'R', ReductionType: 'M', ReductionValeur: 0, EnfantsEnPlus: 0, Personnes: 0, Ayants: [], Beneficiaires: '', Anomalies: [], ...base,
 });
-// Réduction d'une famille (montant ou pourcentage de sa cotisation hors cartes) : prise sur les frais courtiers, comme une surprime
-const TYPES_REDUCTION = [{ code: 'M', libelle: 'Montant (F)' }, { code: 'P', libelle: 'Pourcentage (%)' }];
+// Ajustement d'une famille (montant ou pourcentage de sa cotisation hors cartes, surprimes comprises) : réduction prise sur les frais
+// courtiers, majoration ajoutée au chargement pour sinistres à payer (demande du 2026-11-30) ; la prime HT, l'IA et l'AFA ne changent pas
+const TYPES_REDUCTION = [{ code: 'M', libelle: 'F CFA' }, { code: 'P', libelle: '%' }];
+const SENS_AJUSTEMENT = [{ code: 'R', libelle: 'Réduction' }, { code: 'M', libelle: 'Majoration' }];
+const POURCENT_MAX = { R: 99, M: 500 };
 const LIENS = [{ code: 'C', libelle: 'Conjoint' }, { code: 'E', libelle: 'Enfant' }];
 const ayantVide = (lien = 'E') => ({ cle: nouvelleCle(), Lien: lien, Nom: '', Prenoms: '', DateNaissance: '', Sexe: '' });
 const libelleOffre = (o) => `${fcfa(o.Cotisation)} F${!o.PartIA && !o.PartAFA ? ' - Santé seule' : ''}`;
@@ -138,6 +141,8 @@ export default function NewOreolePage() {
   const [package_, setPackage] = useState(null);
   const [emission, setEmission] = useState(-1);
   const [ajoutFamille, setAjoutFamille] = useState('');
+  // Même réduction ou majoration pour toutes les familles d'un contrat entreprise (chacune reste modifiable dans son détail)
+  const [ajustementGlobal, setAjustementGlobal] = useState({ AjustementSens: 'M', ReductionType: 'P', ReductionValeur: 0 });
 
   // Saisie d'un nouveau package mise en brouillon (registre des devis). Une fois enregistré, le devis est sur le serveur.
   // Les clés des lignes sont refaites à la reprise : le compteur repart de zéro à chaque ouverture de l'écran.
@@ -302,7 +307,7 @@ export default function NewOreolePage() {
       IdClient: l.IdClient || 0, IdAdherentBase: l.IdAdherentBase || 0, Matricule: l.Matricule, Nom: l.Nom, Prenoms: l.Prenoms, DateNaissance: l.DateNaissance, Sexe: l.Sexe,
       IdOffre: l.IdOffre || Number(idOffre) || 0, Affections: l.Affections || 0, TauxAffection: l.TauxAffection === '' ? null : l.TauxAffection, TauxAge: l.TauxAge === '' ? null : l.TauxAge,
       SurprimeImposee: Number(l.SurprimeImposee) || 0, CotisationImposee: Number(l.CotisationImposee) || 0, EnfantsEnPlus: Number(l.EnfantsEnPlus) || 0, Personnes: Number(l.Personnes) || 0,
-      ReductionType: l.ReductionType || 'M', ReductionValeur: Number(l.ReductionValeur) || 0,
+      AjustementSens: l.AjustementSens || 'R', ReductionType: l.ReductionType || 'M', ReductionValeur: Number(l.ReductionValeur) || 0,
       PartIA: l.PartFichier || Number(l.PartIA) > 0 ? l.PartIA : undefined, PartAFA: l.PartFichier || Number(l.PartAFA) > 0 ? l.PartAFA : undefined,
       Ayants: (l.Ayants || []).filter((a) => String(a.Nom).trim() || String(a.Prenoms).trim()).map((a) => ({ Lien: a.Lien, Nom: a.Nom, Prenoms: a.Prenoms, DateNaissance: a.DateNaissance || null, Sexe: a.Sexe })),
       Beneficiaires: l.Beneficiaires,
@@ -343,22 +348,46 @@ export default function NewOreolePage() {
 
   const basculerPerte = (cle, perte) => setCartesPerte((avant) => (perte ? [...new Set([...avant, cle])] : avant.filter((c) => c !== cle)));
 
-  // Réduction d'une famille : type (montant ou pourcentage) et valeur, sur la cotisation hors cartes
-  const champReduction = (ligne) => {
-    const pourcentage = ligne.ReductionType === 'P';
-    const tarif = tarifDe(ligne);
+  // Ajustement d'une famille : réduction ou majoration, en montant ou en pourcentage de la cotisation hors cartes
+  // Fonction de rendu (pas un composant : défini dans l'écran, il serait recréé à chaque frappe et le champ perdrait le focus)
+  const champsAjustement = (valeur, onChange, disabled) => {
+    const pourcentage = valeur.ReductionType === 'P';
+    const max = POURCENT_MAX[valeur.AjustementSens || 'R'];
     return (
-      <Champ label="Réduction" aide={tarif?.MontantReduction ? `${fcfa(tarif.MontantReduction)} F retirés de la cotisation (frais courtiers).` : 'Montant ou pourcentage de la cotisation hors cartes, surprimes comprises.'}>
-        <div style={{ display: 'grid', gridTemplateColumns: 'minmax(0, 1fr) minmax(0, 1fr)', gap: '0.4rem' }}>
-          <select className="form-control" aria-label="Type de réduction" value={ligne.ReductionType || 'M'} disabled={lectureSeule}
-            onChange={(e) => modifierLigne(ligne.cle, { ReductionType: e.target.value, ReductionValeur: 0 })}>
-            {TYPES_REDUCTION.map((t) => <option key={t.code} value={t.code}>{t.libelle}</option>)}
-          </select>
-          {pourcentage
-            ? <input type="number" min="0" max="99" step="0.5" className="form-control" aria-label="Taux de réduction" value={ligne.ReductionValeur || ''} disabled={lectureSeule}
-                onChange={(e) => modifierLigne(ligne.cle, { ReductionValeur: Math.max(0, Math.min(99, Number(e.target.value) || 0)) })} />
-            : <AmountInput value={ligne.ReductionValeur || ''} disabled={lectureSeule} onChange={(v) => modifierLigne(ligne.cle, { ReductionValeur: v })} />}
-        </div>
+      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: '0.4rem' }}>
+        <select className="form-control" aria-label="Réduction ou majoration" value={valeur.AjustementSens || 'R'} disabled={disabled}
+          onChange={(e) => onChange({ AjustementSens: e.target.value, ReductionValeur: pourcentage ? Math.min(Number(valeur.ReductionValeur) || 0, POURCENT_MAX[e.target.value]) : valeur.ReductionValeur })}>
+          {SENS_AJUSTEMENT.map((s) => <option key={s.code} value={s.code}>{s.libelle}</option>)}
+        </select>
+        <select className="form-control" aria-label="Montant ou pourcentage" value={valeur.ReductionType || 'M'} disabled={disabled}
+          onChange={(e) => onChange({ ReductionType: e.target.value, ReductionValeur: 0 })}>
+          {TYPES_REDUCTION.map((t) => <option key={t.code} value={t.code}>{t.libelle}</option>)}
+        </select>
+        {pourcentage
+          ? <input type="number" min="0" max={max} step="0.5" className="form-control" aria-label="Taux" value={valeur.ReductionValeur || ''} disabled={disabled}
+              onChange={(e) => onChange({ ReductionValeur: Math.max(0, Math.min(max, Number(e.target.value) || 0)) })} />
+          : <AmountInput value={valeur.ReductionValeur || ''} disabled={disabled} onChange={(v) => onChange({ ReductionValeur: v })} />}
+      </div>
+    );
+  };
+  const appliquerAjustementGlobal = () => {
+    const { AjustementSens, ReductionType, ReductionValeur } = ajustementGlobal;
+    const familles = lignes.filter((l) => !l.IdAdherentBase).length;
+    setLignes((avant) => avant.map((l) => (l.IdAdherentBase ? l : { ...l, AjustementSens, ReductionType, ReductionValeur: Number(ReductionValeur) || 0 })));
+    success(Number(ReductionValeur)
+      ? `${AjustementSens === 'M' ? 'Majoration' : 'Réduction'} de ${ReductionType === 'P' ? `${ReductionValeur} %` : `${fcfa(ReductionValeur)} F`} appliquée à ${familles} famille${familles > 1 ? 's' : ''}.`
+      : `Réduction et majoration retirées de ${familles} famille${familles > 1 ? 's' : ''}.`);
+  };
+
+  const champReduction = (ligne) => {
+    const tarif = tarifDe(ligne);
+    const aide = tarif?.MontantMajoration
+      ? `${fcfa(tarif.MontantMajoration)} F ajoutés à la cotisation (chargement pour sinistres à payer).`
+      : tarif?.MontantReduction ? `${fcfa(tarif.MontantReduction)} F retirés de la cotisation (frais courtiers).`
+        : 'Montant ou pourcentage de la cotisation hors cartes, surprimes comprises.';
+    return (
+      <Champ label="Réduction ou majoration" aide={aide}>
+        {champsAjustement(ligne, (changement) => modifierLigne(ligne.cle, changement), lectureSeule)}
       </Champ>
     );
   };
@@ -384,7 +413,7 @@ export default function NewOreolePage() {
       Familles: t.Familles || 0, Cotisation: (t.Cotisation || 0) + complementsFamille, PartSante: (t.PartSante || 0) + complementsFamille, PartIA: t.PartIA || 0, PartAFA: t.PartAFA || 0,
       PrimeHt: t.PrimeHt || 0, Accessoires: t.Accessoires || 0, FraisCourtiers: (t.FraisCourtiers || 0) + complementsFamille, HonoraireCabinet: t.HonoraireCabinet || 0,
       HonoraireGestionnaire: t.HonoraireGestionnaire || 0, PartMCI: t.PartMCI || 0, SurprimeAffection: t.SurprimeAffection || 0, SurprimeAge: t.SurprimeAge || 0,
-      MontantEnfants: t.MontantEnfants || 0, MontantCartes: t.MontantCartes || 0, MontantReduction: t.MontantReduction || 0,
+      MontantEnfants: t.MontantEnfants || 0, MontantCartes: t.MontantCartes || 0, MontantReduction: t.MontantReduction || 0, MontantMajoration: t.MontantMajoration || 0,
     };
   }, [apercu, lectureSeule, devisLu, complementsFamille]);
 
@@ -543,7 +572,8 @@ export default function NewOreolePage() {
   }
   const ligneOuverte = lignes.find((l) => l.cle === detail) || null;
   const titre = incorporation ? 'Incorporation Oreole Santé' : renouvellement ? 'Renouvellement Oreole Santé' : idEdition ? `Devis Oreole Santé ${devisLu?.NumeroDevis || ''}` : 'Nouvelle souscription Oreole Santé';
-  const emis = Boolean(package_?.Produits?.Sante?.IdContrat) && emission !== 0;
+  // Package rouvert par une correction par fichier : ses polices existent mais il s'enregistre et s'émet de nouveau
+  const emis = Boolean(package_?.Produits?.Sante?.IdContrat) && emission !== 0 && !package_?.CorrectionOuverte;
   const pasEtape = (num) => etapes[etapes.findIndex((e) => e.num === num) + 1]?.num;
   const etapePrecedente = etapes[etapes.findIndex((e) => e.num === etape) - 1]?.num;
   const pied = (suivant) => (
@@ -722,6 +752,16 @@ export default function NewOreolePage() {
                   </div>
                 )}
               </div>
+              {!particulier && !incorporation && !lectureSeule && lignesServeur.length > 0 && (
+                <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'flex-end', marginBottom: '0.9rem' }}>
+                  <div style={{ minWidth: 'min(100%, 420px)' }}>
+                    <Champ label="Réduction ou majoration de toutes les familles">
+                      {champsAjustement(ajustementGlobal, (changement) => setAjustementGlobal((a) => ({ ...a, ...changement })), false)}
+                    </Champ>
+                  </div>
+                  <button type="button" className="btn btn-secondary" onClick={appliquerAjustementGlobal}>Appliquer à toutes les familles</button>
+                </div>
+              )}
               {incorporation && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.5rem', alignItems: 'flex-end', marginBottom: '0.9rem' }}>
                   <Champ label="Ajouter à une famille existante" aide="Dans le forfait, le conjoint et les enfants sont sans supplément jusqu'à 4 enfants.">
@@ -975,7 +1015,7 @@ export default function NewOreolePage() {
         }}
       />
 
-      <Modal isOpen={Boolean(ligneOuverte)} onClose={() => setDetail(null)} title={ligneOuverte ? (`${ligneOuverte.Nom} ${ligneOuverte.Prenoms}`.trim() || 'Adhérent') : ''} subtitle="Surprimes, réduction, famille et bénéficiaires" maxWidth={680}>
+      <Modal isOpen={Boolean(ligneOuverte)} onClose={() => setDetail(null)} title={ligneOuverte ? (`${ligneOuverte.Nom} ${ligneOuverte.Prenoms}`.trim() || 'Adhérent') : ''} subtitle="Surprimes, réduction ou majoration, famille et bénéficiaires" maxWidth={680}>
         {ligneOuverte && (
           <div style={{ display: 'flex', flexDirection: 'column', gap: '1rem' }}>
             <div style={grille}>
@@ -1028,7 +1068,7 @@ export default function NewOreolePage() {
             </div>
             {tarifDe(ligneOuverte) && !ligneOuverte.IdAdherentBase && (
               <div>
-                {[['Cotisation', tarifDe(ligneOuverte).Cotisation], ['Dont surprime d\'affection', tarifDe(ligneOuverte).SurprimeAffection], ['Dont surprime d\'âge', tarifDe(ligneOuverte).SurprimeAge], ['Dont enfants en plus', tarifDe(ligneOuverte).MontantEnfants], ...(tarifDe(ligneOuverte).MontantReduction ? [['Dont réduction', -tarifDe(ligneOuverte).MontantReduction]] : []), ['Part Santé', tarifDe(ligneOuverte).PartSante], ['Part IA', tarifDe(ligneOuverte).PartIA], ['Part AFA', tarifDe(ligneOuverte).PartAFA]]
+                {[['Cotisation', tarifDe(ligneOuverte).Cotisation], ['Dont surprime d\'affection', tarifDe(ligneOuverte).SurprimeAffection], ['Dont surprime d\'âge', tarifDe(ligneOuverte).SurprimeAge], ['Dont enfants en plus', tarifDe(ligneOuverte).MontantEnfants], ...(tarifDe(ligneOuverte).MontantReduction ? [['Dont réduction', -tarifDe(ligneOuverte).MontantReduction]] : []), ...(tarifDe(ligneOuverte).MontantMajoration ? [['Dont majoration', tarifDe(ligneOuverte).MontantMajoration]] : []), ['Part Santé', tarifDe(ligneOuverte).PartSante], ['Part IA', tarifDe(ligneOuverte).PartIA], ['Part AFA', tarifDe(ligneOuverte).PartAFA]]
                   .map(([l, v]) => <div key={l} style={ligneDetail}><span style={{ color: 'var(--text-muted)' }}>{l}</span><b>{fcfa(v)} F</b></div>)}
               </div>
             )}

@@ -29,6 +29,7 @@ from autorisations.journal import completer_audit
 from autorisations.rbac import a_le_droit
 from customer.fusion import ErreurFusion, apercu, doublons_probables, fusionner_fiches
 
+from . import correction_fichier
 from .coherence_contrat import ErreurCoherence, realigner
 from .decaissements import MODES_EXCLUS
 from .renouvellement import AUTHENTIFICATION, _lignes
@@ -299,7 +300,7 @@ def _motif(request):
 def _reponse(fonction, *args):
     try:
         return Response(fonction(*args), status=status.HTTP_200_OK)
-    except (ErreurCorrection, ErreurFusion) as erreur:
+    except (ErreurCorrection, ErreurFusion, correction_fichier.ErreurCorrectionFichier) as erreur:
         return Response({"erreur": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
     except DatabaseError as erreur:
         logger.exception("Centre des corrections : erreur de base")
@@ -408,3 +409,34 @@ def vue_realignement_contrat(request, id_contrat):
     if not a_le_droit(request.user, "contrats.admin_update"):
         return _refus("contrats.admin_update", "Modifier toutes les informations d'un contrat")
     return _reponse(lambda: realigner_contrat(request, id_contrat, _motif(request)))
+
+
+@api_view(["GET", "POST", "DELETE"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_correction_fichier(request, id_contrat):
+    """Correction d'un contrat par un fichier réimporté (production/correction_fichier.py) : GET état et refus éventuels, POST
+    ouverture (devis rouvert dans l'écran de sa branche), DELETE abandon d'une correction sans modification ; motif obligatoire."""
+    refus = _sans_acces(request)
+    if refus:
+        return refus
+    if not a_le_droit(request.user, "contrats.admin_update"):
+        return _refus("contrats.admin_update", "Modifier toutes les informations d'un contrat")
+    with connection.cursor() as cursor:
+        if not correction_fichier.disponible(cursor):
+            return Response({"erreur": "Correction par fichier indisponible : la mise à jour de la base (migration production 0233) "
+                                       "n'est pas appliquée."}, status=status.HTTP_400_BAD_REQUEST)
+    if request.method == "GET":
+        return _reponse(lambda: correction_fichier.etat(id_contrat))
+    if request.method == "POST":
+        return _reponse(lambda: correction_fichier.ouvrir(request, id_contrat, _motif(request)))
+    return _reponse(lambda: correction_fichier.abandonner(request, id_contrat, _motif(request)))
+
+
+@api_view(["GET"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_correction_devis(request, id_devis):
+    """Bandeau des écrans de branche : correction par fichier ouverte sur ce devis (null sinon)."""
+    return _reponse(lambda: {"Correction": correction_fichier.correction_du_devis(id_devis)})
+
