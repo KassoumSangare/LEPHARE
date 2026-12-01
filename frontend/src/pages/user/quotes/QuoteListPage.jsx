@@ -889,6 +889,8 @@ export const QuoteListPage = () => {
           setApercu(null);
         }}
         onConfirmer={() => { const q = apercu; setApercu(null); handleConvertContract(q); }}
+        onSupprimer={() => { const q = apercu; setApercu(null); setDevisASupprimer(q); }}
+        peutSupprimer={aLeDroit('devis.delete')}
         onOuvrirPackage={() => { const pkg = apercu?.oreole; setApercu(null); if (pkg) ouvrirPackage(pkg); }}
         peutModifier={canUser(user, 'edit', 'quotes') && !apercu?.devis_consolide}
         peutConfirmer={canUser(user, 'convert', 'quotes')}
@@ -903,6 +905,7 @@ export const QuoteListPage = () => {
           showDownloadAttestation={getBranchOf(viewingQuote) === 'AUTO'}
           downloadingAttestation={downloadingAttestationId === (viewingQuote.iddevis || viewingQuote.id)}
           onDownloadAttestation={() => telechargerAttestation(viewingQuote)}
+          onSupprimer={(q) => setDevisASupprimer(q)}
           onQuoteUpdated={(devisAJour) => setRegistry((prec) => (prec || []).map((q) => (
             String(q.iddevis) === String(devisAJour.iddevis) ? devisAJour : q
           )))}

@@ -7,6 +7,7 @@ import { estAvenantPolice, imprimerAvenantPolice } from '../../../utils/impressi
 import { FenetrePieceJointe, usePieceJointe } from '../../../components/common/PieceJointe';
 import { ContractDocumentsModal } from './ContractDocumentsModal';
 import { ReleveCompteModal } from './ReleveCompteModal';
+import { CourrierRenouvellementModal } from '../clients/CourrierRenouvellementModal';
 
 /* =========================================================================
    DOCUMENTS IMPRIMABLES D'UN CONTRAT
@@ -78,6 +79,13 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
   const idContratFactureMinene = mineneConnexes?.Minene ? (contrat.raw?.idcontrat || id) : policeSanteMinene?.IdContrat;
 
   const imprimer = (cle, libelle, ouvrir) => ({ cle, libelle, action: 'Imprimer', ouvrir, fenetre: false });
+  // Courrier de renouvellement des branches hormis la Santé (modèle OREOLE « plus divers », 2026-12-01) : contrats en cours du
+  // client renouvelés le même jour que celui-ci ; ni Voyage ni Transport (ne se renouvellent pas), ni IA ou RC MINENE
+  const [courrierOuvert, setCourrierOuvert] = useState(false);
+  const courrierAutresBranches = Boolean(contract) && !contratSante && !contratVoyage && ![3, 5, 6].includes(idProduit) && !idContratFactureMinene;
+  const finPeriode = String(contrat.raw?.dateexpiration || contrat.date_expiration || '').slice(0, 10);
+  const lendemainFin = /^\d{4}-\d{2}-\d{2}$/.test(finPeriode)
+    ? new Date(Date.parse(`${finPeriode}T00:00:00Z`) + 86400000).toISOString().slice(0, 10) : '';
   // Avenant de retrait, de résiliation ou de changement d'immatriculation : l'avenant à signer
   const codeAvenant = String((contrat.raw?.idavenant && typeof contrat.raw.idavenant === 'object' ? contrat.raw.idavenant.CodeAvenant : '') || '').trim();
   const documents = !contract ? [] : [
@@ -104,6 +112,11 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
     // MINENE (police Santé, ou IA / RC qui lui est rattachée) : facture des trois assurances, à l'en-tête du client
     ...(idContratFactureMinene ? [imprimer('facture-minene', 'Facture MINENE',
       () => imprimerDocumentSante('facture', { idcontrat: idContratFactureMinene }))] : []),
+    // Renouvellement MINENE : courrier au modèle OREOLE (« COURRIER DE RENOUVELLEMENT_MINENE », 2026-12-01)
+    ...(idContratFactureMinene && codeAvenant === 'REN' ? [imprimer('courrier-minene', 'Courrier de renouvellement',
+      () => imprimerDocumentSante('courrier', { idcontrat: idContratFactureMinene }))] : []),
+    ...(courrierAutresBranches ? [{ cle: 'courrier-renouvellement', libelle: 'Courrier de renouvellement', action: 'Imprimer',
+      ouvrir: () => setCourrierOuvert(true), fenetre: true }] : []),
     // Automobile seulement : aucune autre branche n'a d'attestation automobile ni de carte brune
     ...(contratAuto ? [
       { cle: 'attestation', libelle: 'Editions Attestation', action: 'Editer', ouvrir: () => setFenetreDocument('attestation'), fenetre: true },
@@ -128,6 +141,10 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
       {/* Relevé de compte (quittance remise au client, modèle OREOLE) */}
       <ReleveCompteModal isOpen={releveOuvert} onClose={() => setReleveOuvert(false)} idContrat={id} />
       <FenetrePieceJointe type="contrat" id={id} fiche={pieceJointe} isOpen={pieceOuverte} onClose={() => setPieceOuverte(false)} />
+      {courrierAutresBranches && (
+        <CourrierRenouvellementModal isOpen={courrierOuvert} onClose={() => setCourrierOuvert(false)}
+          requete={{ contrat: contrat.raw?.idcontrat || id }} dateRenouvellement={lendemainFin} />
+      )}
     </>
   );
 

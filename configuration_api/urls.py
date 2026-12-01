@@ -1,6 +1,7 @@
 from django.urls import include, path
 from rest_framework import routers
 
+from . import parametrage_courriers
 from . import parametrage, parametrage_auto, parametrage_dommages, parametrage_ia, parametrage_mrh, parametrage_oreole, parametrage_sante, parametrage_transport, parametrage_vie, views_grilles_voyage
 from .views import (
     AccessoireCourtierParCompagnieViewSet,
@@ -172,6 +173,9 @@ urlpatterns = [
     path("parametrage/", parametrage.parametrage, name="parametrage"),
     path("parametrage/parametres/", parametrage.liste_parametres, name="parametrage-parametres"),
     path("parametrage/parametres/<str:cle>/", parametrage.modifier_parametre, name="parametrage-parametre"),
+    # Courriers de renouvellement (Oreole Santé, MINENE, autres branches) : configuration_api/parametrage_courriers.py
+    path("parametrage/courriers/", parametrage_courriers.courriers, name="parametrage-courriers"),
+    path("parametrage/courriers/<str:cle>/", parametrage_courriers.courrier, name="parametrage-courrier"),
     path("parametrage/cabinet/", parametrage.cabinet, name="parametrage-cabinet"),
     path("parametrage/compagnies/", parametrage.compagnies, name="parametrage-compagnies"),
     path("parametrage/compagnies/<int:id_compagnie>/", parametrage.compagnie, name="parametrage-compagnie"),

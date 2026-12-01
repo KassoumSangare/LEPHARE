@@ -390,6 +390,7 @@ REGLES = [
              r"brouillons|devisdetgarantie|valeursusuelles)(/|$)", "devis.view"),
     # ---- contrats
     R("GET", r"renouvellement/\d+/?$", "contrats.view"),
+    R("GET", r"courrier-renouvellement/?$", "clients.view"),
     R("GET", r"incorporation/\d+/?$", "contrats.view"),
     R("GET", r"incorporation/devis/\d+/?$", "devis.view"),
     R("GET", r"afa/", "devis.view"),

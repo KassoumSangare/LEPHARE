@@ -7,10 +7,11 @@
    Données : quittance de la proposition ou du contrat, saisie Santé du devis (couvertures,
    adhérents, affiliés) et, pour un contrat, ayants droit de l'IA MINENE rattachée à la police.
    ========================================================================= */
-import { impressionSanteApi } from '../api/endpoints';
+import { courrierRenouvellementApi, impressionSanteApi } from '../api/endpoints';
 import { formuleSante, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
+import { champsCourrier, courrierHtml } from './courrierRenouvellement';
 
 const TARIFS_MINENE = [87, 102, 153];
 
@@ -653,6 +654,28 @@ const DOCUMENTS = {
   },
 };
 
+// Courrier de renouvellement MINENE (modèle OREOLE « COURRIER DE RENOUVELLEMENT_MINENE », 2026-12-01) : mise en page commune
+// (courrierRenouvellement.js), destinataire et textes lus au serveur (Réglages Santé MINENE, onglet « Courrier de renouvellement »),
+// familles de la période d'après l'état des cotisations.
+const courrierMinene = async (d, ids) => {
+  const idDevis = Number(d.quittance?.IdDevis || d.saisie?.devis?.iddevis || ids.iddevis) || 0;
+  const [bordereau, courrier] = await Promise.all([
+    impressionSanteApi.bordereau(idDevis, ids.idcontrat ? { idcontrat: ids.idcontrat, document: 'facture' } : {}).catch(() => null),
+    courrierRenouvellementApi.lire({ ...(ids.idcontrat ? { contrat: ids.idcontrat } : { devis: idDevis }), modele: 'minene' }),
+  ]);
+  const familles = bordereau?.Etat
+    ? bordereau.Etat.Familles.map((f) => f.Souscripteur)
+    : (d.saisie?.adherents || []).map((a) => `${a.nom || ''} ${a.prenom || a.prenoms || ''}`.trim());
+  const dateEffet = bordereau?.Etat?.DateEffet || d.quittance?.DateEffet || d.saisie?.devis?.dateeffet;
+  if (!dateEffet) throw new Error("Date d'effet du renouvellement introuvable.");
+  const textes = courrier.Textes || {};
+  const champs = champsCourrier({ dateEffet, delai: textes.DelaiConsommations, moisDepenses: textes.MoisDepenses, souscripteur: courrier.Souscripteur });
+  return courrierHtml({
+    titre: `Courrier de renouvellement MINENE ${champs.annee}`, textes, champs, souscripteur: courrier.Souscripteur,
+    nomRepli: d.quittance?.NomClient, pourCompte: familles.length === 1 ? `Famille ${String(familles[0] || '').trim()}` : `${familles.length} familles`,
+  });
+};
+
 /**
  * Imprime un document Santé MINENE d'un devis ({ iddevis }) ou d'un contrat ({ idcontrat }).
  * L'aperçu d'impression est ouvert au clic et rempli à la fin de l'appel API. Renvoie false si le devis
@@ -664,6 +687,14 @@ export const imprimerDocumentSante = async (type, ids, fenetre = ouvrirApercuImp
   if (fenetre) fenetre.document.write('<p style="font-family:Arial;padding:20px;">Préparation du document…</p>');
   try {
     const d = await charger(ids);
+    if (type === 'courrier') {
+      if (fenetre) {
+        fenetre.document.open();
+        fenetre.document.write(await courrierMinene(d, ids));
+        fenetre.document.close();
+      }
+      return true;
+    }
     // Bordereau des primes par assuré ; CP MINENE : réduction ou majoration de l'année au tableau des primes
     if (type === 'bordereau' || type === 'facture' || (type === 'cp' && d.minene)) {
       const idDevis = Number(d.quittance?.IdDevis || d.saisie?.devis?.iddevis || ids.iddevis) || 0;

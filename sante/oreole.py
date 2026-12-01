@@ -57,6 +57,7 @@ from configuration_api.parametrage import valeur_parametre
 from core.date_parser import date_emission_du_jour
 from production import afa as module_afa
 from production.apporteurs import rattacher_apporteur_package
+from production.courrier_renouvellement import textes_courrier
 from production.database import save_contract
 from production.renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _contrat_base, _lignes
 from production.reste_encaissement import reste_a_encaisser
@@ -184,17 +185,9 @@ def reglages():
         "TexteCouverture": str(valeur_parametre("oreole.cp_couverture", TEXTE_CP_COUVERTURE)),
         "TexteReserve": str(valeur_parametre("oreole.cp_reserve", TEXTE_CP_RESERVE)),
         "TexteAnnexes": str(valeur_parametre("oreole.cp_annexes", TEXTE_CP_ANNEXES)),
-        # Courrier de renouvellement joint aux devis REN (demande du 2026-12-01), réglable dans l'admin (configuration_api 0114)
-        "Courrier": {
-            "Introduction": str(valeur_parametre("oreole.courrier_introduction", COURRIER_INTRODUCTION)),
-            "Corps": str(valeur_parametre("oreole.courrier_corps", COURRIER_CORPS)),
-            "FinAnnee": str(valeur_parametre("oreole.courrier_fin_annee", COURRIER_FIN_ANNEE)),
-            "Conclusion": str(valeur_parametre("oreole.courrier_conclusion", COURRIER_CONCLUSION)),
-            "Politesse": str(valeur_parametre("oreole.courrier_politesse", COURRIER_POLITESSE)),
-            "Pieces": str(valeur_parametre("oreole.courrier_pieces", COURRIER_PIECES)),
-            "Signataire": str(valeur_parametre("oreole.courrier_signataire", COURRIER_SIGNATAIRE)),
-            "DelaiConsommations": int(nombre("oreole.courrier_delai_consommations", 2)),
-        },
+        # Courrier de renouvellement joint aux devis REN (modèles OREOLE du 2026-12-01), réglable dans l'admin
+        # (configuration_api 0114 et 0115) ; textes d'origine : production/courrier_renouvellement.TEXTES
+        "Courrier": textes_courrier("oreole"),
     }
 
 
@@ -204,27 +197,6 @@ TEXTE_CP_COUVERTURE = ("Chaque cotisation couvre l'assuré principal, son conjoi
 TEXTE_CP_RESERVE = ("Offre susceptible de modifications en fonction de certains antécédents médicaux et de l'existence de pathologies "
                     "chroniques, celles-ci pouvant avoir un impact sur la sinistralité.")
 TEXTE_CP_ANNEXES = "Réseau de soins et réseau de pharmacies en annexe. La liste des adhérents est jointe aux présentes."
-
-# Courrier de renouvellement d'origine (modèle OREOLE « COURRIER DE RENOUVELLEMENT 2027 », configuration_api 0114 les reprend).
-# Un paragraphe par ligne ; champs entre accolades remplacés à l'impression (frontend/src/utils/impressionsOreole.js).
-COURRIER_INTRODUCTION = ("Nous vous transmettons par la présente le point des assurés, des dépenses sur {mois_consommations} mois et la prime "
-                         "de renouvellement au {renouvellement}.")
-COURRIER_CORPS = (
-    "Conformément aux dispositions de l'article 13 nouveau du Code des Assurances - Code CIMA, la prise d'effet du contrat d'assurance "
-    "est subordonnée au paiement de la prime par le souscripteur. Cette disposition vient d'être rappelée avec plus de fermeté le "
-    "13 novembre 2026 selon le communiqué en annexe.\n"
-    "Afin de permettre que votre contrat qui arrive à échéance au {echeance}, soit renouvelé au {renouvellement}, vous trouverez en "
-    "annexe de la présente la facture de prime d'Assurance OREOLE SANTE {annee}.")
-COURRIER_FIN_ANNEE = (
-    "Nous voudrions attirer votre attention sur le fait que le {echeance}, sera un {jour_echeance}. Par conséquent, nos locaux seront "
-    "fermés à compter du {jour_renouvellement} {renouvellement} et ouvriront le {reouverture} à 7:45.\n"
-    "Nous vous prions de prendre toutes les dispositions, pour le règlement de la prime avant le {echeance} afin de ne pas rester sans "
-    "assurances santé pendant le très long week-end des fêtes de cette fin d'année {annee_echeance}.")
-COURRIER_CONCLUSION = ("Nous vous souhaitons bonne réception de la présente et profitons de cette correspondance pour vous réaffirmer "
-                       "notre engagement à toujours vous servir.")
-COURRIER_POLITESSE = "Veuillez agréer, {appellation}, nos distinguées salutations."
-COURRIER_PIECES = "Facture de renouvellement {annee}\nEtat détaillé des consommations au {date_consommations}"
-COURRIER_SIGNATAIRE = "LE DIRECTEUR GENERAL\nYvette"
 
 
 COLONNES_OFFRE = """idoffre, code, cible, nature, libelle, cotisation, primeht, accessoires, partia, partafa, idoffreia, capitalia,

@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import {
-  HeartPulse, Stethoscope, ShieldCheck, Percent, CalendarClock, PieChart, Save, Loader2, Edit2, X, Info,
+  HeartPulse, Stethoscope, ShieldCheck, Percent, CalendarClock, PieChart, Save, Loader2, Edit2, X, Info, Mail,
 } from 'lucide-react';
 import { EnTeteParametrage, SectionParametrage } from '../../../components/admin/EnTeteParametrage';
 import { LigneParametre } from '../../../components/admin/LigneParametre';
@@ -10,6 +10,7 @@ import { parametrageApi } from '../../../api/endpoints';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { chargerParametrage } from '../../../utils/parametrage';
 import { useToast } from '../../../context/ToastContext';
+import { ReglagesCourriers } from '../../../components/admin/ReglagesCourriers';
 
 // Réglages MINENE SANTÉ (Santé + Individuelle Accidents + RC chef de famille) : formules et barème de
 // soins, IA et RC, surprimes et âges, textes des conditions particulières, répartition de la prime.
@@ -21,6 +22,7 @@ const ONGLETS = [
   { id: 'surprimes', libelle: 'Surprimes & âges', icone: Percent },
   { id: 'conditions', libelle: 'Carence & conditions', icone: CalendarClock },
   { id: 'repartition', libelle: 'Répartition de la prime', icone: PieChart },
+  { id: 'courrier', libelle: 'Courrier de renouvellement', icone: Mail },
 ];
 
 const GROUPES = {
@@ -302,6 +304,9 @@ export const ParametrageSantePage = () => {
           </div>
         </SectionParametrage>
       ))}
+
+      {/* Courrier de renouvellement MINENE : même réglage que Administration > Courriers de renouvellement */}
+      {onglet === 'courrier' && <ReglagesCourriers modeles={['minene']} />}
 
       {donnees && GROUPES[onglet] && GROUPES[onglet].filter((g) => parGroupe[g.id]?.length).map((g) => (
         <SectionParametrage key={g.id} icone={ONGLETS.find((o) => o.id === onglet).icone} titre={g.titre} description={g.description}>

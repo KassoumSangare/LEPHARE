@@ -1,5 +1,5 @@
 import React from 'react';
-import { Building2, Car, CheckCircle2, Eye, FileText, HeartHandshake, HeartPulse, Home, Layers, Pencil, Plane, Shield, Ship, UserPlus } from 'lucide-react';
+import { Building2, Car, CheckCircle2, Eye, FileText, HeartHandshake, HeartPulse, Home, Layers, Pencil, Plane, Shield, Ship, Trash2, UserPlus } from 'lucide-react';
 import { PanneauLateral } from '../../../components/common/PanneauLateral';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { BarreRepartition, LegendeRepartition, PRODUITS } from './oreole/oreoleCommun';
@@ -53,8 +53,9 @@ const Chiffre = ({ libelle, valeur, principal, aide, couleurAide }) => (
 /**
  * devis : ligne du registre (normalizeDevis), avec oreole (package) et oreolePart ('Sante', 'IA', 'AFA') pour un devis d'un
  * package Oreole Santé ; branche : onglet du produit (AUTO, SANTE…). Actions fournies par le registre.
+ * onSupprimer (droit devis.delete) : suppression définitive, comme depuis la fiche d'un contrat (demande du 2026-12-01).
  */
-export const ApercuDevis = ({ devis, branche, onClose, onDetail, onModifier, onConfirmer, onOuvrirPackage, peutModifier, peutConfirmer }) => {
+export const ApercuDevis = ({ devis, branche, onClose, onDetail, onModifier, onConfirmer, onOuvrirPackage, onSupprimer, peutModifier, peutConfirmer, peutSupprimer }) => {
   const ouvert = Boolean(devis);
   const d = devis || {};
   const pkg = d.oreole;
@@ -63,9 +64,18 @@ export const ApercuDevis = ({ devis, branche, onClose, onDetail, onModifier, onC
   const [libelleStatut, couleurStatut] = statutDevis(d, ech && ech.couleur === '#ef4444');
   const [IconeBranche, libelleBranche, couleurBranche] = BRANCHES[branche] || [FileText, d.branche || 'Devis', 'var(--accent-blue)'];
   const confirmable = peutConfirmer && !d.archive && !d.confirme && !d.devis_consolide;
+  // Devis non confirmé : un devis confirmé part avec son contrat, depuis la fiche du contrat
+  const supprimable = peutSupprimer && onSupprimer && !d.confirme && !pkg?.Confirme;
+  const boutonSupprimer = supprimable && (
+    <button type="button" className="btn btn-danger" onClick={onSupprimer} title={pkg ? 'Supprimer définitivement le package (ses 3 devis)' : 'Supprimer définitivement ce devis'}
+      style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', marginRight: 'auto' }}>
+      <Trash2 size={15} /> Supprimer
+    </button>
+  );
 
   const piedPackage = pkg && (
     <>
+      {boutonSupprimer}
       {confirmable && !pkg.Confirme && (
         <button type="button" className="btn btn-secondary" onClick={onConfirmer} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
           <CheckCircle2 size={15} /> Confirmer les 3 polices
@@ -78,6 +88,7 @@ export const ApercuDevis = ({ devis, branche, onClose, onDetail, onModifier, onC
   );
   const piedDevis = (
     <>
+      {boutonSupprimer}
       {confirmable && (
         <button type="button" className="btn btn-secondary" onClick={onConfirmer} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
           <CheckCircle2 size={15} /> Confirmer

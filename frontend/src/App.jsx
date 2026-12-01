@@ -45,6 +45,7 @@ const ConsommationsSantePage = lazy(() => import('./pages/user/sante/Consommatio
 const RafasAccueilPage = lazy(() => import('./pages/user/rafas/RafasAccueilPage'));
 const RafasConventionPage = lazy(() => import('./pages/user/rafas/RafasConventionPage'));
 const ParametrageOreolePage = lazy(() => import('./pages/admin/settings/ParametrageOreolePage'));
+const ParametrageCourriersPage = lazy(() => import('./pages/admin/settings/ParametrageCourriersPage'));
 const CashCollectionPage = lazy(() => import('./pages/user/cash/CashCollectionPage'));
 const ChequeManagementPage = lazy(() => import('./pages/user/cash/ChequeManagementPage'));
 const EtatEncaissementsPage = lazy(() => import('./pages/user/cash/EtatEncaissementsPage'));
@@ -303,6 +304,7 @@ function App() {
                 <Route path="/admin/settings/dommages" element={<AdminRoute><ParametrageDommagesPage /></AdminRoute>} />
                 <Route path="/admin/settings/sante" element={<AdminRoute><ParametrageSantePage /></AdminRoute>} />
                 <Route path="/admin/settings/oreole-sante" element={<AdminRoute><ParametrageOreolePage /></AdminRoute>} />
+                <Route path="/admin/settings/courriers" element={<AdminRoute><ParametrageCourriersPage /></AdminRoute>} />
                 <Route path="/admin/settings/depreciation" element={<AdminRoute><ParametrageDepreciationPage /></AdminRoute>} />
                 <Route path="/admin/settings/pool-tpv" element={<AdminRoute><ParametragePoolTpvPage /></AdminRoute>} />
                 <Route path="/admin/settings/tarifs-directs" element={<AdminRoute><ParametrageTarifsDirectsPage /></AdminRoute>} />

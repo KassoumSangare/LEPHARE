@@ -21,6 +21,7 @@ import {
 import { imprimerDocumentSante } from '../../../utils/impressionsSante';
 import { formatDate } from '../../../utils/dateUtils';
 import { aLeDroit } from '../../../utils/droits';
+import { CourrierRenouvellementModal } from '../clients/CourrierRenouvellementModal';
 import { cedeaoDansPrimeNette } from '../../../utils/tarificationAuto';
 import BlocApporteursAffaire from '../../../components/apporteurs/BlocApporteursAffaire';
 import { ImpositionPrimes } from './ImpositionPrimes';
@@ -53,6 +54,7 @@ import {
   Pencil,
   Layers,
   Download,
+  Trash2,
 } from 'lucide-react';
 
 const fcfa = (montant) => `${Number(montant || 0).toLocaleString('fr-FR')} FCFA`;
@@ -72,6 +74,8 @@ export const ViewQuoteModal = ({
   quote: quoteInitial,
   onConvertToContract,
   onQuoteUpdated,
+  // Suppression définitive (droit devis.delete), comme depuis la fiche d'un contrat : la fenêtre de suppression est celle du registre
+  onSupprimer,
   showDownloadAttestation = false,
   downloadingAttestation = false,
   onDownloadAttestation,
@@ -80,6 +84,8 @@ export const ViewQuoteModal = ({
   // affiché à la place de la fiche (comme le panneau d'URANUS)
   const [quoteAJour, setQuoteAJour] = useState(null);
   const [imposition, setImposition] = useState(false);
+  // Courrier de renouvellement des branches hormis la Santé (contrats en cours du client), depuis un devis REN
+  const [courrierOuvert, setCourrierOuvert] = useState(false);
   useEffect(() => {
     setQuoteAJour(null);
     setImposition(false);
@@ -222,6 +228,12 @@ export const ViewQuoteModal = ({
   const detailSante = quote.branche === 'Santé' ? detailBranche?.detail : null;
   const santeMinene = Boolean(detailSante) && ([87, 102, 153].includes(Number(detailSante.idtarif))
     || String(detailSante.codecategorie || '') === '123' || /MINENE/i.test(detailSante.libelle_tarif || ''));
+  // Devis de renouvellement (avenant REN) : courrier de renouvellement MINENE au modèle OREOLE (2026-12-01)
+  const devisRenouvellement = String([raw.idavenant, raw.avenant].find((a) => a && typeof a === 'object')?.CodeAvenant
+    || raw.code_avenant || '').trim() === 'REN';
+  // Branches hormis la Santé, sauf Voyage et Transport (qui ne se renouvellent pas) : courrier « plus divers » (2026-12-01)
+  const courrierAutresBranches = devisRenouvellement && idDevisBase > 0 && ![3, 5, 6].includes(idProduitDevis)
+    && !['Santé', 'Voyage', 'Transport'].includes(quote.branche);
 
   const getBranchIcon = (branche) => {
     const b = String(branche || '').toLowerCase();
@@ -950,6 +962,18 @@ export const ViewQuoteModal = ({
                     <span>Imprimer Facture MINENE</span>
                   </button>
                 )}
+                {santeMinene && devisRenouvellement && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => imprimerDocumentSante('courrier', { iddevis: idDevisBase })}
+                    title="Courrier de renouvellement MINENE adressé au souscripteur - enregistrable en PDF"
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                  >
+                    <FileText size={15} />
+                    <span>Imprimer Courrier de renouvellement</span>
+                  </button>
+                )}
                 <button
                   type="button"
                   className="btn btn-secondary"
@@ -983,6 +1007,32 @@ export const ViewQuoteModal = ({
               >
                 <Car size={15} />
                 <span>Imprimer Annexe</span>
+              </button>
+            )}
+
+            {courrierAutresBranches && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setCourrierOuvert(true)}
+                title="Courrier de renouvellement des contrats en cours du client, avec l'avis d'échéance - enregistrable en PDF"
+                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <FileText size={15} />
+                <span>Imprimer Courrier de renouvellement</span>
+              </button>
+            )}
+
+            {onSupprimer && aLeDroit('devis.delete') && !quote.confirme && !quote.raw?.confirme && (
+              <button
+                type="button"
+                className="btn btn-danger"
+                onClick={() => { onClose(); onSupprimer(quote); }}
+                title="Supprimer définitivement ce devis"
+                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <Trash2 size={15} />
+                <span>Supprimer</span>
               </button>
             )}
 
@@ -1050,6 +1100,10 @@ export const ViewQuoteModal = ({
           </div>
         </div>
       </div>
+      {courrierAutresBranches && (
+        <CourrierRenouvellementModal isOpen={courrierOuvert} onClose={() => setCourrierOuvert(false)}
+          requete={{ devis: idDevisBase }} dateRenouvellement={String(quote.date_effet || '').slice(0, 10)} />
+      )}
     </Modal>
   );
 };

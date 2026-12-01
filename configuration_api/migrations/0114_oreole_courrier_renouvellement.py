@@ -10,7 +10,7 @@ INTRODUCTION = ("Nous vous transmettons par la présente le point des assurés, 
 CORPS = (
     "Conformément aux dispositions de l'article 13 nouveau du Code des Assurances - Code CIMA, la prise d'effet du contrat d'assurance "
     "est subordonnée au paiement de la prime par le souscripteur. Cette disposition vient d'être rappelée avec plus de fermeté le "
-    "13 novembre 2026 selon le communiqué en annexe.\n"
+    "13 novembre 2026 par la tutelle.\n"
     "Afin de permettre que votre contrat qui arrive à échéance au {echeance}, soit renouvelé au {renouvellement}, vous trouverez en "
     "annexe de la présente la facture de prime d'Assurance OREOLE SANTE {annee}.")
 FIN_ANNEE = (

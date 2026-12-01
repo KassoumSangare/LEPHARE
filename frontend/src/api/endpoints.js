@@ -1313,6 +1313,12 @@ export const mineneApi = {
   encaisser: (idDevis, donnees) => apiClient.post(`/minene/devis/${idDevis}/encaissement/`, donnees),
 };
 
+// Courriers de renouvellement (production/courrier_renouvellement.py) : destinataire, polices du client à une même échéance et,
+// avec { modele: 'minene' | 'divers' }, textes du courrier. Paramètres : { client } ou { devis } ou { contrat }.
+export const courrierRenouvellementApi = {
+  lire: async (params) => (await apiClient.get('/courrier-renouvellement/', { params })).data,
+};
+
 export const oreoleApi = {
   referentiels: async () => (await apiClient.get('/oreole/referentiels/')).data,
   apercu: async (donnees) => (await apiClient.post('/oreole/apercu/', donnees)).data,
@@ -1564,6 +1570,10 @@ export const parametrageApi = {
   getParametres: async () => (await apiClient.get('/parametrage/parametres/')).data,
   modifierParametre: async (cle, valeur) => (await apiClient.patch(`/parametrage/parametres/${cle}/`, { Valeur: valeur })).data,
   retablirParametre: async (cle) => (await apiClient.patch(`/parametrage/parametres/${cle}/`, { Retablir: true })).data,
+  // Courriers de renouvellement (configuration_api/parametrage_courriers.py) : un réglage absent est créé au premier enregistrement
+  courriers: async () => (await apiClient.get('/parametrage/courriers/')).data,
+  modifierCourrier: async (cle, valeur) => (await apiClient.patch(`/parametrage/courriers/${cle}/`, { Valeur: valeur })).data,
+  retablirCourrier: async (cle) => (await apiClient.patch(`/parametrage/courriers/${cle}/`, { Retablir: true })).data,
   // Identité du cabinet (stdparametresite)
   getCabinet: async () => (await apiClient.get('/parametrage/cabinet/')).data,
   modifierCabinet: async (donnees) => (await apiClient.patch('/parametrage/cabinet/', donnees)).data,

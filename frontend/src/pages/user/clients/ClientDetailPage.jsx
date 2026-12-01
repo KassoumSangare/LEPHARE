@@ -4,8 +4,9 @@ import { customerApi } from '../../../api/endpoints';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { LoadingSpinner } from '../../../components/common/LoadingSpinner';
 import { printFicheClient } from '../../../utils/exportUtils';
-import { ArrowLeft, User, Phone, Building, Shield, FileText, CreditCard, Printer } from 'lucide-react';
+import { ArrowLeft, User, Phone, Building, Shield, FileText, CreditCard, Printer, Mail } from 'lucide-react';
 import { formatDate } from '../../../utils/dateUtils';
+import { CourrierRenouvellementModal } from './CourrierRenouvellementModal';
 
 // Lignes affichées d'emblée par tableau : un gros compte (plus de 1 000 émissions de contrats)
 // reste fluide, le reste s'affiche à la demande
@@ -84,6 +85,8 @@ export const ClientDetailPage = () => {
   const [dossier, setDossier] = useState(null);
   const [erreur, setErreur] = useState('');
   const [loading, setLoading] = useState(true);
+  // Courrier de renouvellement de ses contrats à une même échéance (modèle OREOLE du 2026-12-01)
+  const [courrierOuvert, setCourrierOuvert] = useState(false);
 
   useEffect(() => {
     let isMounted = true;
@@ -147,11 +150,18 @@ export const ClientDetailPage = () => {
             </span>
           </div>
         </div>
-        <button className="btn btn-secondary" onClick={() => printFicheClient({ IdClient: c.id, codeclient: c.matricule })}>
-          <Printer size={16} />
-          <span>Imprimer la fiche</span>
-        </button>
+        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+          <button className="btn btn-secondary" onClick={() => setCourrierOuvert(true)}>
+            <Mail size={16} />
+            <span>Courrier de renouvellement</span>
+          </button>
+          <button className="btn btn-secondary" onClick={() => printFicheClient({ IdClient: c.id, codeclient: c.matricule })}>
+            <Printer size={16} />
+            <span>Imprimer la fiche</span>
+          </button>
+        </div>
       </div>
+      <CourrierRenouvellementModal isOpen={courrierOuvert} onClose={() => setCourrierOuvert(false)} idClient={c.id} nomClient={nomComplet} />
 
       {/* Synthèse commerciale */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1rem' }}>

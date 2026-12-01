@@ -48,6 +48,7 @@ import {
   Link2,
   LayoutGrid,
   Handshake,
+  Mail,
   Wrench,
 } from 'lucide-react';
 import { BRANCHES, adresseBranche } from '../../utils/branchesProduction';
@@ -73,6 +74,7 @@ export const ADMIN_MENU = [
     description: "Identité du cabinet, ce que reprennent les documents imprimés et les règles de gestion.",
     items: [
       { to: '/admin/settings/cabinet', droit: 'parametrage.update', label: 'Le cabinet & règles de gestion', icon: Landmark, description: "Coordonnées, logos et mentions des documents ; règles de gestion communes à toutes les branches : registre des devis, reversements, arrondi des primes ; délais d'avis d'échéance. Les règles propres à une branche sont dans « Réglages par branche »." },
+      { to: '/admin/settings/courriers', droit: 'parametrage.update', label: 'Courriers de renouvellement', icon: Mail, description: "Textes des courriers de renouvellement envoyés aux clients : Oreole Santé, MINENE et toutes les branches hormis la Santé (avec l'avis d'échéance), aperçu avec un client fictif." },
     ],
   },
   {

@@ -491,7 +491,7 @@ export const ContractDetailPage = () => {
               ...[['quittance', 'Quittance du package'], ['facture', 'Facture Oreole Santé'],
                 ...(contratSante ? [['cp', 'Conditions particulières'], ['bareme', 'Barème de soins'], ['liste', 'Liste des adhérents'], ['cotisations', 'État des cotisations']] : [])]
                 .map(([cle, libelle]) => ({ cle, libelle, action: 'Imprimer', ouvrir: () => imprimerOreole(cle, devisOreole), fenetre: false })),
-              ...(contratSante ? [] : documents.filter((d) => d.cle !== 'facture')),
+              ...(contratSante ? [] : documents.filter((d) => !['facture', 'courrier-renouvellement'].includes(d.cle))),
             ]
             : documents} />
         </div>
