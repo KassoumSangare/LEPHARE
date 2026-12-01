@@ -345,7 +345,11 @@ export const NewIaQuotePage = () => {
   }, [brouillonParam]);
 
   const professionsTriees = useMemo(() => trierParLibelle(professions, (p) => p.libelle_profession), [professions]);
-  const qualitesTriees = useMemo(() => trierParLibelle(qualites, (q) => q.libelle_qualite_ayant_droit), [qualites]);
+  // Qualités proposées pour un bénéficiaire : sans « Aucun » (demande du 2026-12-01) ; la liste complète sert à l'affichage
+  const qualitesTriees = useMemo(() => trierParLibelle(
+    qualites.filter((q) => !/^\s*aucun(e)?\s*$/i.test(String(q.libelle_qualite_ayant_droit || ''))),
+    (q) => q.libelle_qualite_ayant_droit,
+  ), [qualites]);
   const codeActivite = (idProfession) => professions.find((p) => Number(p.id) === Number(idProfession))?.code_classe_assure || '01';
   const libelleProfession = (idProfession) => professions.find((p) => Number(p.id) === Number(idProfession))?.libelle_profession || 'AUTRE';
   const libelleQualite = (id) => qualites.find((q) => Number(q.id_qualite) === Number(id))?.libelle_qualite_ayant_droit || '';

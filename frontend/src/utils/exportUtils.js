@@ -1163,7 +1163,7 @@ const fcfa = (v) => String(Math.round(Number(v) || 0)).replace(/\B(?=(\d{3})+(?!
 
 const buildConditionsParticulieres = (quote, cp) => {
   const rc = estDevisRc(quote);
-  // Santé : ni FGA ni CEDEAO, lignes absentes du récapitulatif (demande du 2026-11-30)
+  // Santé (demande du 2026-11-30) et IA / RC MINENE (2026-12-01, `minene` ci-dessous) : ni FGA ni CEDEAO au récapitulatif
   const sante = estDevisSante(quote);
   const val = (v) => (v === undefined || v === null || v === '' ? VIDE : v);
   const date = (v) => (v ? formatFrDate(v) : VIDE);
@@ -1193,15 +1193,26 @@ const buildConditionsParticulieres = (quote, cp) => {
   };
 
   const ID_SOUS_GARANTIE_CEDEAO = 3;
-  const garanties = (cp.garanties || []).filter((g) => g.id_garantie !== ID_SOUS_GARANTIE_CEDEAO);
-  const primeNette = garanties.reduce((t, g) => t + (Number(g.prime_nette) || 0), 0);
+  // IA et RC chef de famille MINENE (offres 66, 67) : prime forfaitaire par adhérent ; à plusieurs adhérents, seule la ligne
+  // principale porte les garanties (sp_finalisation_devis multiplie par le nombre d'adhérents) : primes des garanties
+  // ramenées au contrat, montants enregistrés imprimés tels quels (demande du 2026-12-01)
+  const minene = [66, 67].includes(Number(q.id_offre));
+  const garantiesBrutes = (cp.garanties || []).filter((g) => g.id_garantie !== ID_SOUS_GARANTIE_CEDEAO);
+  const primeGaranties = garantiesBrutes.reduce((t, g) => t + (Number(g.prime_nette) || 0), 0);
+  const primeEnregistree = (Number(m.prime_nette_enregistree) || 0) - (m.fga || 0) - (m.cedeao || 0);
+  const adherents = Number(cp.nb_vehicules) || 1;
+  const facteur = minene && adherents > 1 && primeGaranties > 0 && primeGaranties * adherents === primeEnregistree ? adherents : 1;
+  const garanties = garantiesBrutes.map((g) => (facteur > 1 ? { ...g, prime_nette: (Number(g.prime_nette) || 0) * facteur } : g));
+  const primeNette = primeGaranties * facteur;
   const idCompagnie = quote.raw?.compagnie?.IdCompagnie ?? quote.raw?.idcompagnie;
-  const sommeTtc = primeNette + (m.accessoire || 0) + (m.taxe || 0) + (m.fga || 0) + (m.cedeao || 0);
+  // Frais de gestion compris dans la TTC enregistrée (ADEC MINENE) : sans eux le calcul retombait 1 500 F sous la TTC par adhérent
+  const fraisGestion = Number(m.frais_gestion) || 0;
+  const sommeTtc = primeNette + (m.accessoire || 0) + (m.taxe || 0) + (m.fga || 0) + (m.cedeao || 0) + fraisGestion;
   // NSIA : TTC éventuellement arrondie au multiple de 5 supérieur (historique Uranus) ; on reprend
   // l'arrondi uniquement s'il correspond à la TTC enregistrée sur le devis
   // TTC arrondie à la pièce de 5 F (Règles de gestion > Arrondi des montants) ou, historique NSIA, au multiple supérieur
   // Prime imposée : la TTC enregistrée (imposée) est imprimée telle quelle, jamais remplacée par le calcul du système
-  const primeTtc = (m.prime_imposee && Number(m.prime_ttc_enregistree) > 0)
+  const primeTtc = (m.prime_imposee && Number(m.prime_ttc_enregistree) > 0) || (minene && Number(m.prime_ttc_enregistree) > 0)
     || ttcRetombe(m.prime_ttc_enregistree, sommeTtc, { idProduit: 1, nsia: Number(idCompagnie) === 1 })
     ? m.prime_ttc_enregistree : arrondirMontant(sommeTtc, 1);
   // Prime imposée ou corrigée : les garanties ne retombent pas sur la TTC enregistrée (celle de la
@@ -1289,8 +1300,9 @@ const buildConditionsParticulieres = (quote, cp) => {
         <tr><td class="label">Prime Nette</td><td class="g-num">${fcfa(primeNette)}</td></tr>
         <tr><td class="label">Accessoire</td><td class="g-num">${fcfa(m.accessoire)}</td></tr>
         <tr><td class="label">Taxe d'enregistrement</td><td class="g-num">${fcfa(m.taxe)}</td></tr>
-        ${sante ? '' : `<tr><td class="label">FGA</td><td class="g-num">${fcfa(m.fga)}</td></tr>
+        ${sante || minene ? '' : `<tr><td class="label">FGA</td><td class="g-num">${fcfa(m.fga)}</td></tr>
         <tr><td class="label">CEDEAO</td><td class="g-num">${fcfa(m.cedeao)}</td></tr>`}
+        ${fraisGestion ? `<tr><td class="label">Frais de gestion</td><td class="g-num">${fcfa(fraisGestion)}</td></tr>` : ''}
         <tr><td class="label">Prime TTC</td><td class="g-num">${fcfa(primeTtc)}</td></tr>
         <tr class="ligne-total"><td class="label">TOTAL NET A PAYER</td><td class="g-num">${fcfa(primeTtc)} FCFA</td></tr>
       </table>
@@ -2036,6 +2048,7 @@ const quittanceIa = (quote, q) => {
     PrimeNetteHorsFga: primeNette - Number(raw.fga || 0),
     Accessoire: raw.accessoire ?? quote.accessoires,
     TaxeEnregistrement: raw.taxe ?? quote.taxes,
+    FraisGestion: Number(raw.accessoiregestionnaire || 0),
     PrimeTtc: raw.primettc ?? quote.prime_totale,
     LibelleProduit: raw.produit?.libelle_produit || 'INDIVIDUELLE ACCIDENTS',
     LibelleCategorie: quote.categorie || '',
@@ -2124,6 +2137,7 @@ const decompteIa = (q, primeNette) => `
       <tr><td>Prime nette:</td><td>${montantIa(primeNette)}</td></tr>
       <tr><td>Accessoires:</td><td>${montantIa(q.Accessoire)}</td></tr>
       <tr><td>Taxes d'enregistrement:</td><td>${montantIa(q.TaxeEnregistrement)}</td></tr>
+      ${Number(q.FraisGestion) ? `<tr><td>Frais de gestion:</td><td>${montantIa(q.FraisGestion)}</td></tr>` : ''}
       <tr><td>Total à Payer:</td><td>${montantIa(q.PrimeTtc)}</td></tr>
     </table>
     <p>Il n'est pas autrement dérogé au terme du présent contrat</p>
@@ -3918,7 +3932,7 @@ const buildSimpleFacture = (quote) => {
         <tr class="ligne-labels"><td>Nom et prénoms</td><td>Qualité</td>${aDesPartsIa(ayantsDroit) ? '<td>Part</td>' : ''}</tr>
         ${ayantsDroit.length > 0
           ? ayantsDroit.map((a) => `<tr><td>${a.nom || a.nom_prenoms || '-'}</td><td>${a.qualite || '-'}</td>${aDesPartsIa(ayantsDroit) ? `<td>${partIa(a.part)}</td>` : ''}</tr>`).join('')
-          : '<tr><td colspan="3" style="text-align:center;color:#94a3b8;">Aucun ayant droit enregistré</td></tr>'}
+          : `<tr><td>&nbsp;</td><td></td>${aDesPartsIa(ayantsDroit) ? '<td></td>' : ''}</tr>`}
       </table>
     ` : `
       <div class="bloc-titre">ASSURE</div>

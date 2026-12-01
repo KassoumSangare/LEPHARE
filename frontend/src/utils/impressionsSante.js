@@ -635,7 +635,8 @@ const pageAyantsDroit = (d) => {
     <table class="liste">
       <tr><th>Qualité</th><th>Nom</th><th>Prénoms</th>${avecParts ? '<th>Part</th>' : ''}</tr>
       ${ayants.map((a) => `<tr><td>${texte(a.libelle_qualite)}</td><td>${texte(a.nom_ayant_droit)}</td><td>${texte(a.prenoms_ayant_droit)}</td>${avecParts ? `<td>${Number(a.part) > 0 ? `${a.part} %` : ''}</td>` : ''}</tr>`).join('')
-      || `<tr><td colspan="${avecParts ? 4 : 3}">Aucun ayant droit enregistré sur l'IA MINENE de cette police.</td></tr>`}
+      // Liste vide : lignes à blanc, sans « Aucun » (demande du 2026-12-01)
+      || '<tr><td>&nbsp;</td><td></td><td></td></tr>'.repeat(3)}
     </table>`);
 };
 

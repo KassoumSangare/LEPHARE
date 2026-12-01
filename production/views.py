@@ -771,6 +771,11 @@ def donnees_conditions_particulieres(objet, contrat=False):
                 "taxe": int(objet.taxe or 0),
                 "fga": int(objet.fga or 0),
                 "cedeao": int(objet.cedeao or 0),
+                # Frais de gestion (ADEC MINENE : 1 500 F par adhérent en IA et RC), compris dans la TTC (2026-12-01)
+                "frais_gestion": int(objet.accessoiregestionnaire or 0),
+                # Prime nette enregistrée (FGA et CEDEAO compris) : IA MINENE à plusieurs adhérents, dont seule la ligne
+                # principale porte les garanties
+                "prime_nette_enregistree": int(objet.primenette or 0),
                 "prime_ttc_enregistree": int(objet.primettc or 0),
                 # Prime imposée : la TTC enregistrée est celle à imprimer (pas la somme recalculée des garanties)
                 "prime_imposee": bool(getattr(objet, "prime_imposee", False)),
