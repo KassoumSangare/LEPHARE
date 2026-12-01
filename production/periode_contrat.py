@@ -111,6 +111,17 @@ def objets_periode(cursor, periode):
         {"contrats": periode["Contrats"], "police": periode["NumeroPolice"], "fin": periode["DateExpiration"]})]
 
 
+def periode_a_date(periode, date_effet, id_contrat=None):
+    """Période arrêtée à `date_effet` (ISO) : contrat de base et avenants à effet jusqu'à cette date, retraits compris jusqu'à
+    elle (objets_periode). id_contrat : un avenant de cette date, compris avec ceux émis avant lui le même jour.
+    Sert à la liste des véhicules d'un avenant d'incorporation : la flotte telle qu'elle est après lui (demande du 2026-12-01)."""
+    contrats = [periode["IdContratBase"]] + [
+        m["IdContrat"] for m in periode["Mouvements"]
+        if m["DateEffet"] < date_effet or (m["DateEffet"] == date_effet and (id_contrat is None or m["IdContrat"] <= id_contrat))
+    ]
+    return {**periode, "Contrats": contrats, "DateExpiration": date_effet}
+
+
 @api_view(["GET"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])

@@ -1594,6 +1594,8 @@ const CP_FLOTTE_STYLES = `
   .cpf-recap .cpf-net { border-top: 1px solid #000; margin: 4px -12px 0; padding: 5px 12px; text-align: center; font-weight: 700; font-size: 9.5pt; }
   .cpf-recap .cpf-net span + span { margin-left: 10px; }
   .cpf-recap .cpf-avenants { margin-top: 5px; font-size: 7.5pt; font-style: italic; line-height: 1.3; }
+  .cpf-bas.avec-note { justify-content: space-between; gap: 12px; }
+  .cpf-incorpores { align-self: flex-start; max-width: 160mm; font-size: 8pt; line-height: 1.35; }
 `;
 
 // periode : contrat de base dont la période a des avenants (incorporations…) : véhicules et primes à jour, avenants rappelés
@@ -1688,7 +1690,7 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
     return `
       <tbody class="cpf-vehicule">
         <tr>
-          <td rowspan="2">${rang}</td>
+          <td rowspan="2">${rang}${v.incorpore ? '*' : ''}</td>
           <td>${t(v.marque)}</td>
           <td class="d">${t(v.puissance)}</td>
           <td class="n">${t(v.immatriculation)}</td>
@@ -1729,12 +1731,18 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
       <tbody><tr><td colspan="${nbColonnes}" class="c">Aucun véhicule enregistré.</td></tr></tbody>
     </table>`;
 
+  // Avenant d'incorporation (émis ou en devis) : la liste est celle de la flotte à la date d'incorporation, véhicules
+  // incorporés repérés par « * » (demande du 2026-12-01) ; le récapitulatif reste celui de l'avenant, donc de ces véhicules
+  const incorpores = (vehicules || []).filter((v) => v.incorpore);
+  const avecFlotte = incorpores.length > 0 && incorpores.length < (vehicules || []).length;
+  const noteIncorpores = avecFlotte ? `<div class="cpf-incorpores">* Véhicule${incorpores.length > 1 ? 's' : ''} incorporé${incorpores.length > 1 ? 's' : ''} par ${contrat ? 'le présent avenant' : 'ce devis d’incorporation'}, à effet du ${date(q.DateEffet)} : ${incorpores.map((v) => t(v.immatriculation)).join(', ')} (prime nette : ${montant(incorpores.reduce((s, v) => s + primeVehicule(v), 0))}). Les autres véhicules sont ceux de la flotte à cette date.</div>` : '';
+
   // Primes imposées sur le récapitulatif : les garanties des véhicules n'y retombent plus
   const primeNetteRecap = primeNetteRecapAuto(q, estNsia);
-  const totalGeneral = (vehicules || []).reduce((s, v) => s + primeVehicule(v), 0);
+  const totalGeneral = (avecFlotte ? incorpores : (vehicules || [])).reduce((s, v) => s + primeVehicule(v), 0);
   const alerteEcart = primeNetteRecap !== null && vehicules?.length && Math.abs(primeNetteRecap - totalGeneral) > 1 ? `
     <div class="alerte-ecart no-print">
-      <strong>⚠ Écart avec la prime enregistrée.</strong> Total des véhicules : <strong>${montant(totalGeneral)}</strong>
+      <strong>⚠ Écart avec la prime enregistrée.</strong> Total des véhicules${avecFlotte ? ' incorporés' : ''} : <strong>${montant(totalGeneral)}</strong>
       - prime nette du récapitulatif : <strong>${montant(primeNetteRecap)}</strong> (prime probablement imposée).
       <em>(Ce bandeau n'apparaît pas à l'impression.)</em>
     </div>` : '';
@@ -1771,7 +1779,8 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
 
       ${tableaux}
 
-      <div class="cpf-bas">
+      <div class="cpf-bas${noteIncorpores ? ' avec-note' : ''}">
+        ${noteIncorpores}
         <div class="cpf-recap">
           <table>
             <tr><td>Prime Nette</td><td>${primeNetteRecap === null ? VIDE : montant(primeNetteRecap)}</td></tr>

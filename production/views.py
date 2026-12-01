@@ -122,7 +122,7 @@ from .decaissements import SQL_REVERSE
 from .exceltopostgresql import export_excel
 from . import pieces_jointes
 from .import_assures import import_ia_insured, insert_new_assure
-from .periode_contrat import objets_periode, periode_contrat
+from .periode_contrat import objets_periode, periode_a_date, periode_contrat
 from .releve_compte import releve_compte as donnees_releve_compte
 from .reste_encaissement import RELIQUAT_NEGLIGEABLE, reste_a_encaisser
 from .taxe_auto import ID_PRODUIT_AUTO, taux_taxe_auto, taxe_et_ttc_auto
@@ -454,6 +454,103 @@ def sites_conditions_particulieres_mrh(pk, contrat=False):
     return sites
 
 
+def _vehicules_flotte(cursor, contrat, ids=None, cle=None):
+    """Véhicules (lignes de détail `ids`, sinon celles de la pièce `cle`) d'un devis (contrat=False) ou d'un contrat, avec
+    leurs garanties ; « piece » : devis ou contrat qui porte chaque ligne."""
+    t = TABLES_CONDITIONS_PARTICULIERES[contrat]
+    filtre, valeur = (f"dd.{t['detail_pk']} = ANY(%s)", list(ids)) if ids is not None else (f"dd.{t['cle']} = %s", cle)
+    cursor.execute(
+        f"""
+        SELECT dd.{t['detail_pk']}, dd.matricule, m.libellemarque, dd.modelevehicule,
+               tv.libelletype, dd.puissancefiscale, dd.chargeutile, se.libelle,
+               dd.valeurneuve, dd.valeurvenale, dd.nombreplace,
+               tr.idtarif, tr.libelle, cat.codecategorie, cat.libellecategorie, dd.{t['cle']}
+        FROM {t['detail']} dd
+        LEFT JOIN stdmarque m ON m.idmarque = dd.idmarque
+        LEFT JOIN stdtypevehicule tv ON tv.id = dd.idtypevehicule
+        LEFT JOIN stdenergie se ON {t['energie']}
+        LEFT JOIN stdtarif tr ON tr.idtarif = dd.idtarif
+        LEFT JOIN stdcategorie cat ON cat.idcategorie = tr.idcategorie
+        WHERE {filtre}
+        ORDER BY cat.codecategorie, tr.idtarif, dd.{t['detail_pk']}
+        """,
+        [valeur],
+    )
+    vehicules = [
+        {
+            "id": iddetail,
+            "immatriculation": matricule,
+            "marque": marque,
+            "modele": modele,
+            "type_vehicule": type_vehicule,
+            "puissance": puissance,
+            "charge_utile": int(charge or 0),
+            "energie": energie,
+            "valeur_neuve": int(neuve or 0),
+            "valeur_venale": int(venale or 0),
+            "nombre_places": places,
+            "id_tarif": idtarif,
+            "tarif": tarif,
+            "code_categorie": code_categorie,
+            "categorie": categorie,
+            "piece": piece,
+            "garanties": [],
+        }
+        for (iddetail, matricule, marque, modele, type_vehicule, puissance, charge, energie,
+             neuve, venale, places, idtarif, tarif, code_categorie, categorie, piece) in cursor.fetchall()
+    ]
+    cursor.execute(
+        f"""
+        SELECT dg.{t['garantie_fk']}, dg.idgarantie, dg.acquise, dg.capital, dg.franchise,
+               dg.deces, dg.primenette
+        FROM {t['garantie']} dg
+        JOIN {t['detail']} dd ON dd.{t['detail_pk']} = dg.{t['garantie_fk']}
+        WHERE {filtre} AND dg.idgarantie <> 0
+        ORDER BY dg.idgarantie
+        """,
+        [valeur],
+    )
+    par_vehicule = {v["id"]: v["garanties"] for v in vehicules}
+    for iddetail, idgarantie, acquise, capital, franchise, deces, prime in cursor.fetchall():
+        par_vehicule[iddetail].append({
+            "id_garantie": idgarantie,
+            "acquise": bool(acquise),
+            "capital": int(capital or 0),
+            "franchise": int(franchise or 0),
+            "deces": int(deces or 0),
+            "prime_nette": int(prime or 0),
+        })
+    return vehicules
+
+
+def _numeroter(vehicules):
+    """Numéro du véhicule dans la flotte (ordre de saisie), conservé une fois les véhicules regroupés par catégorie, comme
+    sur la liste NSIA (catégorie 202 : véhicules 4, 5, 7). Les véhicules incorporés viennent après ceux de la flotte."""
+    ordre = sorted(vehicules, key=lambda v: (bool(v.get("incorpore")), v["id"]))
+    rangs = {id(v): rang for rang, v in enumerate(ordre, start=1)}
+    for v in vehicules:
+        v["rang"] = rangs[id(v)]
+    return sorted(vehicules, key=lambda v: (v["code_categorie"] or "", v["id_tarif"] or 0, v["rang"]))
+
+
+def _matricule(valeur):
+    return re.sub(r"[^A-Z0-9]", "", str(valeur or "").upper())
+
+
+def _devis_incorporation_flotte(cursor, id_devis):
+    """Devis d'incorporation (avenant INC) : (contrat dont il est issu, date d'effet ISO), None pour un autre devis."""
+    cursor.execute(
+        """SELECT COALESCE(li.idcontrat, (SELECT c.idcontrat FROM stdcontrat c WHERE c.iddevis = d.idoldhist
+                                         ORDER BY c.idcontrat DESC LIMIT 1)), d.dateeffet::date
+           FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant
+           LEFT JOIN lephare_incorporation li ON li.iddevis = d.iddevis
+           WHERE d.iddevis = %s AND a.codeavenant = 'INC'""",
+        [id_devis],
+    )
+    ligne = cursor.fetchone()
+    return (ligne[0], ligne[1].isoformat()) if ligne and ligne[0] and ligne[1] else None
+
+
 def vehicules_conditions_particulieres_flotte(pk, contrat=False):
     """
     Véhicules d'une flotte automobile pour les Conditions Particulières « Liste des véhicules
@@ -461,80 +558,36 @@ def vehicules_conditions_particulieres_flotte(pk, contrat=False):
     du véhicule avec son état (acquise), son capital, sa franchise et sa prime nette.
     Contrat de base d'une période qui a des avenants : véhicules à jour de la période, incorporés compris et retirés
     écartés (production.periode_contrat, demande du 2026-11-02).
+    Avenant d'incorporation, émis ou encore en devis (demande du 2026-12-01 : « lorsqu'on incorpore un véhicule la liste
+    des véhicules doit être actualisée en fonction du nouveau véhicule ») : la flotte à la date d'incorporation (contrat
+    de base et avenants antérieurs, retirés écartés) puis le ou les véhicules incorporés, repérés par « incorpore ».
     """
-    t = TABLES_CONDITIONS_PARTICULIERES[contrat]
     with connection.cursor() as cursor:
-        filtre, valeur = f"dd.{t['cle']} = %s", pk
         if contrat:
             periode = periode_contrat(cursor, pk)
             if periode and periode["EstBase"] and len(periode["Contrats"]) > 1:
-                filtre, valeur = f"dd.{t['detail_pk']} = ANY(%s)", objets_periode(cursor, periode)
-        cursor.execute(
-            f"""
-            SELECT dd.{t['detail_pk']}, dd.matricule, m.libellemarque, dd.modelevehicule,
-                   tv.libelletype, dd.puissancefiscale, dd.chargeutile, se.libelle,
-                   dd.valeurneuve, dd.valeurvenale, dd.nombreplace,
-                   tr.idtarif, tr.libelle, cat.codecategorie, cat.libellecategorie
-            FROM {t['detail']} dd
-            LEFT JOIN stdmarque m ON m.idmarque = dd.idmarque
-            LEFT JOIN stdtypevehicule tv ON tv.id = dd.idtypevehicule
-            LEFT JOIN stdenergie se ON {t['energie']}
-            LEFT JOIN stdtarif tr ON tr.idtarif = dd.idtarif
-            LEFT JOIN stdcategorie cat ON cat.idcategorie = tr.idcategorie
-            WHERE {filtre}
-            ORDER BY cat.codecategorie, tr.idtarif, dd.{t['detail_pk']}
-            """,
-            [valeur],
-        )
-        vehicules = [
-            {
-                "id": iddetail,
-                "immatriculation": matricule,
-                "marque": marque,
-                "modele": modele,
-                "type_vehicule": type_vehicule,
-                "puissance": puissance,
-                "charge_utile": int(charge or 0),
-                "energie": energie,
-                "valeur_neuve": int(neuve or 0),
-                "valeur_venale": int(venale or 0),
-                "nombre_places": places,
-                "id_tarif": idtarif,
-                "tarif": tarif,
-                "code_categorie": code_categorie,
-                "categorie": categorie,
-                "garanties": [],
-            }
-            for (iddetail, matricule, marque, modele, type_vehicule, puissance, charge, energie,
-                 neuve, venale, places, idtarif, tarif, code_categorie, categorie) in cursor.fetchall()
-        ]
-        # Numéro du véhicule dans la flotte (ordre de saisie), conservé une fois les véhicules
-        # regroupés par catégorie, comme sur la liste NSIA (catégorie 202 : véhicules 4, 5, 7)
-        rangs = {iddetail: rang for rang, iddetail in enumerate(sorted(v["id"] for v in vehicules), start=1)}
-        for v in vehicules:
-            v["rang"] = rangs[v["id"]]
-        cursor.execute(
-            f"""
-            SELECT dg.{t['garantie_fk']}, dg.idgarantie, dg.acquise, dg.capital, dg.franchise,
-                   dg.deces, dg.primenette
-            FROM {t['garantie']} dg
-            JOIN {t['detail']} dd ON dd.{t['detail_pk']} = dg.{t['garantie_fk']}
-            WHERE {filtre} AND dg.idgarantie <> 0
-            ORDER BY dg.idgarantie
-            """,
-            [valeur],
-        )
-        par_vehicule = {v["id"]: v["garanties"] for v in vehicules}
-        for iddetail, idgarantie, acquise, capital, franchise, deces, prime in cursor.fetchall():
-            par_vehicule[iddetail].append({
-                "id_garantie": idgarantie,
-                "acquise": bool(acquise),
-                "capital": int(capital or 0),
-                "franchise": int(franchise or 0),
-                "deces": int(deces or 0),
-                "prime_nette": int(prime or 0),
-            })
-    return vehicules
+                return _numeroter(_vehicules_flotte(cursor, True, objets_periode(cursor, periode)))
+            if periode and not periode["EstBase"] and periode["CodeAvenant"] == "INC":
+                effet = next((m["DateEffet"] for m in periode["Mouvements"] if m["IdContrat"] == pk), None)
+                if effet:
+                    vehicules = _vehicules_flotte(cursor, True, objets_periode(cursor, periode_a_date(periode, effet, pk)))
+                    for v in vehicules:
+                        v["incorpore"] = v["piece"] == pk
+                    if any(v["incorpore"] for v in vehicules):
+                        return _numeroter(vehicules)
+            return _numeroter(_vehicules_flotte(cursor, True, cle=pk))
+        nouveaux = _vehicules_flotte(cursor, False, cle=pk)
+        incorporation = _devis_incorporation_flotte(cursor, pk)
+        periode = periode_contrat(cursor, incorporation[0]) if incorporation else None
+        if not periode:
+            return _numeroter(nouveaux)
+        # Devis d'incorporation : flotte émise à sa date d'effet ; un véhicule déjà émis par sa confirmation n'est compté qu'une fois
+        matricules = {_matricule(v["immatriculation"]) for v in nouveaux}
+        flotte = [v for v in _vehicules_flotte(cursor, True, objets_periode(cursor, periode_a_date(periode, incorporation[1])))
+                  if _matricule(v["immatriculation"]) not in matricules]
+        for v in nouveaux:
+            v["incorpore"] = True
+        return _numeroter(flotte + nouveaux)
 
 
 def donnees_conditions_particulieres(objet, contrat=False):
