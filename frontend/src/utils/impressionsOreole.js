@@ -258,7 +258,112 @@ const documentCotisations = (d) => documentHtml('État des cotisations Oreole Sa
   <p style="margin-top:8px">Part de MCI : <b>${montant(d.Totaux.PartMCI)} F</b>. Honoraires OREOLE ${d.TauxHonoraires.Cabinet} % : <b>${montant(d.Totaux.HonoraireCabinet)} F</b>. Honoraires MCI ${d.TauxHonoraires.Gestionnaire} % : <b>${montant(d.Totaux.HonoraireGestionnaire)} F</b>.</p>
 `, PAYSAGE);
 
-const GENERATEURS = { cp: documentCP, bareme: documentBareme, liste: documentListe, facture: documentFacture, quittance: documentQuittance, cotisations: documentCotisations };
+// Courrier de renouvellement joint au devis REN (demande du 2026-12-01, modèle OREOLE « COURRIER DE RENOUVELLEMENT 2027 ») :
+// textes réglables (Réglages Oreole Santé, onglet « Courrier de renouvellement ») dont les champs entre accolades viennent du devis.
+// Dates calculées en UTC : une date ISO « aaaa-mm-jj » reste le même jour quel que soit le fuseau du poste.
+const MOIS = ['janvier', 'février', 'mars', 'avril', 'mai', 'juin', 'juillet', 'août', 'septembre', 'octobre', 'novembre', 'décembre'];
+const JOURS = ['dimanche', 'lundi', 'mardi', 'mercredi', 'jeudi', 'vendredi', 'samedi'];
+const dateUtc = (iso) => { const [a, m, j] = String(iso).slice(0, 10).split('-').map(Number); return new Date(Date.UTC(a, m - 1, j)); };
+const plusJours = (date, n) => new Date(date.getTime() + n * 86400000);
+const jourMois = (date) => `${date.getUTCDate() === 1 ? '1er' : date.getUTCDate()} ${MOIS[date.getUTCMonth()]}`;
+const dateLongue = (date) => `${jourMois(date)} ${date.getUTCFullYear()}`;
+const deuxChiffres = (n) => String(n).padStart(2, '0');
+
+const champsCourrier = (d, c, dateCourrier) => {
+  const renouvellement = dateUtc(d.DateEffet);
+  const echeance = plusJours(renouvellement, -1);
+  let reouverture = plusJours(renouvellement, 1);
+  while ([0, 6].includes(reouverture.getUTCDay())) reouverture = plusJours(reouverture, 1);
+  // Consommations arrêtées à la fin du mois, « DelaiConsommations » mois avant celui du courrier (2 : novembre → 30 septembre)
+  const consommations = new Date(Date.UTC(dateCourrier.getUTCFullYear(), dateCourrier.getUTCMonth() - (Number(c.DelaiConsommations) || 0) + 1, 0));
+  const debutPeriode = new Date(Date.UTC(renouvellement.getUTCFullYear() - 1, renouvellement.getUTCMonth(), renouvellement.getUTCDate()));
+  const lendemain = plusJours(consommations, 1);
+  const mois = (lendemain.getUTCFullYear() - debutPeriode.getUTCFullYear()) * 12 + lendemain.getUTCMonth() - debutPeriode.getUTCMonth()
+    - (lendemain.getUTCDate() < debutPeriode.getUTCDate() ? 1 : 0);
+  const s = d.Facture?.Souscripteur;
+  const appellation = s?.Morale ? 'Monsieur le Directeur Général'
+    : (['Monsieur', 'Madame', 'Mademoiselle'].includes(s?.Civilite) ? s.Civilite : 'Madame, Monsieur');
+  return {
+    echeance: dateLongue(echeance), jour_echeance: JOURS[echeance.getUTCDay()],
+    renouvellement: dateLongue(renouvellement), jour_renouvellement: JOURS[renouvellement.getUTCDay()],
+    reouverture: `${JOURS[reouverture.getUTCDay()]} ${jourMois(reouverture)}`,
+    annee: String(renouvellement.getUTCFullYear()), annee_echeance: String(echeance.getUTCFullYear()),
+    mois_consommations: String(Math.min(12, Math.max(0, mois))),
+    date_consommations: `${deuxChiffres(consommations.getUTCDate())}-${deuxChiffres(consommations.getUTCMonth() + 1)}-${consommations.getUTCFullYear()}`,
+    appellation,
+  };
+};
+const remplir = (texte, champs) => String(texte || '').replace(/\{(\w+)\}/g, (tout, cle) => (cle in champs ? champs[cle] : tout));
+const lignesTexte = (texte, champs) => remplir(texte, champs).split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+const paragraphes = (texte, champs, classe = '') => lignesTexte(texte, champs).map((l) => `<p${classe ? ` class="${classe}"` : ''}>${echapper(l)}</p>`).join('');
+
+const COURRIER = `
+  body { font-size: 11pt; }
+  .logo { height: 62px; }
+  .cr-haut, .cr-haut td, .cr-objet, .cr-objet td, .cr-pj, .cr-pj td, .cr-signe, .cr-signe td { border: 0; padding: 0; font-size: 11pt; }
+  .cr-haut td:first-child, .cr-signe td:first-child { width: 50%; }
+  .cr-date { margin: 6px 0 26px; text-align: left; }
+  .cr-dest { text-align: left; line-height: 1.4; margin-bottom: 22px; }
+  .cr-dest .nom { font-size: 12.5pt; }
+  .cr-dest .ville { font-size: 12pt; }
+  .cr-objet { margin: 6px 0 18px; }
+  .cr-objet td { vertical-align: top; }
+  .cr-objet td.l { width: 15mm; text-decoration: underline; font-weight: 700; }
+  .cr-objet td.s { width: 5mm; }
+  .cr-appel { margin: 0 0 12px; }
+  p { margin: 0 0 10px; line-height: 1.4; }
+  p.g { font-weight: 700; }
+  .cr-pj { margin-top: 12px; }
+  .cr-pj td { vertical-align: top; font-weight: 700; }
+  .cr-pj td.l { width: 14mm; text-decoration: underline; }
+  .cr-signe { margin-top: 18px; page-break-inside: avoid; }
+  .cr-signe td { text-align: center; }
+  .cr-signe .pour { font-size: 12pt; text-decoration: underline; }
+`;
+
+const documentCourrier = (d, offres, r) => {
+  const c = r.Courrier || {};
+  const aujourdhui = new Date();
+  const dateCourrier = new Date(Date.UTC(aujourdhui.getFullYear(), aujourdhui.getMonth(), aujourdhui.getDate()));
+  const champs = champsCourrier(d, c, dateCourrier);
+  const s = d.Facture?.Souscripteur || {};
+  const nom = s.Nom || d.Client;
+  const civilite = !s.Morale && ['Monsieur', 'Madame', 'Mademoiselle'].includes(s.Civilite) ? `${s.Civilite} ` : '';
+  const destinataire = [
+    `<b class="nom">${echapper(`${civilite}${nom}`)}</b>`,
+    s.Morale && valeurRenseignee(s.Responsable) && `À l'attention de ${echapper(s.Responsable)}`,
+    valeurRenseignee(s.Adresse) && echapper(s.Adresse),
+    valeurRenseignee(s.Ville) && `<b class="ville">${echapper(s.Ville.toUpperCase())}</b>`,
+  ].filter(Boolean).join('<br />');
+  const familles = d.Adherents || [];
+  const pourCompte = familles.length === 1 ? `Famille ${`${familles[0].Nom} ${familles[0].Prenoms || ''}`.trim()}` : `${familles.length} familles`;
+  // Fermeture des fêtes : seulement quand le contrat se renouvelle un 1er janvier
+  const finAnnee = String(d.DateEffet || '').slice(5, 10) === '01-01' ? paragraphes(c.FinAnnee, champs, 'g') : '';
+  const pieces = lignesTexte(c.Pieces, champs);
+  return documentHtml(`Courrier de renouvellement Oreole Santé ${champs.annee}`, `
+  <table class="cr-haut"><tr><td></td><td>
+    <p class="cr-date">${echapper(villeSignature().toUpperCase())}, le ${dateLongue(dateCourrier)}</p>
+    <p class="cr-dest">${destinataire}</p>
+  </td></tr></table>
+  <table class="cr-objet"><tr><td class="l">OBJET</td><td class="s">:</td><td><b>RENOUVELLEMENT ASSURANCES ${champs.annee}</b><br />P/C ${echapper(pourCompte)}</td></tr></table>
+  <p class="cr-appel">${echapper(champs.appellation)} ;</p>
+  ${paragraphes(c.Introduction, champs)}
+  ${paragraphes(c.Corps, champs, 'g')}
+  ${finAnnee}
+  ${paragraphes(c.Conclusion, champs, 'g')}
+  ${paragraphes(c.Politesse, champs)}
+  ${pieces.length ? `<table class="cr-pj"><tr><td class="l">P.J. :</td><td>${pieces.map((p) => `- ${echapper(p)}`).join('<br />')}</td></tr></table>` : ''}
+  <table class="cr-signe"><tr><td></td><td>
+    <div class="pour">Pour ${echapper(nomCabinet())}</div>
+    ${imageSignatureCabinet({ hauteur: '26mm' })}
+    ${lignesTexte(c.Signataire, champs).map((l) => `<div>${echapper(l)}</div>`).join('')}
+  </td></tr></table>
+`, COURRIER);
+};
+
+const GENERATEURS = {
+  cp: documentCP, bareme: documentBareme, liste: documentListe, facture: documentFacture, quittance: documentQuittance, cotisations: documentCotisations, courrier: documentCourrier,
+};
 
 export const imprimerOreole = async (type, idDevis, fenetre = ouvrirApercuImpression()) => {
   fenetre.document.open();

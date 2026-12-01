@@ -126,7 +126,7 @@ export default function BlocOreole({ idContrat, onDetection }) {
         <div>
           <b style={{ fontSize: '0.86rem', display: 'inline-flex', alignItems: 'center', gap: '0.35rem' }}><FileText size={15} /> Documents</b>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 165px), 1fr))', gap: '0.4rem', marginTop: '0.45rem' }}>
-            {[['quittance', 'Quittance du package'], ['facture', 'Facture Oreole Santé'], ['cp', 'Conditions particulières'], ['bareme', 'Barème de soins'], ['liste', 'Liste des adhérents'], ['cotisations', 'État des cotisations']].map(([type, libelle]) => (
+            {[['quittance', 'Quittance du package'], ['facture', 'Facture Oreole Santé'], ...(donnees.Acte === 'REN' ? [['courrier', 'Courrier de renouvellement']] : []), ['cp', 'Conditions particulières'], ['bareme', 'Barème de soins'], ['liste', 'Liste des adhérents'], ['cotisations', 'État des cotisations']].map(([type, libelle]) => (
               <button key={type} type="button" className="btn btn-secondary" style={{ fontSize: '0.76rem', padding: '0.3rem 0.5rem', whiteSpace: 'normal', lineHeight: 1.25 }} onClick={() => imprimerOreole(type, donnees.IdDevis)}>{libelle}</button>
             ))}
             {reseau && <a className="btn btn-secondary" style={{ fontSize: '0.76rem', padding: '0.3rem 0.5rem', whiteSpace: 'normal', lineHeight: 1.25 }} href={reseau.fichier} target="_blank" rel="noreferrer">{reseau.libelle}</a>}

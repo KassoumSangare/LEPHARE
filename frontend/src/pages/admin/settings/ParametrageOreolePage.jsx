@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Coins, FileText, HeartPulse, Loader2, Percent, Save, Stethoscope, Wallet } from 'lucide-react';
+import { Coins, FileText, HeartPulse, Loader2, Mail, Percent, Save, Stethoscope, Wallet } from 'lucide-react';
 import { EnTeteParametrage, SectionParametrage } from '../../../components/admin/EnTeteParametrage';
 import { LigneParametre } from '../../../components/admin/LigneParametre';
 import { AmountInput } from '../../../components/common/AmountInput';
@@ -19,7 +19,9 @@ const ONGLETS = [
   { id: 'liens', libelle: 'Honoraires et compagnies', icone: Wallet },
   { id: 'surprimes', libelle: 'Surprimes et carences', icone: Percent },
   { id: 'cp', libelle: 'Conditions particulières', icone: FileText },
+  { id: 'courrier', libelle: 'Courrier de renouvellement', icone: Mail },
 ];
+const CHAMPS_COURRIER = '{echeance}, {jour_echeance}, {renouvellement}, {jour_renouvellement}, {reouverture}, {annee}, {annee_echeance}, {mois_consommations}, {date_consommations}, {appellation}';
 const COLONNES_OFFRES = [
   ['Cotisation', 'Cotisation'], ['PrimeHt', 'Prime HT'], ['Accessoires', 'Accessoires'], ['PartIA', 'Part IA'], ['PartAFA', 'Part AFA'], ['EnfantSupplementaire', 'Enfant en plus'],
 ];
@@ -119,6 +121,11 @@ export default function ParametrageOreolePage() {
       {donnees && onglet === 'cp' && (
         <SectionParametrage titre="Clauses des conditions particulières" description="Textes de la convention imprimés sur les conditions particulières de chaque contrat Oreole Santé.">
           {parametres((p) => p.Cle.startsWith('oreole.cp_')).map(ligneParametre)}
+        </SectionParametrage>
+      )}
+      {donnees && onglet === 'courrier' && (
+        <SectionParametrage titre="Courrier de renouvellement" description={`Joint aux devis de renouvellement. Champs remplacés à l'impression : ${CHAMPS_COURRIER}.`}>
+          {parametres((p) => p.Cle.startsWith('oreole.courrier_')).map(ligneParametre)}
         </SectionParametrage>
       )}
       <p style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Les taux de commission de l'IA et de l'AFA se règlent dans <Link to="/admin/settings/commissions">Taux de commission</Link>.</p>
