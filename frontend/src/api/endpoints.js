@@ -536,11 +536,16 @@ export const impressionSanteApi = {
     const [s, a, ad] = await Promise.all([
       apiClient.get(`/devissante/${idDevis}/`).catch(() => ({ data: {} })),
       apiClient.get(`/listeaffiliesante/${idDevis}`).catch(() => ({ data: [] })),
+      // Ayants droit IA MINENE par assuré (adhérents de la période du contrat)
       idcontrat && quittance.NumeroPolice
-        ? apiClient.get(`/ayantdroitminene/${encodeURIComponent(quittance.NumeroPolice)}`).catch(() => ({ data: {} }))
+        ? apiClient.get(`/ayantdroitminene/${encodeURIComponent(String(quittance.NumeroPolice).trim())}`, { params: { contrat: idcontrat } })
+          .catch(() => ({ data: {} }))
         : Promise.resolve({ data: {} }),
     ]);
-    return { quittance, saisie: s.data || {}, affilies: donneesListe(a), ayantsDroit: ad.data?.ayantdroits || [], periode };
+    return {
+      quittance, saisie: s.data || {}, affilies: donneesListe(a), periode,
+      ayantsDroit: ad.data?.ayantdroits || [], assuresAyantsDroit: ad.data?.assures || [],
+    };
   },
   // GET /api/devissante/:iddevis/bordereau/ : primes par assuré (prime de base, surprimes, réduction ou majoration) ;
   // contrat : GET /api/devissante/contrat/:id/bordereau/?document= (période à jour ; facture MINENE : toute la période)

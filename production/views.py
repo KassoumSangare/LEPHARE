@@ -118,6 +118,7 @@ from .database import (
     save_quotation_voyage,
     unarchive_quote,
 )
+from .ayants_droit_minene import ayants_droit_police
 from .decaissements import SQL_REVERSE
 from .exceltopostgresql import export_excel
 from . import pieces_jointes
@@ -1952,16 +1953,13 @@ class AyantDroitMineneView(APIView):
     ]
 
     def get(self, request, numeropolice):
-        numeropolice = str(numeropolice).strip()
-        assures = Client.objects.filter(Adresse2=numeropolice)
-        idassure = -1
-        if assures:
-            idassure = assures.first().IdClient
-        ayant_droits_queryset = AyantDroitIa.objects.filter(id_assure=idassure)
-        serializer = AyantDroitIaSerializer(ayant_droits_queryset, many=True)
-        # print(serializer.data)
+        """Assurés de l'IA MINENE de la police (adhérents Santé de la période) et leurs ayants droit (production/ayants_droit_minene.py) ;
+        ?contrat= : contrat Santé dont on imprime la période. ayantdroits : tous les ayants droit, à la suite."""
+        id_contrat = str(request.query_params.get("contrat") or "")
+        with connection.cursor() as cursor:
+            assures = ayants_droit_police(cursor, numeropolice, int(id_contrat) if id_contrat.isdigit() else None)
         return Response(
-            {"Status": "Succès", "ayantdroits": serializer.data},
+            {"Status": "Succès", "assures": assures, "ayantdroits": [a for assure in assures for a in assure["AyantsDroit"]]},
             status=status.HTTP_200_OK,
         )
 

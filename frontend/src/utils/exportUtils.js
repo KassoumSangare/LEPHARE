@@ -2064,6 +2064,8 @@ const texteIa = (x) => (x === undefined || x === null ? '' : String(x).trim());
 const categorieIa = (q) => texteIa(q.LibelleCategorie) || 'INDIVIDUELLE ACCIDENTS';
 // Parts des bénéficiaires : 0 en base = part non précisée par l'assuré (rien d'imprimé)
 const aDesPartsIa = (ayants) => (ayants || []).some((d) => Number(d.part) > 0);
+// Bénéficiaires non désignés : la seule mention « Ayant droit » (demande du 2026-12-02)
+const AYANT_DROIT_IA = 'Ayant droit';
 const partIa = (part) => {
   const n = Number(part) || 0;
   return n > 0 ? `${n.toLocaleString('fr-FR', { maximumFractionDigits: 2 })} %` : '';
@@ -2191,7 +2193,7 @@ const buildConditionsParticulieresIa = (quote, donnees) => {
   const avecParts = aDesPartsIa(beneficiaires);
   const lignesBeneficiaires = beneficiaires.length
     ? beneficiaires.map((b) => `<tr><td>${texteIa(b.nom_ayant_droit)}</td><td>${texteIa(b.prenoms_ayant_droit)}</td>${avecParts ? `<td class="n">${partIa(b.part)}</td>` : ''}</tr>`).join('')
-    : `<tr><td>&nbsp;</td><td></td>${avecParts ? '<td></td>' : ''}</tr>`;
+    : `<tr><td colspan="2">${AYANT_DROIT_IA}</td></tr>`;
   return `
     <div class="ia">
       <img src="${logoCabinetEntete()}" alt="OREOLE Assurances" class="ia-logo" />
@@ -2244,7 +2246,8 @@ const buildFactureIa = (quote, donnees) => {
     <tr><td>${texteIa(a.Nom)}</td><td>${dateTiret(a.DateNaissance)}</td><td>${texteIa(a.Profession)}</td><td>${texteIa(a.AdresseGeographique)}</td><td>${texteIa(a.AdressePostale)}</td></tr>
     <tr class="iaf-ad"><td></td><td>AYANTS DROIT</td><td>Nom et prénoms</td><td>Qualité</td><td>${avecParts ? 'Part' : ''}</td></tr>
     ${(a.AyantsDroit || []).map((d) => `
-    <tr><td></td><td></td><td>${texteIa(d.nom_ayant_droit)} ${texteIa(d.prenoms_ayant_droit)}</td><td>${texteIa(d.libelle_qualite)}</td><td>${avecParts ? partIa(d.part) : ''}</td></tr>`).join('')}`;
+    <tr><td></td><td></td><td>${texteIa(d.nom_ayant_droit)} ${texteIa(d.prenoms_ayant_droit)}</td><td>${texteIa(d.libelle_qualite)}</td><td>${avecParts ? partIa(d.part) : ''}</td></tr>`).join('')
+      || `<tr><td></td><td></td><td>${AYANT_DROIT_IA}</td><td></td><td></td></tr>`}`;
   }).join('');
   return `
     <div class="iaf">
@@ -2291,7 +2294,7 @@ const buildAnnexeIa = (quote, donnees) => {
           <tr class="entete"><td style="width:55%">Nom et prénoms</td><td style="width:${avecParts ? 27 : 45}%">Qualité</td>${avecParts ? '<td>Part</td>' : ''}</tr>
           ${ayants.map((d, i) => `<tr${i % 2 === 1 ? ' class="alt"' : ''}><td>${texteIa(d.nom_ayant_droit)} ${texteIa(d.prenoms_ayant_droit)}</td><td>${texteIa(d.libelle_qualite)}</td>${avecParts ? `<td>${partIa(d.part)}</td>` : ''}</tr>`).join('')}
         </table>`
-      : '<div class="iaa-vide">AUCUNE DONNEE</div>';
+      : `<div class="iaa-vide">${AYANT_DROIT_IA}</div>`;
     return `
       <div class="iaa-carte">
         <div class="iaa-carte-entete">
@@ -3932,7 +3935,7 @@ const buildSimpleFacture = (quote) => {
         <tr class="ligne-labels"><td>Nom et prénoms</td><td>Qualité</td>${aDesPartsIa(ayantsDroit) ? '<td>Part</td>' : ''}</tr>
         ${ayantsDroit.length > 0
           ? ayantsDroit.map((a) => `<tr><td>${a.nom || a.nom_prenoms || '-'}</td><td>${a.qualite || '-'}</td>${aDesPartsIa(ayantsDroit) ? `<td>${partIa(a.part)}</td>` : ''}</tr>`).join('')
-          : `<tr><td>&nbsp;</td><td></td>${aDesPartsIa(ayantsDroit) ? '<td></td>' : ''}</tr>`}
+          : `<tr><td colspan="2">${AYANT_DROIT_IA}</td></tr>`}
       </table>
     ` : `
       <div class="bloc-titre">ASSURE</div>

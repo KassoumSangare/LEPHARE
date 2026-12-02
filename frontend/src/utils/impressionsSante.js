@@ -626,17 +626,28 @@ export const documentFactureHtml = (titre, corps) => documentHtml(titre, [page(c
 export { renseigne as valeurRenseignee };
 
 // ------------------------------------------------------------------ Ayants droit (IA MINENE)
+// Une rubrique par assuré (adhérent de la période) et ses ayants droit ; sans ayant droit, la seule mention « Ayant droit »
+// (demande du 2026-12-02, au lieu des lignes à blanc du 2026-12-01). Source : production/ayants_droit_minene.py
+const AYANT_DROIT = 'Ayant droit';
 const pageAyantsDroit = (d) => {
-  const ayants = d.ayantsDroit || [];
+  const q = d.quittance || {};
+  const assures = d.assuresAyantsDroit || [];
   // Part : colonne seulement si l'assuré en a précisé une (0 en base = non précisée)
-  const avecParts = ayants.some((a) => Number(a.part) > 0);
+  const avecParts = assures.some((a) => (a.AyantsDroit || []).some((x) => Number(x.part) > 0));
+  const colonnes = avecParts ? 4 : 3;
+  const lignes = assures.map((a) => {
+    const ayants = a.AyantsDroit || [];
+    return `<tr class="famille"><td colspan="${colonnes}">${texte(`${a.Nom || ''} ${a.Prenoms || ''}`)}</td></tr>
+      ${ayants.map((x) => `<tr><td>${texte(x.libelle_qualite)}</td><td>${texte(x.nom_ayant_droit)}</td><td>${texte(x.prenoms_ayant_droit)}</td>${avecParts ? `<td>${Number(x.part) > 0 ? `${x.part} %` : ''}</td>` : ''}</tr>`).join('')
+      || `<tr><td colspan="${colonnes}">${AYANT_DROIT}</td></tr>`}`;
+  }).join('');
   return page(`
-    <div class="titre-liste">LISTES DES AYANT DROITS - POLICE N° ${texte(d.quittance?.NumeroPolice)}</div>
+    <div class="titre-liste">LISTES DES AYANT DROITS - POLICE N° ${texte(q.NumeroPolice)}</div>
+    <p><b>Souscripteur :</b> ${texte(q.NomClient)}</p>
+    ${mentionAvenants(d.periode, 'Liste à jour')}
     <table class="liste">
       <tr><th>Qualité</th><th>Nom</th><th>Prénoms</th>${avecParts ? '<th>Part</th>' : ''}</tr>
-      ${ayants.map((a) => `<tr><td>${texte(a.libelle_qualite)}</td><td>${texte(a.nom_ayant_droit)}</td><td>${texte(a.prenoms_ayant_droit)}</td>${avecParts ? `<td>${Number(a.part) > 0 ? `${a.part} %` : ''}</td>` : ''}</tr>`).join('')
-      // Liste vide : lignes à blanc, sans « Aucun » (demande du 2026-12-01)
-      || '<tr><td>&nbsp;</td><td></td><td></td></tr>'.repeat(3)}
+      ${lignes || `<tr><td colspan="${colonnes}">${AYANT_DROIT}</td></tr>`}
     </table>`);
 };
 
