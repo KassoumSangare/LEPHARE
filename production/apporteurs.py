@@ -304,6 +304,18 @@ def _devis_de_la_police(cursor, police):
     return [ligne[0] for ligne in cursor.fetchall()]
 
 
+def _devis_affaire(cursor, id_devis, police):
+    """Devis d'une affaire : le devis, ceux de sa police et, en Oreole Santé, les devis Santé, IA et AFA de ses packages. Un package
+    est une seule affaire pour les apporteurs : un montant par famille, une seule fois (états financiers OREOLE du 2026-12-02 ; avant,
+    le même apporteur rattaché aussi au devis AFA, qui a sa propre police, était payé deux fois)."""
+    devis = {d for d in (id_devis, *_devis_de_la_police(cursor, police)) if d}
+    if devis:
+        cursor.execute("""SELECT iddevis_sante, iddevis_ia, iddevis_afa FROM lephare_oreole_package
+                          WHERE iddevis_sante = ANY(%s) OR iddevis_ia = ANY(%s) OR iddevis_afa = ANY(%s)""", [list(devis)] * 3)
+        devis |= {d for ligne in cursor.fetchall() for d in ligne if d}
+    return devis
+
+
 def _etat_reglement(emis, payee, a_payer, annulee):
     """État de règlement d'un apporteur sur une affaire, tel qu'il s'affiche."""
     if not emis:
@@ -351,7 +363,7 @@ def _json_commission(c):
 
 def _bloc_affaire(cursor, affaire):
     """Apporteurs de l'affaire : taux, commissions générées, état de règlement."""
-    devis = {affaire["iddevis"], *_devis_de_la_police(cursor, affaire["police"])}
+    devis = _devis_affaire(cursor, affaire["iddevis"], affaire["police"])
     liens = _lignes(cursor, """
         SELECT l.idrattachement, l.idapporteur, l.iddevis, l.numerodevis, l.taux, l.assiette, l.montantforfait, l.origine, l.observation, l.actif, l.motifretrait, l.dateretrait, l.retirepar,
                l.operateur, l.datecreation, a.code, TRIM(a.nom || ' ' || COALESCE(a.prenoms, '')) AS apporteur, a.actif AS apporteuractif, a.tauxretrocession, a.montantparassure,
@@ -429,7 +441,7 @@ def rattacher(cursor, donnees, user):
     if affaire["archive"]:
         raise ErreurApporteur("Ce devis est archivé.")
     assiette, taux, montant = convention(donnees)
-    devis = {affaire["iddevis"], *_devis_de_la_police(cursor, affaire["police"])}
+    devis = _devis_affaire(cursor, affaire["iddevis"], affaire["police"])
     cursor.execute("SELECT 1 FROM lephare_affaire_apporteur WHERE iddevis = ANY(%s) AND idapporteur = %s AND actif LIMIT 1", [list(devis), id_apporteur])
     if cursor.fetchone():
         raise ErreurApporteur(f"{apporteurs[0]['code']} - {apporteurs[0]['nom']} est déjà rattaché à cette affaire : modifiez son taux.")
@@ -459,7 +471,7 @@ def modifier_rattachement(cursor, id_rattachement, donnees):
     if lien["assiette"] == "FORFAIT":
         raise ErreurApporteur("Un montant convenu pour un devis ne se modifie pas : retirez l'apporteur et rattachez-le de nouveau.")
     assiette, taux, montant = convention(donnees, lien["assiette"])
-    _controler_taux_cumules(cursor, {lien["iddevis"], *_devis_de_la_police(cursor, affaire["police"])}, assiette, taux, sauf=id_rattachement)
+    _controler_taux_cumules(cursor, _devis_affaire(cursor, lien["iddevis"], affaire["police"]), assiette, taux, sauf=id_rattachement)
     cursor.execute("UPDATE lephare_affaire_apporteur SET taux = %s, assiette = %s, montantforfait = %s, datemodification = now() WHERE idrattachement = %s",
                    [taux, assiette, montant, id_rattachement])
     return affaire
@@ -530,7 +542,7 @@ def rattacher_apporteur_package(cursor, id_devis, id_apporteur, mode, valeur, fa
     taux, montant = (ZERO, _franc(valeur)) if par_assure else ((valeur if mode != "FAMILLE" else ZERO), ZERO)
     affaire = _affaire(cursor, id_devis)
     # Le rattachement existant sur la police couvre déjà les mouvements suivants (avenant, renouvellement)
-    devis = {id_devis, *_devis_de_la_police(cursor, affaire["police"])}
+    devis = _devis_affaire(cursor, id_devis, affaire["police"])
     cursor.execute("SELECT idrattachement FROM lephare_affaire_apporteur WHERE iddevis = ANY(%s) AND idapporteur = %s AND actif AND iddevis <> %s LIMIT 1",
                    [list(devis), id_apporteur, id_devis])
     if cursor.fetchone():

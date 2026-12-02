@@ -191,3 +191,21 @@ class ParAssure(SimpleTestCase):
         mouvements = [assures(10, "AFN", details=1)]
         _synchroniser_lien(c, lien(assiette="PAR_ASSURE", taux=D(0), montantforfait=D(15000)), mouvements, {10: mouvements[0]}, {(1, 410): ligne}, set())
         self.assertEqual(c.ecritures[0][1][:4], ["PAR_ASSURE", D(2), D(0), D(30000)])
+
+
+class AffairePackageOreole(SimpleTestCase):
+    """Un package Oreole Santé (devis Santé, IA, AFA, polices distinctes) est une seule affaire : le même apporteur n'y est pas rattaché deux fois."""
+
+    def test_devis_du_package_dans_l_affaire(self):
+        from .apporteurs import _devis_affaire
+
+        class Curseur:
+            def execute(self, sql, params=None):
+                self.sql = sql
+
+            def fetchall(self):
+                if "lephare_oreole_package" in self.sql:
+                    return [(27172, 27240, 27241)]
+                return [(27172,)]  # devis de la police Santé
+
+        self.assertEqual(_devis_affaire(Curseur(), 27172, "POLICE-SANTE"), {27172, 27240, 27241})

@@ -10,7 +10,9 @@ Règles données par OREOLE :
 - Cotisation sans taxe (« il s'agit de cotisations et non de prime ») sur la part Santé. L'IA reste taxée par son offre.
 - Décomposition de la part Santé : prime HT + chargement pour sinistres à payer (frais courtiers dans le code).
   Les accessoires de 10 000 F sont passés au chargement le 2026-11-05 (migration 0211) : le champ reste, à 0.
-  Honoraires 7 % OREOLE et 11 % MCI, calculés sur la prime HT.
+  Commission OREOLE 7 % et honoraires MCI 11 %, calculés sur la prime HT. Le reste de la part Santé, apporteurs déduits, est la
+  provision pour paiement des dépenses de santé (états financiers OREOLE du 2026-12-02, provision_sante) : ni MCI ni le cabinet ne
+  la perçoivent, le chargement pour sinistres à payer en fait partie.
 - Part Santé gérée sans assureur (consigne du 2026-11-24) : MCI est le gestionnaire, la cotisation n'est pas reversée et aucune
   commission n'est réclamée ; le cabinet garde ses honoraires et ses frais courtiers à l'encaissement (views_finance.SQL_EST_OREOLE,
   chiffre_affaires). L'IA (NSIA) et l'AFA (ALLIANZ CI VIE) se reversent et se commissionnent comme toute prime d'assureur.
@@ -527,8 +529,35 @@ def _totaux(lignes, regles):
         "MontantMajoration": sum((t.get("MontantMajoration", ZERO) for t in tarifs), ZERO), "Ecart": somme("Ecart"),
         "HonoraireCabinet": _franc(prime_ht * regles["HonoraireCabinet"] / 100),
         "HonoraireGestionnaire": _franc(prime_ht * regles["HonoraireGestionnaire"] / 100),
-        "PartMCI": prime_ht + somme("Accessoires"),
     }
+
+
+def provision_sante(part_sante, honoraire_gestionnaire, honoraire_cabinet, apporteurs):
+    """Provision pour paiement des dépenses de santé (états financiers OREOLE du 2026-12-02) : cotisation Santé pure (cotisation
+    hors IA et AFA) - honoraires MCI 11 % - commission OREOLE 7 % - apporteurs d'affaires. Remplace la « part de MCI » (prime HT +
+    accessoires) : MCI, gestionnaire, ne reçoit que ses honoraires ; le chargement pour sinistres à payer reste à la provision."""
+    return part_sante - honoraire_gestionnaire - honoraire_cabinet - apporteurs
+
+
+def _apporteurs_du_package(cursor, package, familles, prime_ht, commission):
+    """Commissions des apporteurs du package (Santé, IA, AFA comptés une fois) : lignes générées non annulées de ses contrats ;
+    devis non émis : convention des rattachements actifs (production/apporteurs.py)."""
+    devis = [d for d in (package["iddevis_sante"], package["iddevis_ia"], package["iddevis_afa"]) if d]
+    cursor.execute("""SELECT COALESCE(SUM(c.montant), 0), COUNT(*) FROM lephare_commission_apporteur c JOIN stdcontrat ct ON ct.idcontrat = c.idcontrat
+                      WHERE c.statut <> 'ANNULEE' AND ct.iddevis = ANY(%s)""", [devis])
+    montant, nombre = cursor.fetchone()
+    if nombre:
+        return Decimal(montant or 0)
+    total = ZERO
+    cursor.execute("SELECT assiette, taux, montantforfait FROM lephare_affaire_apporteur WHERE iddevis = ANY(%s) AND actif", [devis])
+    for assiette, taux, forfait in cursor.fetchall():
+        if assiette == "PAR_ASSURE":
+            total += (forfait or ZERO) * familles
+        elif assiette == "FORFAIT":
+            total += forfait or ZERO
+        else:
+            total += (prime_ht if assiette == "PRIME_NETTE" else commission) * (taux or ZERO) / 100
+    return _franc(total)
 
 
 def _nombres(dico):
@@ -539,10 +568,13 @@ def apercu(donnees):
     with connection.cursor() as cursor:
         entete, lignes, avertissements = _lire_saisie(cursor, donnees)
     totaux = _totaux(lignes, entete["Regles"])
+    apporteur = _remuneration_apporteur(entete, totaux)
+    totaux["Apporteurs"] = apporteur
+    totaux["Provision"] = provision_sante(totaux["PartSante"], totaux["HonoraireGestionnaire"], totaux["HonoraireCabinet"], apporteur)
     return {
         "Lignes": [{"Rang": l["Rang"], "Libelle": l["Libelle"], "Age": l["Age"], "Tarif": _nombres(l["Tarif"])} for l in lignes],
         "Totaux": _nombres(totaux), "Avertissements": avertissements,
-        "Apporteur": _nombre(_remuneration_apporteur(entete, totaux)),
+        "Apporteur": _nombre(apporteur),
     }
 
 
@@ -1277,6 +1309,7 @@ def lire(cursor, id_devis):
     produits = [p for p in (sante, ia, afa) if p]
     cursor.execute("SELECT reseau FROM lephare_oreole_offre WHERE idoffre = %s", [e["idoffre"]])
     reseau = cursor.fetchone()
+    apporteurs = _apporteurs_du_package(cursor, package, len(lignes), Decimal(e["primenette"] or 0), Decimal(e["commissionintermediaire"] or 0))
     return {
         "Reseau": reseau[0] if reseau else "MCI_80",
         "IdDevis": id_devis, "NumeroDevis": e["numerodevis"], "Acte": package["acte"], "CodeAvenant": e["codeavenant"], "Cible": package["cible"], "IdClient": e["idclient"],
@@ -1291,7 +1324,9 @@ def lire(cursor, id_devis):
             "CotisationAnnuelle": somme("Cotisation"), "PartSante": sante["PrimeTtc"], "PartIA": ia["PrimeTtc"] if ia else 0, "PartAFA": afa["PrimeTtc"] if afa else 0,
             "PrimeHt": _nombre(e["primenette"]), "Accessoires": _nombre(e["accessoirecompagnie"]), "FraisCourtiers": _nombre(e["accessoireintermediaire"]),
             "HonoraireCabinet": _nombre(e["commissionintermediaire"]), "HonoraireGestionnaire": _nombre(e["commissiongestionnaire"]),
-            "PartMCI": _nombre(e["primenette"]) + _nombre(e["accessoirecompagnie"]),
+            "Apporteurs": _nombre(apporteurs),
+            "Provision": _nombre(provision_sante(Decimal(str(sante["PrimeTtc"] or 0)), Decimal(e["commissiongestionnaire"] or 0),
+                                                 Decimal(e["commissionintermediaire"] or 0), apporteurs)),
             "ResteAEncaisser": sum(p["ResteAEncaisser"] for p in produits),
         },
         "TauxHonoraires": {"Cabinet": _nombre(regles["HonoraireCabinet"]), "Gestionnaire": _nombre(regles["HonoraireGestionnaire"])},

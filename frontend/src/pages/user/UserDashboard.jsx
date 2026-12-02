@@ -46,7 +46,7 @@ import { useActualisationAuto } from '../../utils/useActualisationAuto';
 // OREOLE est courtier : son chiffre d'affaires, ce sont ses commissions et accessoires, les primes reviennent aux compagnies.
 const SOURCES_PERCU = [
   ['Compagnies', 'Règlements des compagnies'],
-  ['FraisCourtiers', 'Honoraires et frais courtiers Oreole Santé'],
+  ['FraisCourtiers', 'Commission OREOLE Oreole Santé (7 %)'],
   ['Reprises', 'Affaires antérieures'],
   ['Rafas', 'RAFAS'],
 ];

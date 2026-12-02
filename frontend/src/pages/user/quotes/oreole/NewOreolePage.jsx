@@ -412,8 +412,11 @@ export default function NewOreolePage() {
     return {
       Familles: t.Familles || 0, Cotisation: (t.Cotisation || 0) + complementsFamille, PartSante: (t.PartSante || 0) + complementsFamille, PartIA: t.PartIA || 0, PartAFA: t.PartAFA || 0,
       PrimeHt: t.PrimeHt || 0, Accessoires: t.Accessoires || 0, FraisCourtiers: (t.FraisCourtiers || 0) + complementsFamille, HonoraireCabinet: t.HonoraireCabinet || 0,
-      HonoraireGestionnaire: t.HonoraireGestionnaire || 0, PartMCI: t.PartMCI || 0, SurprimeAffection: t.SurprimeAffection || 0, SurprimeAge: t.SurprimeAge || 0,
+      HonoraireGestionnaire: t.HonoraireGestionnaire || 0, SurprimeAffection: t.SurprimeAffection || 0, SurprimeAge: t.SurprimeAge || 0,
       MontantEnfants: t.MontantEnfants || 0, MontantCartes: t.MontantCartes || 0, MontantReduction: t.MontantReduction || 0, MontantMajoration: t.MontantMajoration || 0,
+      // Provision pour dépenses de santé (états financiers OREOLE) : part Santé - honoraires MCI - commission OREOLE - apporteurs
+      Apporteurs: t.Apporteurs || 0,
+      Provision: (t.PartSante || 0) + complementsFamille - (t.HonoraireGestionnaire || 0) - (t.HonoraireCabinet || 0) - (t.Apporteurs || 0),
     };
   }, [apercu, lectureSeule, devisLu, complementsFamille]);
 
@@ -926,7 +929,8 @@ export default function NewOreolePage() {
                   <div>
                     {[
                       ['Prime HT', totaux.PrimeHt], ...(totaux.Accessoires ? [['Accessoires', totaux.Accessoires]] : []), ['Chargement pour sinistres à payer', totaux.FraisCourtiers],
-                      ['Part Santé', totaux.PartSante], [`Honoraires OREOLE ${reglages?.HonoraireCabinet} %`, totaux.HonoraireCabinet], [`Honoraires MCI ${reglages?.HonoraireGestionnaire} %`, totaux.HonoraireGestionnaire],
+                      ['Part Santé', totaux.PartSante], [`Commission OREOLE ${reglages?.HonoraireCabinet} %`, totaux.HonoraireCabinet], [`Honoraires MCI ${reglages?.HonoraireGestionnaire} %`, totaux.HonoraireGestionnaire],
+                      ...(totaux.Apporteurs ? [["Apporteurs d'affaires", totaux.Apporteurs]] : []), ['Provision pour dépenses de santé', totaux.Provision],
                     ].map(([l, v]) => <div key={l} style={ligneDetail}><span style={{ color: 'var(--text-muted)' }}>{l}</span><b>{fcfa(v)} F</b></div>)}
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '0.8rem' }}>

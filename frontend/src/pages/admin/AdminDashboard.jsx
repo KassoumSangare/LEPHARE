@@ -51,7 +51,7 @@ const ICONES_ALERTE = {
 // Sommes perçues par le cabinet, dans l'ordre de la réponse du serveur
 const SOURCES_PERCU = [
   ['Compagnies', 'Règlements des compagnies'],
-  ['FraisCourtiers', 'Honoraires et frais courtiers Oreole Santé'],
+  ['FraisCourtiers', 'Commission OREOLE Oreole Santé (7 %)'],
   ['Reprises', 'Affaires antérieures'],
   ['Rafas', 'Commission RAFAS'],
 ];

@@ -30,9 +30,8 @@ SINISTRES_CLOS = ("Réglé", "Clôturé", "Rejeté")
 QUESTIONNAIRE_TRAITE = "Devis établi"
 
 CONTRAT_VALIDE = "COALESCE(c.idcontratannulation, 0) = 0"
-# Chiffre d'affaires d'un contrat c (même règle que production/chiffre_affaires.SQL_CHIFFRE_AFFAIRES)
-CA_CONTRAT = ("(COALESCE(NULLIF(c.commissionintermediaire, 'NaN'), 0) "
-              "+ COALESCE(NULLIF(c.accessoireintermediaire, 'NaN'), 0))")
+# Chiffre d'affaires d'un contrat c : règle de production/chiffre_affaires (Oreole Santé : commission OREOLE seule)
+CA_CONTRAT = chiffre_affaires.SQL_CHIFFRE_AFFAIRES
 # Devis du registre (vue Production) : ni archivé ni confirmé, hors devis d'affaires antérieures à finaliser
 DEVIS_NON_CONFIRME = """COALESCE(d.archive, FALSE) = FALSE AND COALESCE(d.confirme, FALSE) = FALSE
     AND d.iddevis NOT IN (SELECT iddevis FROM lephare_reprise_devis)

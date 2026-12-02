@@ -256,7 +256,7 @@ const documentCotisations = (d) => documentHtml('État des cotisations Oreole Sa
     ${d.Adherents.map((a, i) => `<tr><td>${i + 1}</td><td>${echapper(a.Matricule)}</td><td>${echapper(`${a.Nom} ${a.Prenoms}`.trim())}</td><td>${dateFr(a.DateNaissance)}</td><td class="m">${montant(a.Cotisation)}</td><td class="m">${montant(a.PartSante)}</td><td class="m">${montant(a.PartIA)}</td><td class="m">${montant(a.PartAFA)}</td><td class="m">${montant(a.PrimeHt)}</td><td class="m">${montant(a.Accessoires)}</td><td class="m">${montant(a.FraisCourtiers)}</td></tr>`).join('')}
     <tr class="total"><td colspan="4">Total : ${d.Adherents.length} familles</td>${['Cotisation', 'PartSante', 'PartIA', 'PartAFA', 'PrimeHt', 'Accessoires', 'FraisCourtiers'].map((c) => `<td class="m">${montant(d.Adherents.reduce((t, a) => t + (a[c] || 0), 0))}</td>`).join('')}</tr>
   </table>
-  <p style="margin-top:8px">Part de MCI : <b>${montant(d.Totaux.PartMCI)} F</b>. Honoraires OREOLE ${d.TauxHonoraires.Cabinet} % : <b>${montant(d.Totaux.HonoraireCabinet)} F</b>. Honoraires MCI ${d.TauxHonoraires.Gestionnaire} % : <b>${montant(d.Totaux.HonoraireGestionnaire)} F</b>.</p>
+  <p style="margin-top:8px">Commission OREOLE ${d.TauxHonoraires.Cabinet} % : <b>${montant(d.Totaux.HonoraireCabinet)} F</b>. Honoraires MCI ${d.TauxHonoraires.Gestionnaire} % : <b>${montant(d.Totaux.HonoraireGestionnaire)} F</b>.${d.Totaux.Apporteurs ? ` Apporteurs d'affaires : <b>${montant(d.Totaux.Apporteurs)} F</b>.` : ''} Provision pour dépenses de santé : <b>${montant(d.Totaux.Provision)} F</b>.</p>
 `, PAYSAGE);
 
 // Courrier de renouvellement joint au devis REN (modèle OREOLE « COURRIER DE RENOUVELLEMENT 2027 », revu le 2026-12-01) :

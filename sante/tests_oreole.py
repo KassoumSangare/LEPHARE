@@ -309,3 +309,18 @@ class ReglementCommun(SimpleTestCase):
             ventiler_reglement(self.QUITTANCES, D(436801))
         with self.assertRaises(ErreurOreole):
             ventiler_reglement(self.QUITTANCES, D(0))
+
+
+class ProvisionOreole(SimpleTestCase):
+    """États financiers OREOLE 2026 (classeur « ETAT 2026_entreprise », feuille DONNER 2026), ligne d'une entreprise de 21 familles à
+    l'option 3 : provision = cotisation Santé pure - honoraires MCI 11 % - commission OREOLE 7 % - apporteurs."""
+
+    def test_provision_du_classeur(self):
+        from sante.oreole import provision_sante
+        prime_ht = D(123333) * 21
+        mci, oreole = prime_ht * 11 / 100, prime_ht * 7 / 100
+        self.assertEqual((mci, oreole), (D("284899.23"), D("181299.51")))
+        self.assertEqual(provision_sante(D(6092100), mci, oreole, D(0)), D("5625901.26"))
+        # Entreprise de 5 familles, apporteur à 25 000 F par famille
+        prime_ht = D(123333) * 5
+        self.assertEqual(provision_sante(D(2116500), prime_ht * 11 / 100, prime_ht * 7 / 100, D(125000)), D("1880500.30"))

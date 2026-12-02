@@ -5,16 +5,22 @@ commissions et ses accessoires. Lu par le cockpit opérationnel (views_cockpit) 
 (views_tableau_de_bord).
 
 Synonymes (consigne du 2026-11-16, documents d'OREOLE) : taux de commission OREOLE ASSURANCES, taux de commission COURTIER,
-commission acquise, générée, réelle, prévisionnelle, à percevoir, Comm. Interm., frais de courtage, frais courtiers (Oreole
-Santé, « chargement pour sinistres à payer »), accessoire courtier, honoraires de courtier ou du cabinet (« honoraires
-OREOLE » d'Oreole Santé) désignent tous ce revenu : ils forment le chiffre d'affaires. Ne pas confondre avec les honoraires du
-gestionnaire (MCI, VITALIS), les frais de gestion (ADEC, MINENE) ni la rétrocession aux apporteurs, qui ne sont pas au cabinet.
+commission acquise, générée, réelle, prévisionnelle, à percevoir, Comm. Interm., frais de courtage, accessoire courtier,
+honoraires de courtier ou du cabinet (« commission OREOLE 7 % » d'Oreole Santé) désignent tous ce revenu : ils forment le
+chiffre d'affaires. Ne pas confondre avec les honoraires du gestionnaire (MCI, VITALIS), les frais de gestion (ADEC, MINENE)
+ni la rétrocession aux apporteurs, qui ne sont pas au cabinet.
+
+Oreole Santé, part Santé (états financiers OREOLE 2026, « ETAT 2026_entreprise » et « EFFECTIF ASSURES PARTICULIERS-2026 »,
+reçus le 2026-12-02) : commission OREOLE = 7 % de la prime HT, honoraires MCI = 11 % de la prime HT, et le reste de la
+cotisation Santé pure (cotisation - IA - AFA), apporteurs déduits, est la provision pour paiement des dépenses de santé. Le
+« chargement pour sinistres à payer » (stdcontrat.accessoireintermediaire de la part Santé) appartient à cette provision : il
+n'est pas un revenu du cabinet (avant le 2026-12-02, il était compté dans le chiffre d'affaires). SQL_ACCESSOIRES_CABINET.
 
 - Acquis : commission du contrat (stdcontrat.commissionintermediaire) + accessoires du cabinet
-  (stdcontrat.accessoireintermediaire ; en Oreole Santé, frais courtiers gardés par le cabinet) des actes émis sur la
+  (stdcontrat.accessoireintermediaire, sauf la part Santé d'Oreole Santé) des actes émis sur la
   période (date d'émission), contrats annulés exclus, comme la commission due des reversements (views_finance) ; plus la
   commission du courtier sur les régimes autofinancés RAFAS facturée sur la période (sante/rafas.py).
-- Perçu : règlements de commissions des compagnies (date du règlement), honoraires et frais courtiers d'Oreole Santé gardés
+- Perçu : règlements de commissions des compagnies (date du règlement), commission OREOLE d'Oreole Santé gardée
   par le cabinet à l'encaissement de la cotisation, qui n'est ni reversée ni réclamée (date de l'encaissement, au prorata du
   montant encaissé), affaires antérieures
   saisies avec leur commission déjà perçue, commission RAFAS réglée (date du règlement).
@@ -41,15 +47,20 @@ from . import views_finance
 CONTRAT_VALIDE = "COALESCE(c.idcontratannulation, 0) = 0"
 # Montant valide (NaN : devis importé d'un fichier à cellules vides, compté pour zéro)
 _VALIDE = "COALESCE(NULLIF({}, 'NaN'), 0)"
+# Part Santé d'un package Oreole Santé (contrat c)
+SQL_EST_OREOLE_SANTE = "EXISTS (SELECT 1 FROM lephare_oreole_package opk WHERE opk.iddevis_sante = c.iddevis)"
+# Accessoires du cabinet d'un contrat c : rien sur la part Santé d'Oreole Santé, dont le chargement pour sinistres à payer va à
+# la provision pour dépenses de santé (voir l'en-tête)
+SQL_ACCESSOIRES_CABINET = f"(CASE WHEN {SQL_EST_OREOLE_SANTE} THEN 0 ELSE {_VALIDE.format('c.accessoireintermediaire')} END)"
 # Chiffre d'affaires d'un contrat c : commission + accessoires du cabinet
-SQL_CHIFFRE_AFFAIRES = f"({_VALIDE.format('c.commissionintermediaire')} + {_VALIDE.format('c.accessoireintermediaire')})"
+SQL_CHIFFRE_AFFAIRES = f"({_VALIDE.format('c.commissionintermediaire')} + {SQL_ACCESSOIRES_CABINET})"
 # Décaissement de prime mal affectée : compté en négatif, comme la caisse
 _MONTANT_ENCAISSE = ("CASE WHEN UPPER(TRIM(COALESCE(m.abregereglement, ''))) = ANY(%(decaissements)s) "
                      "THEN -de.montant_encaissement ELSE de.montant_encaissement END")
 
 SOURCES_PERCU = {
     "Compagnies": "Règlements de commissions des compagnies",
-    "FraisCourtiers": "Honoraires et frais courtiers d'Oreole Santé gardés à l'encaissement",
+    "FraisCourtiers": "Commission OREOLE d'Oreole Santé (7 %) gardée à l'encaissement",
     "Reprises": "Affaires antérieures saisies avec leur commission perçue",
     "Rafas": "Commission RAFAS réglée",
 }
@@ -90,7 +101,7 @@ def lire_acquis(cursor, p):
         SELECT EXTRACT(YEAR FROM c.dateemission)::int AS annee, EXTRACT(MONTH FROM c.dateemission)::int AS mois,
                (c.dateemission::date <= %(au_n1)s OR c.dateemission::date >= %(debut)s) AS comparable,
                COUNT(*) AS nombre, SUM({_VALIDE.format('c.commissionintermediaire')}) AS commission,
-               SUM({_VALIDE.format('c.accessoireintermediaire')}) AS accessoires, SUM({_VALIDE.format('c.primenette')}) AS pn
+               SUM({SQL_ACCESSOIRES_CABINET}) AS accessoires, SUM({_VALIDE.format('c.primenette')}) AS pn
         FROM stdcontrat c
         WHERE {CONTRAT_VALIDE} AND c.dateemission::date BETWEEN %(debut_n1)s AND %(au)s
         GROUP BY 1, 2, 3
@@ -112,8 +123,9 @@ def lire_percu(cursor, p):
     """, p)]
     if _table(cursor, "lephare_oreole_package"):
         # Oreole Santé, part Santé : gérée sans assureur, ni reversée ni réclamée (consigne du 2026-11-24,
-        # views_finance.SQL_EST_OREOLE) ; le cabinet garde ses honoraires (commission du contrat) et ses frais courtiers à
-        # l'encaissement : part du cabinet = (honoraires + frais courtiers) / cotisation, au prorata de l'encaissé
+        # views_finance.SQL_EST_OREOLE) ; le cabinet garde sa commission OREOLE (7 % de la prime HT, commission du contrat) à
+        # l'encaissement : part du cabinet = commission / cotisation, au prorata de l'encaissé. Le chargement pour sinistres à
+        # payer reste à la provision pour dépenses de santé (états financiers OREOLE du 2026-12-02)
         lignes += [dict(l, source="FraisCourtiers") for l in _lignes(cursor, f"""
             SELECT q.idproduit, ct.idcompagnie, e.dateencaissement::date AS jour,
                    SUM(({_MONTANT_ENCAISSE}) * ct.frais / NULLIF(q.primettc, 'NaN')) AS montant
@@ -121,8 +133,7 @@ def lire_percu(cursor, p):
             JOIN stdencaissement e ON e.idencaissement = de.idencaissement
             LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = e.idmodepaiement
             JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
-            JOIN LATERAL (SELECT c.iddevis, c.idcompagnie,
-                                 {_VALIDE.format('c.accessoireintermediaire')} + {_VALIDE.format('c.commissionintermediaire')} AS frais
+            JOIN LATERAL (SELECT c.iddevis, c.idcompagnie, {_VALIDE.format('c.commissionintermediaire')} AS frais
                           FROM stdcontrat c WHERE c.idquittance = q.idquittance ORDER BY c.idcontrat LIMIT 1) ct ON TRUE
             WHERE NOT COALESCE(e.piece_annulee, FALSE) AND e.dateencaissement::date BETWEEN %(debut_n1)s AND %(au)s
               AND NULLIF(q.primettc, 'NaN') > 0 AND ct.frais > 0
@@ -266,7 +277,7 @@ def _etape(l):
     """(étape, déjà perçu, reste) de la commission d'une quittance lue par lire_reste."""
     ca = _nombre(l["ca"])
     if l["oreole"]:
-        # Oreole Santé, part Santé : honoraires et frais courtiers gardés à l'encaissement, au prorata (lire_percu) ; le reste
+        # Oreole Santé, part Santé : commission OREOLE gardée à l'encaissement, au prorata (lire_percu) ; le reste
         # attend l'encaissement de la cotisation
         ttc = _nombre(l["primettc"])
         part = min(max(_nombre(l["encaisse"]) / ttc, 0.0), 1.0) if ttc > 0 else 0.0

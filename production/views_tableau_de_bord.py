@@ -112,7 +112,7 @@ def _par_mois(cursor, p):
 def _par_branche(cursor, p, ca):
     production = _lignes(cursor, f"""
         SELECT c.idproduit, COUNT(*) AS nombre, SUM(NULLIF(c.primettc, 'NaN')) AS ttc, SUM(NULLIF(c.primenette, 'NaN')) AS pn,
-               SUM(NULLIF(c.commissionintermediaire, 'NaN')) AS commission, SUM(NULLIF(c.accessoireintermediaire, 'NaN')) AS accessoires
+               SUM(NULLIF(c.commissionintermediaire, 'NaN')) AS commission, SUM({chiffre_affaires.SQL_ACCESSOIRES_CABINET}) AS accessoires
         FROM stdcontrat c WHERE {CONTRAT_VALIDE} AND c.dateemission::date BETWEEN %(debut)s AND %(au)s
         GROUP BY 1
     """, p)
@@ -183,7 +183,7 @@ def _par_compagnie(cursor, p, ca):
     lignes = _lignes(cursor, f"""
         SELECT c.idcompagnie, COALESCE(TRIM(co.raisonsociale), 'Compagnie non renseignée') AS compagnie, COUNT(*) AS nombre,
                SUM(NULLIF(c.primettc, 'NaN')) AS ttc, SUM(NULLIF(c.commissionintermediaire, 'NaN')) AS commission,
-               SUM(NULLIF(c.accessoireintermediaire, 'NaN')) AS accessoires
+               SUM({chiffre_affaires.SQL_ACCESSOIRES_CABINET}) AS accessoires
         FROM stdcontrat c LEFT JOIN stdcompagnie co ON co.idcompagnie = c.idcompagnie
         WHERE {CONTRAT_VALIDE} AND c.dateemission::date BETWEEN %(debut)s AND %(au)s
         GROUP BY 1, 2
