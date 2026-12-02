@@ -16,7 +16,6 @@ import { Modal } from '../../../components/common/Modal';
 import { DeleteConfirmModal } from '../../../components/common/DeleteConfirmModal';
 import { EditQuoteModal } from './EditQuoteModal';
 import { ViewQuoteModal } from './ViewQuoteModal';
-import { ApercuDevis } from './ApercuDevis';
 import { PRODUITS as PRODUITS_OREOLE } from './oreole/oreoleCommun';
 import { SubscriptionIssuanceModal } from './SubscriptionIssuanceModal';
 import { dataStore } from '../../../api/dataStore';
@@ -91,8 +90,6 @@ export const QuoteListPage = () => {
   const [selectedQuote, setSelectedQuote] = useState(null);
   const [downloadingAttestationId, setDownloadingAttestationId] = useState(null);
   const [viewingQuote, setViewingQuote] = useState(null);
-  // Lecture d'un devis : aperçu en panneau latéral, puis détail et impressions (ViewQuoteModal)
-  const [apercu, setApercu] = useState(null);
   // Packages Oreole Santé : leurs trois devis (Santé, IA, AFA) lus comme un seul (demande du 2026-11-30 : les utilisateurs confondent)
   const [packagesOreole, setPackagesOreole] = useState([]);
   const [isConfirmModalOpen, setIsConfirmModalOpen] = useState(false);
@@ -605,8 +602,8 @@ export const QuoteListPage = () => {
 
         return (
           <RowActions
-            onView={() => setApercu(row)}
-            viewTitle={row.oreole ? 'Aperçu du package Oreole Santé' : 'Aperçu du devis'}
+            onView={() => setViewingQuote(row)}
+            viewTitle={row.oreole ? 'Consulter le package Oreole Santé' : "Consulter l'intégralité du devis et l'imprimer"}
             showConfirm={!isConsolidated && canConvert}
             confirmLabel={isPendingApproval ? 'En Visa' : 'Confirmer'}
             confirmDisabled={isPendingApproval}
@@ -872,29 +869,6 @@ export const QuoteListPage = () => {
           />
         )}
       </div>
-
-      {/* Aperçu d'un devis (panneau latéral) : l'essentiel d'un coup d'œil, puis détail et impressions */}
-      <ApercuDevis
-        devis={apercu}
-        branche={apercu ? getBranchOf(apercu) : null}
-        onClose={() => setApercu(null)}
-        onDetail={() => { setViewingQuote(apercu); setApercu(null); }}
-        onModifier={() => {
-          const produit = apercu?.raw?.produit;
-          const idProduit = Number(produit && typeof produit === 'object' ? produit.id_produit : apercu?.raw?.idproduit);
-          const moduleProduit = moduleDuProduit(idProduit) || (getBranchOf(apercu) === 'AUTO' ? 'auto' : null);
-          const moduleDevis = MODULES_EDITION_COMPLETE.includes(moduleProduit) ? moduleProduit : null;
-          if (moduleDevis) navigate(`/user/quotes/${moduleDevis}?edit=${apercu.iddevis}`);
-          else setEditingQuote(apercu);
-          setApercu(null);
-        }}
-        onConfirmer={() => { const q = apercu; setApercu(null); handleConvertContract(q); }}
-        onSupprimer={() => { const q = apercu; setApercu(null); setDevisASupprimer(q); }}
-        peutSupprimer={aLeDroit('devis.delete')}
-        onOuvrirPackage={() => { const pkg = apercu?.oreole; setApercu(null); if (pkg) ouvrirPackage(pkg); }}
-        peutModifier={canUser(user, 'edit', 'quotes') && !apercu?.devis_consolide}
-        peutConfirmer={canUser(user, 'convert', 'quotes')}
-      />
 
       {/* Modal Consultation Devis */}
       {viewingQuote && (
