@@ -1,6 +1,6 @@
 from django.urls import include, path
 
-from . import consommations, consommations_analyse, consommations_minene, consommations_pilotage, consommations_rapport, consommations_souscriptions, oreole, rafas, rafas_rapport
+from . import consommations, consommations_analyse, consommations_minene, consommations_pilotage, consommations_rapport, consommations_souscriptions, consommations_statistiques, consommations_statistiques_minene, oreole, rafas, rafas_rapport
 
 # from django_api_admin.sites import site
 
@@ -175,10 +175,18 @@ urlpatterns = [
     path(r"consommations/analyse/", consommations_analyse.vue_analyse, name="consommations-analyse-periode"),
     # MINENE Santé : détail des sinistres du gestionnaire (TP / RD, affections), familles et formules de LE PHARE (sante/consommations_minene.py)
     path(r"consommations/minene/", consommations_minene.vue_minene, name="consommations-minene"),
+    # MINENE Santé : état détaillé des consommations par souscripteur et son classeur Excel au modèle OREOLE (clause d'ajustement S/P)
+    # (sante/consommations_statistiques_minene.py)
+    path(r"consommations/minene/statistiques/", consommations_statistiques_minene.vue_statistiques, name="consommations-minene-statistiques"),
+    path(r"consommations/minene/statistiques/export/", consommations_statistiques_minene.vue_export, name="consommations-minene-statistiques-export"),
     path(r"consommations/entreprises/lien/", consommations_pilotage.vue_lien, name="consommations-lien"),
     # Effectif complété par les souscriptions Oreole Santé de LE PHARE : aperçu (GET), ajout (POST) (sante/consommations_souscriptions.py)
     path(r"consommations/souscriptions/", consommations_souscriptions.vue_souscriptions, name="consommations-souscriptions"),
     path(r"consommations/rapport/", consommations_rapport.vue_rapport, name="consommations-rapport"),
+    # Oreole Santé : état détaillé des consommations par souscripteur, famille par famille, et fichier statistique Excel au modèle OREOLE
+    # (sante/consommations_statistiques.py)
+    path(r"consommations/statistiques/", consommations_statistiques.vue_statistiques, name="consommations-statistiques"),
+    path(r"consommations/statistiques/export/", consommations_statistiques.vue_export, name="consommations-statistiques-export"),
     path(r"consommations/recherche/", consommations.vue_recherche, name="consommations-recherche"),
     path(r"consommations/famille/<int:matricule>/", consommations.vue_famille, name="consommations-famille"),
     path(r"consommations/entreprises/", consommations.vue_entreprises, name="consommations-entreprises"),

@@ -357,6 +357,9 @@ REGLES = [
     R("POST", r"consommations/entreprises/lien/?$", "consommations.import", objet="lien_entreprise_police"),
     R("POST", r"consommations/souscriptions/?$", "consommations.import", objet="effectif_sante"),
     R("POST", r"consommations/fraude/(?P<matricule>\d+)/instruction/?$", "consommations.fraude", objet="suspicion_fraude", cles=("matricule",)),
+    # Fichier statistique Oreole Santé : classeur produit sans écriture (taux commerciaux transmis dans la demande)
+    R("POST", r"consommations/statistiques/export/?$", "consommations.view", lecture=True),
+    R("POST", r"consommations/minene/statistiques/export/?$", "consommations.view", lecture=True),
     R("GET", r"consommations/fraude", "consommations.fraude"),
     R("GET", r"consommations/", "consommations.view"),
     # Branche RAFAS (sante/rafas.py) : données de santé et fonds du souscripteur, droits dédiés ; l'analyse d'un fichier n'écrit rien

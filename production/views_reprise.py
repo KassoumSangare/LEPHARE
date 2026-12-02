@@ -29,6 +29,7 @@ from autorisations.rbac import a_le_droit
 from customer.models import Client
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 
+from .contrats_renouvelables import sql_se_renouvelle
 from .reprise import (PAIEMENTS, ErreurReprise, controler, description_devis, devis_a_finaliser, devis_reprise, enregistrer,
                       marquer_devis, normaliser, reprendre, reprendre_devis, risque_branche, supprimer)
 from .reste_encaissement import reste_a_encaisser
@@ -169,10 +170,13 @@ def reprises(request):
                                                 c.commissionintermediaire AS commission, c.taux_commission,
                                                 q.numeroquittance, q.primettc, COALESCE(q.mt_encaisse, 0) AS encaisse,
                                                 r.donnees ->> 'Description' AS description,
-                                                -- Échéance, comme les statuts du portefeuille des contrats
+                                                -- Échéance, comme les statuts du portefeuille des contrats ; « à renouveler »
+                                                -- seulement pour un contrat qui se renouvelle (production/contrats_renouvelables.py)
+                                                {sql_se_renouvelle('c')} AS se_renouvelle,
                                                 CASE WHEN COALESCE(c.idcontratannulation, 0) <> 0 THEN 'annule'
                                                      WHEN c.dateexpiration::date < CURRENT_DATE THEN 'echu'
-                                                     WHEN c.dateexpiration::date <= CURRENT_DATE + %s THEN 'a_renouveler'
+                                                     WHEN c.dateexpiration::date <= CURRENT_DATE + %s
+                                                          AND {sql_se_renouvelle('c')} THEN 'a_renouveler'
                                                      ELSE 'en_cours' END AS statut,
                                                 -- Devis de renouvellement ouvert, pas encore confirmé (production/renouvellement.py)
                                                 (SELECT d.numerodevis FROM stddevis d JOIN stdavenant da ON da.idavenant = d.idavenant
@@ -205,7 +209,7 @@ def reprises(request):
             "CommissionPercue": l["commission_percue"], "Mode": l["mode"], "Lot": l["lot"] or "", "CreePar": l["creepar"],
             "Auteur": l["idutilisateur"] == request.user.id, "DateCreation": _iso(l["datecreation"]),
             "IdProduit": l["idproduit"], "Description": l["description"] or "",
-            "Statut": l["statut"], "DevisRenouvellement": l["devis_renouvellement"] or "",
+            "Statut": l["statut"], "DevisRenouvellement": l["devis_renouvellement"] or "", "SeRenouvelle": bool(l["se_renouvelle"]),
         })
     return Response({
         "Lignes": resultat, "Page": page, "Pages": max(1, -(-int(totaux["nombre"]) // taille)), "Annees": annees,

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import {
-  Building2, ChevronDown, FileText, Gauge, HeartPulse, LayoutDashboard, ListChecks, Loader2, Save, Search, ShieldAlert, Stethoscope, Trash2, Upload, UserSearch, Users,
+  Building2, ChevronDown, FileSpreadsheet, FileText, Gauge, HeartPulse, LayoutDashboard, ListChecks, Loader2, Save, Search, ShieldAlert, Stethoscope, Trash2, Upload, UserSearch, Users,
 } from 'lucide-react';
 import { consommationsApi } from '../../../api/endpoints';
 import { StatusBadge } from '../../../components/common/StatusBadge';
@@ -11,6 +11,7 @@ import { downloadBlob } from '../../../utils/exportUtils';
 import { dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
 import { AnalyseConsommations, BarreFiltres, useAnalyse } from './consommations/AnalyseConsommations';
 import { FILTRES_MINENE, FiltresMinene, MineneConsommations, ONGLETS_MINENE, useMinene } from './consommations/MineneConsommations';
+import { StatistiquesConsommations } from './consommations/StatistiquesConsommations';
 
 /* =========================================================================
    Suivi des consommations santé : relevés du gestionnaire (MCI CARE) importés, droits, plafonds et soldes de chaque assuré et de ses
@@ -20,6 +21,8 @@ import { FILTRES_MINENE, FiltresMinene, MineneConsommations, ONGLETS_MINENE, use
      calculs sante/consommations_analyse.py) ;
    - Suivi : fiche assuré, plafonds, contrôles, anomalies (sante/consommations.py ; « fraude » renommée « anomalie » le 2026-11-11) ;
    - Données : imports des relevés, effectifs et états des cotisations.
+   Statistiques (2026-12-02) : état détaillé des consommations par souscripteur au modèle des classeurs d'OREOLE et son fichier Excel
+   (consommations/StatistiquesConsommations.jsx), export à part du rapport Word.
    Données de santé : chaque onglet suit son droit (consommations.view, consommations.fraude, consommations.import).
    ========================================================================= */
 const DROITE = { textAlign: 'right' };
@@ -665,6 +668,7 @@ const ONGLETS = [
   { groupe: 'Analyse', cle: 'entreprises', libelle: 'Entreprises', icone: Building2 },
   { groupe: 'Analyse', cle: 'prestations', libelle: 'Prestations', icone: Stethoscope },
   { groupe: 'Analyse', cle: 'assures', libelle: 'Assurés et foyers', icone: Users },
+  { groupe: 'Analyse', cle: 'statistiques', libelle: 'Statistiques', icone: FileSpreadsheet },
   { groupe: 'Suivi', cle: 'fiche', libelle: 'Fiche assuré', icone: UserSearch },
   { groupe: 'Suivi', cle: 'plafonds', libelle: 'Plafonds', icone: Gauge },
   { groupe: 'Suivi', cle: 'controles', libelle: 'Contrôles', icone: ListChecks },
@@ -822,6 +826,7 @@ export default function ConsommationsSantePage() {
           <MineneConsommations onglet={onglet} donnees={donneesMinene} chargement={chargementMinene}
             filtres={filtresMinene} onFiltrer={setFiltresMinene} onChangerOnglet={changer} />
         )}
+        {onglet === 'statistiques' && !minene && <StatistiquesConsommations />}
         {onglet === 'fiche' && <OngletFiche matriculeInitial={matricule} programme={programme} />}
         {onglet === 'plafonds' && <OngletPlafonds onOuvrir={ouvrirFiche} />}
         {onglet === 'controles' && <OngletControles />}

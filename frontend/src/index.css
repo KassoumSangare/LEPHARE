@@ -4298,6 +4298,49 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .cs-lien-ligne { padding: 0; border: 0; background: none; font: inherit; font-weight: 700; color: var(--text-primary); text-align: left; cursor: pointer; }
 .cs-lien-ligne:hover { color: var(--primary-500); text-decoration: underline; }
 .cs-lien-ligne:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 2px; }
+
+/* ---- statistiques Oreole Santé : état détaillé des consommations au modèle des classeurs d'OREOLE */
+.cs-st-natures { display: inline-flex; flex-wrap: wrap; gap: 0.2rem; padding: 0.2rem; border-radius: var(--radius-lg); background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); }
+.cs-st-nature {
+  padding: 0.36rem 0.75rem; border: 0; border-radius: var(--radius-md); background: transparent; color: var(--text-secondary);
+  font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; transition: background-color var(--mouvement-rapide), color var(--mouvement-rapide);
+}
+.cs-st-nature:hover { color: var(--text-primary); background: var(--bg-surface-hover); }
+.cs-st-nature:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.cs-st-nature.actif { background: var(--primary-600); color: #ffffff; box-shadow: var(--shadow-sm); }
+.cs-st-recherche { display: flex; align-items: center; gap: 0.4rem; }
+.cs-st-recherche svg { color: var(--text-muted); flex: none; }
+.cs-st-export { margin-left: auto; }
+.cs-st-releves { flex-basis: 100%; display: flex; flex-wrap: wrap; align-items: center; gap: 0.3rem; font-size: 0.74rem; color: var(--text-muted); }
+.cs-st-releves > span:first-child { margin-right: 0.2rem; font-weight: 600; }
+.cs-st-mois { padding: 0.08rem 0.5rem; border-radius: 999px; border: 1px dashed var(--border-medium); color: var(--text-muted); white-space: nowrap; }
+.cs-st-mois.present {
+  border-style: solid; border-color: color-mix(in srgb, var(--cs-statut-bon) 45%, transparent);
+  background: color-mix(in srgb, var(--cs-statut-bon) 12%, transparent); color: var(--text-primary); font-weight: 600;
+}
+.cs-st-titre { font-size: 0.98rem; letter-spacing: 0.01em; margin-top: 0.35rem !important; }
+.cs-st-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
+.cs-st-table { max-height: 680px; overflow: auto; }
+.cs-st-table th { white-space: normal; font-size: 0.7rem; line-height: 1.25; vertical-align: bottom; min-width: 5.6rem; }
+.cs-st-table td { vertical-align: middle; }
+.cs-st-table .cs-st-num, .cs-st-table .cs-st-nom { position: sticky; left: 0; z-index: 1; background: var(--bg-surface); }
+.cs-st-table .cs-st-num { width: 3rem; min-width: 3rem; max-width: 3rem; box-sizing: border-box; }
+.cs-st-table .cs-st-nom { min-width: 15rem; }
+.cs-st-table .cs-st-num + .cs-st-nom { left: 3rem; }
+.cs-st-table thead .cs-st-num, .cs-st-table thead .cs-st-nom { z-index: 3; }
+.cs-st-table tfoot .cs-st-num, .cs-st-table tfoot .cs-st-nom { background: var(--bg-surface-elevated); }
+.cs-st-table tfoot .cs-st-num { overflow: visible; }
+.cs-st-table tfoot td { font-weight: 800; border-top: 2px solid var(--border-medium); background: var(--bg-surface-elevated); }
+.cs-st-taux-zone { display: inline-flex; align-items: center; gap: 0.25rem; }
+.cs-st-taux { width: 5.4rem; padding: 0.25rem 0.45rem !important; text-align: right; font-size: 0.82rem !important; font-variant-numeric: tabular-nums; }
+.cs-st-sp {
+  display: inline-block; min-width: 4.2rem; padding: 0.1rem 0.45rem; border-radius: var(--radius-sm); font-weight: 700; text-align: right;
+  font-variant-numeric: tabular-nums; color: var(--text-primary); background: color-mix(in srgb, var(--cs-ton) 16%, transparent);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--cs-ton) 40%, transparent);
+}
+.cs-st-ligne-hors td { color: var(--text-muted); font-style: italic; }
+.cs-st-ligne-sortie td { color: var(--text-secondary); }
+.cs-st-ligne-sortie td:first-child { box-shadow: inset 3px 0 0 var(--cs-attenue); }
 .cs-depenses-cellule { display: flex; align-items: center; justify-content: flex-end; gap: 0.6rem; }
 .cs-depenses-cellule > span { display: flex; flex-direction: column; align-items: flex-end; }
 .cs-cellule-jauge { min-width: 190px; }

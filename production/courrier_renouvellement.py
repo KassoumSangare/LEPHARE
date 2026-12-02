@@ -8,8 +8,9 @@ GET /api/courrier-renouvellement/?client=<id> (ou ?devis=<id>, ?contrat=<id> : c
 - Echeances (courrier des branches hormis la Santé, fiche client ; règles de l'utilisateur du 2026-12-01) : contrats EN COURS du client,
   c'est-à-dire la période (affaire nouvelle ou renouvellement) en vigueur aujourd'hui, qui arrivent à échéance d'ici JOURS_APRES
   jours, groupés par date de renouvellement (lendemain de l'échéance), avec la prime TTC du contrat. Les devis (de renouvellement
-  ou autres) ne sont pas repris. Ni Voyage ni Transport (au voyage, à l'expédition), ni police résiliée, ni Santé (Oreole Santé
-  et MINENE ont leur propre courrier), ni l'IA, la RC ou l'AFA d'un package Oreole Santé ou MINENE.
+  ou autres) ne sont pas repris. Ni contrat qui ne se renouvelle pas (Voyage non annuel, Transport hors police annuelle hors GUCE :
+  règle du 2026-12-02, production/contrats_renouvelables.py), ni police résiliée, ni Santé (Oreole Santé et MINENE ont leur propre
+  courrier), ni l'IA, la RC ou l'AFA d'un package Oreole Santé ou MINENE.
 """
 
 from collections import defaultdict
@@ -21,12 +22,13 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from configuration_api.parametrage import valeur_parametre
+from production.contrats_renouvelables import sql_se_renouvelle
 from production.minene_connexes import OFFRE_IA, OFFRE_RC, OFFRES_SANTE_MINENE
 from production.renouvellement import AUTHENTIFICATION, CODES_BASE
 
-# Hors du courrier des autres branches : Assurance voyage et Transport (ne se renouvellent pas), Santé (« ce courrier est pour les
-# branches hormis santé », 2026-12-01 : Oreole Santé et MINENE ont le leur)
-PRODUITS_HORS_COURRIER = (3, 5, 6)
+# Hors du courrier des autres branches : Santé (« ce courrier est pour les branches hormis santé », 2026-12-01 : Oreole Santé et
+# MINENE ont le leur) et contrats qui ne se renouvellent pas (Voyage non annuel, Transport : production/contrats_renouvelables.py)
+ID_PRODUIT_SANTE = 5
 OFFRES_MINENE = tuple(OFFRES_SANTE_MINENE) + (OFFRE_IA, OFFRE_RC)
 JOURS_APRES = 200
 
@@ -191,7 +193,8 @@ def echeances_du_client(cursor, id_client, aujourdhui=None):
         LEFT JOIN stdcompagnie co ON co.idcompagnie = c.idcompagnie
         LEFT JOIN stdclient asr ON asr.idclient = COALESCE(NULLIF(c.idassure, 0), c.idclient)
         WHERE c.idclient = %s AND a.codeavenant IN {CODES_BASE} AND COALESCE(c.idcontratannulation, 0) = 0
-          AND c.idproduit NOT IN {PRODUITS_HORS_COURRIER} AND c.dateeffet IS NOT NULL AND c.dateexpiration IS NOT NULL
+          AND c.idproduit <> {ID_PRODUIT_SANTE} AND c.dateeffet IS NOT NULL AND c.dateexpiration IS NOT NULL
+          AND {sql_se_renouvelle('c')}
         ORDER BY c.numeropolice, c.dateeffet DESC, c.idcontrat DESC
     """, [id_client])
     resiliations = defaultdict(list)

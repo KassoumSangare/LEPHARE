@@ -97,6 +97,8 @@ export const ContractDetailPage = () => {
   const contratTransport = estDevisTransport(contract);
   // Contrat Santé : avenant de changement de formule, réduction ou majoration MINENE
   const contratSante = estDevisSante(contract);
+  // Ni Voyage non annuel ni Transport (hors police annuelle hors GUCE) : pas de renouvellement (production/contrats_renouvelables.py)
+  const seRenouvelle = contract.raw?.se_renouvelle !== false;
   // Santé MINENE : réduction ou majoration de l'année (clause d'ajustement S/P), recalculée famille par famille comme
   // sur le bordereau des primes ; rien si le contrat a été émis avec un autre calcul (écart)
   const idDevisContrat = Number(contract.raw?.iddevis?.iddevis ?? contract.raw?.iddevis) || 0;
@@ -227,7 +229,7 @@ export const ContractDetailPage = () => {
 
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {/* Action Renouveler (Mise en avant) */}
-          {contratOreole === false && <button
+          {contratOreole === false && seRenouvelle && <button
             className="btn"
             style={{
               padding: '0.45rem 0.9rem',
@@ -673,7 +675,7 @@ export const ContractDetailPage = () => {
             <FileText size={18} color="#10b981" />
             Historique de la police ({historique.length})
           </h3>
-          {contratOreole === false && (
+          {contratOreole === false && seRenouvelle && (
             <button className="btn btn-secondary" onClick={() => navigate(`/user/contracts/${id}/renouvellement`)}>
               <RefreshCw size={14} />
               <span>Nouveau renouvellement</span>

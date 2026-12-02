@@ -1378,6 +1378,10 @@ export const consommationsApi = {
   souscriptions: async (programme) => (await apiClient.get('/consommations/souscriptions/', { params: sansVide({ programme }), timeout: 120000 })).data,
   ajouterSouscriptions: async (programme) => (await apiClient.post('/consommations/souscriptions/', { programme }, { timeout: 120000 })).data,
   rapport: async (params) => apiClient.get('/consommations/rapport/', { params: sansVide(params), responseType: 'blob', timeout: 300000 }),
+  // Oreole Santé : état détaillé des consommations par souscripteur et fichier statistique Excel au modèle OREOLE, à côté du rapport Word
+  // (sante/consommations_statistiques.py) ; export : { Arrete, Nature, Cles, Taux } (taux commerciaux saisis, en fraction)
+  statistiques: async (params) => (await apiClient.get('/consommations/statistiques/', { params: sansVide(params), timeout: 120000 })).data,
+  exporterStatistiques: async (donnees) => apiClient.post('/consommations/statistiques/export/', donnees, { responseType: 'blob', timeout: 300000 }),
   synthese: async (params) => (await apiClient.get('/consommations/synthese/', { params: sansVide(params) })).data,
   rechercher: async (q, programme) => (await apiClient.get('/consommations/recherche/', { params: sansVide({ q, programme }) })).data,
   famille: async (matricule, programme) => (await apiClient.get(`/consommations/famille/${matricule}/`, { params: sansVide({ programme }) })).data,

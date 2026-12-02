@@ -80,9 +80,12 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
 
   const imprimer = (cle, libelle, ouvrir) => ({ cle, libelle, action: 'Imprimer', ouvrir, fenetre: false });
   // Courrier de renouvellement des branches hormis la Santé (modèle OREOLE « plus divers », 2026-12-01) : contrats en cours du
-  // client renouvelés le même jour que celui-ci ; ni Voyage ni Transport (ne se renouvellent pas), ni IA ou RC MINENE
+  // client renouvelés le même jour que celui-ci ; ni IA ou RC MINENE, ni contrat qui ne se renouvelle pas (règle du 2026-12-02,
+  // production/contrats_renouvelables.py : Voyage annuel compris, Transport exclu sauf police annuelle hors GUCE ; sans cette
+  // information, ni Voyage ni Transport)
   const [courrierOuvert, setCourrierOuvert] = useState(false);
-  const courrierAutresBranches = Boolean(contract) && !contratSante && !contratVoyage && ![3, 5, 6].includes(idProduit) && !idContratFactureMinene;
+  const seRenouvelle = contrat.raw?.se_renouvelle ?? (!contratVoyage && ![3, 6].includes(idProduit));
+  const courrierAutresBranches = Boolean(contract) && !contratSante && idProduit !== 5 && seRenouvelle && !idContratFactureMinene;
   const finPeriode = String(contrat.raw?.dateexpiration || contrat.date_expiration || '').slice(0, 10);
   const lendemainFin = /^\d{4}-\d{2}-\d{2}$/.test(finPeriode)
     ? new Date(Date.parse(`${finPeriode}T00:00:00Z`) + 86400000).toISOString().slice(0, 10) : '';

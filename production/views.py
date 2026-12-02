@@ -1263,7 +1263,8 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
     #   resilie       mouvement de résiliation (avenant RES)
     #   renouvele     un renouvellement (avenant REN) plus récent existe sur la même police
     #   echu          échéance passée
-    #   a_renouveler  échéance dans les DELAI_RENOUVELLEMENT_JOURS jours
+    #   a_renouveler  échéance dans les DELAI_RENOUVELLEMENT_JOURS jours, contrat qui se renouvelle (ni Voyage non annuel
+    #                 ni Transport, production/contrats_renouvelables.py)
     #   en_cours      autres contrats
     STATUTS_PORTEFEUILLE = ("en_cours", "a_renouveler", "echu", "renouvele", "resilie", "annule")
     DELAI_RENOUVELLEMENT_JOURS = 30
@@ -1376,10 +1377,17 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
     def _statut_portefeuille(self, queryset):
         from datetime import timedelta
 
-        from django.db.models import Case, CharField, Exists, Value, When
+        from django.db.models import BooleanField, Case, CharField, Exists, Value, When
+        from django.db.models.expressions import RawSQL
+
+        from .contrats_renouvelables import sql_se_renouvelle
 
         aujourdhui = timezone.localdate()
         renouvellement_posterieur = self._renouvellement_posterieur()
+        # Contrat qui se renouvelle (exposé par ContratSerializer.se_renouvelle : bouton « Renouveler » du portefeuille)
+        queryset = queryset.annotate(
+            se_renouvelle_annote=RawSQL(sql_se_renouvelle(f'"{Contrat._meta.db_table}"'), [], output_field=BooleanField())
+        )
         return queryset.annotate(
             statut_portefeuille=Case(
                 When(~Q(idcontratannulation=0), then=Value("annule")),
@@ -1387,6 +1395,7 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
                 When(Exists(renouvellement_posterieur), then=Value("renouvele")),
                 When(dateexpiration__date__lt=aujourdhui, then=Value("echu")),
                 When(
+                    se_renouvelle_annote=True,
                     dateexpiration__date__lte=aujourdhui + timedelta(days=self.DELAI_RENOUVELLEMENT_JOURS),
                     then=Value("a_renouveler"),
                 ),

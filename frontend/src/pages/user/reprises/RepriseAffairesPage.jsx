@@ -461,8 +461,9 @@ export const RepriseAffairesPage = () => {
             <Eye size={14} />
             <span>Fiche</span>
           </button>
-          {/* Renouvelable comme tout contrat ; une fois le renouvellement confirmé, l'affaire passe dans le module Contrats */}
-          {RENOUVELABLES.includes(l.Statut) && peutRenouveler && (
+          {/* Renouvelable comme tout contrat (ni Voyage non annuel ni Transport, SeRenouvelle) ; une fois le renouvellement
+              confirmé, l'affaire passe dans le module Contrats */}
+          {RENOUVELABLES.includes(l.Statut) && l.SeRenouvelle !== false && peutRenouveler && (
             <button
               type="button"
               className="btn btn-secondary portefeuille-renouveler"

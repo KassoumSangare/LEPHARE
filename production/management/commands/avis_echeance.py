@@ -1,7 +1,22 @@
 from django.core.management import BaseCommand
+from django.db import connection
+from production.contrats_renouvelables import sql_se_renouvelle
 from production.database import get_contrat_echeance
 from messaging.sms import NerhySMSAPIClient
 from django.conf import settings
+
+
+def contrats_qui_se_renouvellent(contrats):
+    """Avis d'échéance (« prendre les dispositions utiles pour la renouveler ») : seulement les contrats qui se renouvellent
+    (ni Voyage non annuel ni Transport, production/contrats_renouvelables.py)."""
+    contrats = list(contrats)
+    if not contrats:
+        return contrats
+    with connection.cursor() as cursor:
+        cursor.execute(f"SELECT c.idcontrat FROM stdcontrat c WHERE c.idcontrat = ANY(%s) AND {sql_se_renouvelle('c')}",
+                       [[c.id_contrat for c in contrats]])
+        retenus = {ligne[0] for ligne in cursor.fetchall()}
+    return [c for c in contrats if c.id_contrat in retenus]
 
 
 class Command(BaseCommand):
@@ -15,10 +30,12 @@ class Command(BaseCommand):
             return None
 
         (msg, contrats) = get_contrat_echeance()
+        if not msg:
+            contrats = contrats_qui_se_renouvellent(contrats)
         if msg:
             self.stderr.write(msg)
         elif contrats:
-            nbre_total = contrats.count()
+            nbre_total = len(contrats)
             sms_client = NerhySMSAPIClient()
             for contrat in contrats:
                 content = (

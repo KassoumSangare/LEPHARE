@@ -18,6 +18,7 @@ from configuration_api.parametrage import valeur_parametre
 
 from . import chiffre_affaires, views_finance
 from .blocs_tableaux import blocs_cockpit, chiffre_affaires_selon_blocs
+from .contrats_renouvelables import sql_se_renouvelle
 from .reste_encaissement import sql_reste
 from .views_reprise import AUTHENTIFICATION
 
@@ -72,7 +73,8 @@ def _meme_jour(jour, annee):
 
 def echeances_polices(cursor, du, au):
     """Polices dont la dernière période (affaire nouvelle ou renouvellement) expire du … au …, sans renouvellement plus
-    récent ni résiliation (cockpit, suivi commercial)."""
+    récent ni résiliation (cockpit, suivi commercial) ; seulement les contrats qui se renouvellent (ni Voyage non annuel
+    ni Transport, production/contrats_renouvelables.py)."""
     return _lignes(cursor, f"""
         SELECT c.idcontrat, c.iddevis, c.numeropolice, c.dateexpiration::date AS dateexpiration, c.primettc,
                {CA_CONTRAT} AS chiffre_affaires,
@@ -92,6 +94,7 @@ def echeances_polices(cursor, du, au):
                      AND d.idoldhist IS NOT NULL) en_cours ON en_cours.idoldhist = c.iddevis
         WHERE {CONTRAT_VALIDE} AND a.codeavenant IN ('AFN', 'REN')
           AND c.dateexpiration::date BETWEEN %s AND %s
+          AND {sql_se_renouvelle('c')}
           AND NOT EXISTS (SELECT 1 FROM stdcontrat r JOIN stdavenant ra ON ra.idavenant = r.idavenant
                           WHERE r.numeropolice = c.numeropolice AND COALESCE(r.idcontratannulation, 0) = 0
                             AND ((ra.codeavenant = 'REN' AND r.dateeffet > c.dateeffet)

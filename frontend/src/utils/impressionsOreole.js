@@ -55,7 +55,14 @@ const CARENCES = (r) => `<table>
   <tr><td>Maladie chronique, si elle survient pour la première fois pendant la période de garantie</td><td class="m">${r.Carences.Chronique} mois</td></tr>
 </table>`;
 
-const bareme = (o, r) => `<h2>Barème : cotisation de ${montant(o.Cotisation)} F</h2><table>
+// Familles du contrat couvertes par ce barème (demande du 2026-12-02)
+const famillesDuBareme = (d, o) => {
+  const n = (d.Adherents || []).filter((a) => a.IdOffre === o.IdOffre).length;
+  return `${n} famille${n > 1 ? 's' : ''}`;
+};
+
+const bareme = (o, r, d) => `<h2>Barème : cotisation de ${montant(o.Cotisation)} F</h2><table>
+  <tr><td><b>Familles concernées par ce barème</b></td><td><b>${famillesDuBareme(d, o)}</b></td></tr>
   <tr><td>Taux de couverture assurance maladie</td><td>${o.SoinsExternes} % soins externes et ${o.Hospitalisation} % frais d'hospitalisation</td></tr>
   ${o.CapitalIA ? `<tr><td>Capital Individuelle Accidents, décès et invalidité permanente totale</td><td>${montant(o.CapitalIA)} F CFA</td></tr>` : ''}
   ${o.CapitalAFA ? `<tr><td>Capital Assistance funéraire</td><td>${montant(o.CapitalAFA)} F CFA</td></tr>` : ''}
@@ -123,7 +130,7 @@ const documentCP = (d, offres, r) => documentHtml('Conditions particulières Ore
   ${clause(r.TexteReserve)}
   <h2>Délais de carence</h2>
   ${CARENCES(r)}
-  ${offresDu(d, offres).map((o, i) => `<div class="${i === 0 ? 'saut' : ''}">${bareme(o, r)}</div>`).join('')}
+  ${offresDu(d, offres).map((o, i) => `<div class="${i === 0 ? 'saut' : ''}">${bareme(o, r, d)}</div>`).join('')}
   ${clause(r.TexteAnnexes, 'margin-top:14px')}
   <p>Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission)}</p>
   <div class="signatures"><span>Le Souscripteur</span><span>Pour ${echapper(nomCabinet())}${imageSignatureCabinet()}</span></div>
@@ -132,7 +139,7 @@ const documentCP = (d, offres, r) => documentHtml('Conditions particulières Ore
 const documentBareme = (d, offres, r) => documentHtml('Barème de soins Oreole Santé', `
   <h1>BARÈME DE SOINS : OREOLE SANTÉ</h1>
   ${enTete(d)}
-  ${offresDu(d, offres).map((o) => bareme(o, r)).join('')}
+  ${offresDu(d, offres).map((o) => bareme(o, r, d)).join('')}
   <h2>Délais de carence</h2>
   ${CARENCES(r)}
 `);

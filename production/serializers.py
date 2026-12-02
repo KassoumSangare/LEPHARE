@@ -628,6 +628,9 @@ class ContratSerializer(serializers.ModelSerializer):
     duree_terme_jours = serializers.ReadOnlyField()
     # Statut du Portefeuille des Contrats (ContratViewSet._statut_portefeuille), sur la liste seulement
     statut_portefeuille = serializers.SerializerMethodField()
+    # Le contrat se renouvelle-t-il (production/contrats_renouvelables.py : ni Voyage non annuel ni Transport) ? Bouton « Renouveler »
+    # du portefeuille et de la fiche, courrier de renouvellement. Champ distinct de « renouvelable » (colonne d'origine, presque toujours faux)
+    se_renouvelle = serializers.SerializerMethodField()
 
     class Meta:
         model = Contrat
@@ -642,6 +645,20 @@ class ContratSerializer(serializers.ModelSerializer):
 
     def get_statut_portefeuille(self, obj):
         return getattr(obj, "statut_portefeuille", None)
+
+    def get_se_renouvelle(self, obj):
+        # Liste du portefeuille : valeur annotée (ContratViewSet._statut_portefeuille) ; autres listes : non calculée (une requête par
+        # contrat) ; fiche d'un contrat : lue en base
+        if hasattr(obj, "se_renouvelle_annote"):
+            return bool(obj.se_renouvelle_annote)
+        if isinstance(self.parent, serializers.ListSerializer) or not getattr(obj, "pk", None):
+            return None
+        from django.db import connection
+
+        from .contrats_renouvelables import se_renouvelle
+
+        with connection.cursor() as cursor:
+            return se_renouvelle(cursor, obj.pk)
 
     def get_offreboisee(self, obj):
         # Valeur précalculée par ContratViewSet.get_queryset (une seule requête pour la liste)

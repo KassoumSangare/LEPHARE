@@ -231,9 +231,13 @@ export const ViewQuoteModal = ({
   // Devis de renouvellement (avenant REN) : courrier de renouvellement MINENE au modèle OREOLE (2026-12-01)
   const devisRenouvellement = String([raw.idavenant, raw.avenant].find((a) => a && typeof a === 'object')?.CodeAvenant
     || raw.code_avenant || '').trim() === 'REN';
-  // Branches hormis la Santé, sauf Voyage et Transport (qui ne se renouvellent pas) : courrier « plus divers » (2026-12-01)
-  const courrierAutresBranches = devisRenouvellement && idDevisBase > 0 && ![3, 5, 6].includes(idProduitDevis)
-    && !['Santé', 'Voyage', 'Transport'].includes(quote.branche);
+  // Branches hormis la Santé, sauf Transport et Voyage non annuel (qui ne se renouvellent pas, règle du 2026-12-02,
+  // production/contrats_renouvelables.py : Voyage annuel = un an jour pour jour) : courrier « plus divers » (2026-12-01)
+  const devisVoyage = idProduitDevis ? idProduitDevis === 3 : quote.branche === 'Voyage';
+  const ecartPeriode = (Date.parse(String(quote.date_expiration || '').slice(0, 10)) - Date.parse(String(quote.date_effet || '').slice(0, 10))) / 86400000;
+  const voyageAnnuel = ecartPeriode >= 364 && ecartPeriode <= 365;
+  const courrierAutresBranches = devisRenouvellement && idDevisBase > 0 && ![5, 6].includes(idProduitDevis)
+    && !['Santé', 'Transport'].includes(quote.branche) && (!devisVoyage || voyageAnnuel);
 
   const getBranchIcon = (branche) => {
     const b = String(branche || '').toLowerCase();

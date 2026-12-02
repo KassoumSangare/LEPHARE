@@ -14,6 +14,8 @@ avenant REN).
   leur couverture par sp_avenant_creation_devis_initial v5 ; une famille décochée est retirée du devis. Contrat
   repris d'URANUS sans adhérent en base : ligne du contrat, les familles se saisissent dans le devis. Le devis s'ouvre ensuite dans son écran de saisie, où il est
   retarifé à l'enregistrement (ajouts, garanties) puis confirmé en contrat.
+- Voyage non annuel et Transport (sauf la police annuelle hors GUCE) : refusé (règle du 2026-12-02,
+  production/contrats_renouvelables.py).
 """
 
 from datetime import date, datetime, timedelta
@@ -25,6 +27,8 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
+
+from .contrats_renouvelables import ID_PRODUIT_TRANSPORT, message_non_renouvelable, se_renouvelle
 
 AUTHENTIFICATION = [KnoxOrDemoTokenAuthentication, BasicAuthentication]
 CODES_BASE = ("AFN", "REN", "RPP", "TRP")
@@ -93,6 +97,12 @@ def _contrat_base(cursor, id_contrat):
             WHERE c.numeropolice = %s AND a.codeavenant = 'RES' AND c.dateeffet >= %s""", [police, base[0]["dateeffet"]])):
         raise ErreurRenouvellement("Police résiliée : elle ne peut pas être renouvelée.")
     return base[0]
+
+
+def _verifier_renouvelable(cursor, base):
+    """Voyage non annuel et Transport (hors police annuelle hors GUCE) : pas de renouvellement (production/contrats_renouvelables.py)."""
+    if not se_renouvelle(cursor, base["idcontrat"]):
+        raise ErreurRenouvellement(message_non_renouvelable(base["idproduit"]))
 
 
 def _periode(cursor, base, date_effet=None, date_expiration=None):
@@ -269,9 +279,15 @@ def renouvellement(request, pk):
                    WHERE c.idcontrat = %s""", [pk])
             if curseur_oreole.fetchone():
                 raise ErreurRenouvellement("Police Oreole Santé : le renouvellement des polices liées se fait depuis le bloc Oreole Santé de la fiche du contrat.")
+            # Transport : la règle vaut pour toute la police (contrat GUCE « émission de certificat » sans affaire nouvelle à renouveler)
+            curseur_oreole.execute("SELECT idproduit FROM stdcontrat WHERE idcontrat = %s", [pk])
+            produit = curseur_oreole.fetchone()
+            if produit and produit[0] == ID_PRODUIT_TRANSPORT and not se_renouvelle(curseur_oreole, pk):
+                raise ErreurRenouvellement(message_non_renouvelable(ID_PRODUIT_TRANSPORT))
         if request.method == "GET":
             with connection.cursor() as cursor:
                 base = _contrat_base(cursor, pk)
+                _verifier_renouvelable(cursor, base)
                 effet, expiration = _periode(cursor, base, request.query_params.get("date_effet"), request.query_params.get("date_expiration"))
                 encours = _devis_en_cours(cursor, base)
                 for d in encours:
@@ -296,6 +312,7 @@ def renouvellement(request, pk):
         valeurs = {str(k).strip(): v for k, v in (donnees.get("ValeursVenales") or {}).items()}
         with transaction.atomic(), connection.cursor() as cursor:
             base = _contrat_base(cursor, pk)
+            _verifier_renouvelable(cursor, base)
             etat = _etat_mensuel(cursor, base)
             if etat:
                 from .vie_retraite import message_renouvellement

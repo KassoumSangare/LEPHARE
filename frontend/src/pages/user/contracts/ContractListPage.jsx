@@ -32,7 +32,7 @@ import {
 // Statuts calculés par le serveur ; « tous » = contrats non annulés
 const STATUTS = {
   en_cours: { libelle: 'En cours', badge: 'emerald', aide: 'Échéance dans plus de 30 jours' },
-  a_renouveler: { libelle: 'À renouveler', badge: 'amber', aide: 'Échéance dans les 30 prochains jours, sans renouvellement enregistré' },
+  a_renouveler: { libelle: 'À renouveler', badge: 'amber', aide: 'Échéance dans les 30 prochains jours, sans renouvellement enregistré (ni Voyage non annuel ni Transport)' },
   echu: { libelle: 'Échu', badge: 'slate', aide: 'Échéance passée, sans renouvellement enregistré sur la police' },
   renouvele: { libelle: 'Renouvelé', badge: 'blue', aide: 'Un renouvellement plus récent existe sur la même police' },
   resilie: { libelle: 'Résilié', badge: 'rose', aide: 'Avenant de résiliation' },
@@ -98,6 +98,8 @@ const valeurs = (c) => {
     primeNette: r.primenette ?? null,
     primeTtc: r.primettc ?? null,
     statut: c.statut_portefeuille,
+    // Ni Voyage non annuel ni Transport (hors police annuelle hors GUCE) : pas de renouvellement (production/contrats_renouvelables.py)
+    seRenouvelle: r.se_renouvelle !== false,
   };
 };
 
@@ -580,7 +582,7 @@ export const ContractListPage = () => {
                               <Eye size={14} />
                               <span>Fiche</span>
                             </button>
-                            {RENOUVELABLES.includes(v.statut) && peutRenouveler && (
+                            {RENOUVELABLES.includes(v.statut) && v.seRenouvelle && peutRenouveler && (
                               <button
                                 type="button"
                                 className="btn btn-secondary portefeuille-renouveler"
