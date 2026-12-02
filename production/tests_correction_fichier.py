@@ -1,8 +1,10 @@
 """Correction d'un contrat par fichier (production/correction_fichier.py) : règles d'ouverture, sans base (curseur simulé)."""
 
+from datetime import date, datetime
+
 from django.test import SimpleTestCase
 
-from .correction_fichier import blocages
+from .correction_fichier import ENTETE, _ecarts_entete, blocages
 
 
 class CurseurVide:
@@ -56,3 +58,55 @@ class OuvertureCorrectionFichierTests(SimpleTestCase):
         self.assertTrue(any("pas confirmé" in r for r in blocages(CurseurVide(), contrat(devis_confirme=False))))
         # À la confirmation, le devis rouvert n'est pas un refus
         self.assertEqual(blocages(CurseurVide(), contrat(devis_confirme=False), a_l_ouverture=False), [])
+
+    def test_commission_apporteur_payee(self):
+        class Curseur(CurseurVide):
+            def execute(self, sql, params=None):
+                self.dernier = sql
+
+            def fetchone(self):
+                if "to_regclass" in self.dernier:
+                    return (True,)
+                return (1,) if "lephare_commission_apporteur" in self.dernier and "PAYEE" in self.dernier else None
+
+        self.assertTrue(any("apporteur" in r for r in blocages(Curseur(), contrat())))
+
+
+class CurseurEntete(CurseurVide):
+    """En-tête du contrat puis du devis, dans l'ordre des lectures de _ecarts_entete."""
+
+    def __init__(self, contrat, devis):
+        self.lignes = [tuple(contrat[c] for c in ENTETE), tuple(devis[c] for c in ENTETE)]
+
+    def fetchone(self):
+        return self.lignes.pop(0)
+
+
+def entete(**valeurs):
+    base = {"idclient": 5, "idassure": 5, "idcompagnie": 1, "idaperiteur": 1, "coassurance": False, "dateeffet": datetime(2026, 1, 1),
+            "heuredebut": "00:00", "dateexpiration": datetime(2026, 12, 31), "idduree": 4, "idterme": 1, "periode": 12, "echeance": "",
+            "bonus_malus": 0, "numeropolicecompagnie": "NSIA-1"}
+    base.update(valeurs)
+    return base
+
+
+class EnteteCorrectionFichierTests(SimpleTestCase):
+    def test_entete_identique(self):
+        self.assertEqual(_ecarts_entete(CurseurEntete(entete(), entete()), 1, 10), {})
+
+    def test_date_sans_heure_et_texte_complete_ne_comptent_pas(self):
+        devis = entete(dateeffet=date(2026, 1, 1), numeropolicecompagnie="NSIA-1   ")
+        self.assertEqual(_ecarts_entete(CurseurEntete(entete(), devis), 1, 10), {})
+
+    def test_souscripteur_et_echeance_changes_suivent(self):
+        devis = entete(idclient=9, dateexpiration=datetime(2027, 1, 31))
+        self.assertEqual(_ecarts_entete(CurseurEntete(entete(), devis), 1, 10), {"idclient": 9, "dateexpiration": datetime(2027, 1, 31)})
+
+    def test_valeur_absente_du_devis_ne_vide_pas_le_contrat(self):
+        self.assertEqual(_ecarts_entete(CurseurEntete(entete(), entete(idterme=None, numeropolicecompagnie=None)), 1, 10), {})
+
+    def test_ouverture_le_devis_reprend_le_contrat(self):
+        # Échéance corrigée sur le contrat par l'onglet Contrat, restée ancienne sur le devis
+        contrat_corrige = entete(dateexpiration=datetime(2027, 3, 31))
+        self.assertEqual(_ecarts_entete(CurseurEntete(contrat_corrige, entete()), 1, 10, vers_contrat=False),
+                         {"dateexpiration": datetime(2027, 3, 31)})

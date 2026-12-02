@@ -3407,9 +3407,10 @@ def _confirmation_correction(donnees, request):
     from .correction_fichier import ErreurCorrectionFichier, PermissionCorrectionFichier, appliquer
 
     id_devis = int(donnees.get("IdDevis") or 0)
+    suites = []
     try:
         with transaction.atomic(), connection.cursor() as cursor:
-            id_contrat = appliquer(cursor, id_devis, request.user)
+            id_contrat = appliquer(cursor, id_devis, request.user, suites)
             if id_contrat is None:
                 return None
             cursor.execute("SELECT TRIM(numeropolice), primettc FROM stdcontrat WHERE idcontrat = %s", [id_contrat])
@@ -3418,9 +3419,12 @@ def _confirmation_correction(donnees, request):
         return JsonResponse([{"ObjectId": 0, "OutputMessage": str(erreur)}], status=status.HTTP_403_FORBIDDEN, safe=False)
     except (ErreurCorrectionFichier, DatabaseError) as erreur:
         return JsonResponse([{"ObjectId": 0, "OutputMessage": str(erreur).split("\n")[0][:400]}], status=status.HTTP_400_BAD_REQUEST, safe=False)
+    # Ce qui a suivi la correction (en-tête, quittance, soldes, IA et RC MINENE, apporteurs, pièce jointe)
+    complement = f" Suivent la correction : {' ; '.join(suites)}." if suites else ""
     completer_audit(request, module="corrections", action="corrections.contrat_fichier", objet_type="contrat", objet_id=id_contrat,
-                    description=f"Police {police} : contrat corrigé depuis son devis réimporté (TTC {float(ttc or 0):,.0f} F)".replace(",", " "))
-    return JsonResponse([{"ObjectId": id_contrat, "OutputMessage": f"Contrat {police} corrigé : même police, même quittance."}],
+                    description=(f"Police {police} : contrat corrigé depuis son devis réimporté (TTC {float(ttc or 0):,.0f} F)."
+                                 .replace(",", " ") + complement)[:1000])
+    return JsonResponse([{"ObjectId": id_contrat, "OutputMessage": f"Contrat {police} corrigé : même police, même quittance.{complement}"}],
                         status=status.HTTP_201_CREATED, safe=False)
 
 
