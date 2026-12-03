@@ -315,6 +315,22 @@ export const NewAutoQuotePage = () => {
       .catch(() => { if (actif) setIncorporation(null); });
     return () => { actif = false; };
   }, [idDevisEdite]);
+  // Véhicules déjà assurés par la flotte à la date d'incorporation (demande du 2026-12-03 : « le véhicule incorporé à une
+  // flotte doit figurer dans la liste de cette flotte ») : montrés avant les véhicules incorporés, en lecture seule, ni
+  // renvoyés à l'enregistrement ni facturés
+  const [flotteAssuree, setFlotteAssuree] = useState([]);
+  const idDevisIncorporation = incorporation?.IdDevis;
+  const dateIncorporationEnregistree = incorporation?.DateEffet;
+  useEffect(() => {
+    setFlotteAssuree([]);
+    if (!idDevisIncorporation) return undefined;
+    let actif = true;
+    contractApi.vehiculesAssuresIncorporation(idDevisIncorporation)
+      .then((v) => { if (actif) setFlotteAssuree(v); })
+      .catch(() => { if (actif) setFlotteAssuree([]); });
+    return () => { actif = false; };
+  }, [idDevisIncorporation, dateIncorporationEnregistree]);
+  const cleImmatriculation = (valeur) => String(valeur || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 
   // Navigation étapes : 1 = CONTRAT, 2 = VÉHICULE, 3 = OFFRE & DÉCOMPTE, 4 = CLIENT/ASSURÉ/CONDUCTEUR
   const [step, setStep] = useState(1);
@@ -1125,6 +1141,10 @@ export const NewAutoQuotePage = () => {
       toastError(`Le véhicule ${v.immatriculation} est déjà dans la flotte.`);
       return;
     }
+    if (flotteAssuree.some((x) => cleImmatriculation(x.immatriculation) === cleImmatriculation(v.immatriculation))) {
+      toastError(`Le véhicule ${v.immatriculation} est déjà assuré par la flotte.`);
+      return;
+    }
     if (editingFlotteIndex !== null) {
       setFlotteVehicules((prev) => prev.map((x, i) => (i === editingFlotteIndex ? { ...x, ...v } : x)));
       setEditingFlotteIndex(null);
@@ -1156,6 +1176,10 @@ export const NewAutoQuotePage = () => {
     }
     if (flotteVehicules.some((x, i) => i !== editingFlotteIndex && x.immatriculation === v.immatriculation)) {
       toastError(`Le véhicule ${v.immatriculation} est déjà dans la flotte.`);
+      return false;
+    }
+    if (flotteAssuree.some((x) => cleImmatriculation(x.immatriculation) === cleImmatriculation(v.immatriculation))) {
+      toastError(`Le véhicule ${v.immatriculation} est déjà assuré par la flotte.`);
       return false;
     }
     setFlotteVehicules((prev) => prev.map((x, i) => (i === editingFlotteIndex ? { ...x, ...v } : x)));
@@ -3845,7 +3869,7 @@ export const NewAutoQuotePage = () => {
             <div style={{ marginBottom: '2rem', background: 'rgba(30, 41, 59, 0.4)', padding: '1.25rem', borderRadius: '8px', border: '1px solid var(--border-subtle)' }}>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '1rem' }}>
                 <h4 style={{ fontSize: '0.9rem', fontWeight: 800, color: '#38bdf8' }}>
-                  LISTE DES VÉHICULES DU PARC FLOTTE ({flotteVehicules.length})
+                  LISTE DES VÉHICULES DU PARC FLOTTE ({flotteAssuree.length + flotteVehicules.length})
                 </h4>
                 {aLeDroit('imports.excel') && (
                   <button
@@ -3876,11 +3900,44 @@ export const NewAutoQuotePage = () => {
                     </tr>
                   </thead>
                   <tbody>
+                    {/* Incorporation : la flotte déjà assurée, puis le ou les véhicules incorporés par ce devis */}
+                    {flotteAssuree.length > 0 && (
+                      <tr>
+                        <td colSpan={8} style={{ padding: '0.45rem 0.8rem', fontSize: '0.72rem', fontWeight: 700, color: '#e2e8f0', textTransform: 'uppercase', background: 'rgba(15, 23, 42, 0.45)' }}>
+                          Déjà assurés par la police ({flotteAssuree.length})
+                        </td>
+                      </tr>
+                    )}
+                    {flotteAssuree.map((veh) => (
+                      <tr key={`assure-${veh.id}`} style={{ borderTop: '1px solid var(--border-subtle)' }}>
+                        <td style={{ padding: '0.65rem 0.8rem', fontWeight: 700, color: '#94a3b8' }}>{veh.immatriculation}</td>
+                        <td style={{ padding: '0.65rem 0.8rem', color: '#cbd5e1' }}>{[veh.marque, veh.modele].filter(Boolean).join(' ')}</td>
+                        <td style={{ padding: '0.65rem 0.8rem', color: '#94a3b8' }}>{String(veh.type_vehicule || '').replace(/\s*\(.*$/, '')}</td>
+                        <td style={{ padding: '0.65rem 0.8rem', color: '#94a3b8' }}>{String(veh.offre || veh.tarif || '').replace(/\s*\(.*$/, '')}</td>
+                        <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center', color: '#94a3b8' }}>{veh.puissance ? `${veh.puissance} CV` : '-'}</td>
+                        <td style={{ padding: '0.65rem 0.8rem', textAlign: 'right', fontFamily: 'var(--font-mono)', color: '#cbd5e1' }}>
+                          {Number(veh.valeur_venale || 0).toLocaleString('fr-FR')} F
+                        </td>
+                        <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center' }}>
+                          <StatusBadge label="Assuré" color="slate" />
+                        </td>
+                        <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center', color: 'var(--text-muted)' }}>-</td>
+                      </tr>
+                    ))}
+                    {flotteAssuree.length > 0 && (
+                      <tr>
+                        <td colSpan={8} style={{ padding: '0.45rem 0.8rem', fontSize: '0.72rem', fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', background: 'rgba(15, 23, 42, 0.45)', borderTop: '1px solid var(--border-subtle)' }}>
+                          Incorporé{flotteVehicules.length > 1 ? 's' : ''} par ce devis ({flotteVehicules.length})
+                        </td>
+                      </tr>
+                    )}
                     {flotteVehicules.length === 0 && (
                       <tr>
                         <td colSpan={8} style={{ padding: '1rem 0.8rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-                          Aucun véhicule : saisissez un véhicule ci-dessus puis « Ajouter le véhicule courant à la flotte »,
-                          ou importez la liste des véhicules d'un fichier Excel.
+                          {enIncorporation
+                            ? 'Saisissez le véhicule à incorporer ci-dessus puis « Ajouter le véhicule courant à la flotte », ou importez-le d\'un fichier Excel.'
+                            : <>Aucun véhicule : saisissez un véhicule ci-dessus puis « Ajouter le véhicule courant à la flotte »,
+                              ou importez la liste des véhicules d'un fichier Excel.</>}
                         </td>
                       </tr>
                     )}

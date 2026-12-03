@@ -779,14 +779,17 @@ def _etat_cotisations(cursor, id_devis, familles, lignes, effet, expiration, ttc
         taux_taxe = float(cursor.fetchone()[0] or 0)
         for b, assiette in zip(blocs, assiettes):
             b["PrimeTtcSante"] = round(assiette * (1 + taux_taxe / 100))
-    # IA et RC chef de famille : forfait par adhérent (MINENE : trois assurances indissociables)
-    forfaits = {produit: forfait_adherent(cursor, produit, effet)[1]["PrimeTtc"] for produit in ("ia", "rc")}
+    # IA et RC chef de famille : forfait par adhérent (MINENE : trois assurances indissociables) ; détail (prime nette,
+    # accessoire, taxe, frais de gestion) repris par la Facture Oréole MINENE (demande du 2026-12-03)
+    detail_forfaits = {produit: forfait_adherent(cursor, produit, effet)[1] for produit in ("ia", "rc")}
+    forfaits = {produit: d["PrimeTtc"] for produit, d in detail_forfaits.items()}
     for b in blocs:
         b["PrimeTtcIa"], b["PrimeTtcRc"] = forfaits["ia"], forfaits["rc"]
         b["PrimeTotaleTtc"] = b["PrimeTtcSante"] + b["PrimeTtcIa"] + b["PrimeTtcRc"]
 
     resultat = {"Annee": effet.year if effet else None, "DateEffet": effet.isoformat() if effet else None,
                 "DateExpiration": expiration.isoformat() if expiration else None, "Familles": blocs,
+                "Forfaits": {"Ia": detail_forfaits["ia"], "Rc": detail_forfaits["rc"]},
                 "Contrat": None, "Encaissement": None, "Nature": "", "Solde": None,
                 "Statut": "Devis non confirmé", "PolicesIa": [], "PolicesRc": []}
     total = sum(b["PrimeTotaleTtc"] for b in blocs)

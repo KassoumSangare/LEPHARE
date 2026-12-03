@@ -2,7 +2,7 @@
  * UTILS D'EXPORTATION MULTI-FORMATS LE PHARE (PDF, EXCEL, CSV, XML)
  * Conforme aux exigences réglementaires du Code CIMA et de la comptabilité générale.
  */
-import { annexeFlotteApi, cashApi, conditionsParticulieresFlotteApi, conditionsParticulieresMonoApi, conditionsParticulieresMrhApi, contractApi, customerApi, dommagesApi, impressionIaApi, impressionMrhApi, impressionRcApi, impressionVoyageApi, quoteApi, transportApi } from '../api/endpoints';
+import { annexeFlotteApi, cashApi, conditionsParticulieresFlotteApi, conditionsParticulieresMonoApi, conditionsParticulieresMrhApi, contractApi, customerApi, dommagesApi, impressionIaApi, impressionRcApi, impressionSanteApi, impressionVoyageApi, quoteApi, transportApi } from '../api/endpoints';
 import { arrondirMontant, construireModeleAttestation, documentsCompagnie, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, logoCompagnie, mentionCabinet, modeleAttestationVoyage, nomCabinet, parametre, ttcRetombe, villeSignature } from './parametrage';
 import { cedeaoDansPrimeNette } from './tarificationAuto';
 import { estDevisSante, imprimerDocumentSante } from './impressionsSante';
@@ -1004,149 +1004,6 @@ const printDocFooter = (withBarcode) => `
     <img src="${logoCabinetPied()}" alt="OREOLE Assurances" class="footer-logo-oreole" />
   </div>
 `;
-
-// --- GABARIT A : AUTO (facture proforma / facture de prime définitive) - modèle
-// NSIA ASSURANCES. Toutes les valeurs viennent du devis brut (quote.raw) : une
-// donnée absente laisse la case vide au lieu d'être inventée.
-const buildAutoFacture = (quote) => {
-  const raw = quote.raw || {};
-  const isPolice = Boolean(quote.confirme);
-  const txt = (v) => (v === undefined || v === null || String(v).trim() === '' ? VIDE : v);
-  const date = (v) => (v ? formatFrDate(v) : VIDE);
-  const nomPersonne = (p) => (p && typeof p === 'object' ? `${p.Nom || ''} ${p.Prenoms || ''}`.trim() : '');
-  const compagnie = raw.compagnie && typeof raw.compagnie === 'object' ? raw.compagnie.RaisonSociale : raw.compagnie;
-  const souscripteur = nomPersonne(raw.client);
-  // L'assuré peut différer du souscripteur (idassure / nomassure du devis)
-  const assure = nomPersonne(raw.assure) || raw.nomassure;
-  const numeroFacture = raw.numero_facture;
-  const docTitle = isPolice ? `FACTURE DE PRIME N°${txt(numeroFacture)}` : titreDevis(quote.numerodevis || raw.numerodevis);
-  const idLabel = isPolice ? 'Id. Police' : 'Id. Devis';
-  const numLabel = isPolice ? 'N° Police' : 'N° Devis';
-
-  // Vérification obligatoire : la Prime TTC est recalculée à partir des 5 composantes
-  // et comparée au montant enregistré sur le devis
-  const montantValide = (v) => v !== undefined && v !== null && v !== '' && !Number.isNaN(Number(v));
-  // Modèle Uranus : stddevis.primenette inclut déjà le FGA et la CEDEAO (sp_finalisation_devis) ;
-  // la Prime Nette imprimée les retire pour que PN + Accessoire + Taxes + FGA + CEDEAO = Prime TTC.
-  // NSIA (compagnie 1) : la TTC peut être arrondie au multiple de 5 supérieur (fn_calculer_primettc,
-  // appliqué sur l'historique mais plus rattaché à aucun trigger) : les deux formes sont acceptées.
-  const composantes = [raw.primenette, raw.accessoire, raw.taxe, raw.fga, raw.cedeao];
-  const idCompagnie = raw.compagnie && typeof raw.compagnie === 'object' ? raw.compagnie.IdCompagnie : raw.idcompagnie;
-  const [pnStockee, accessoire, taxe, fga, cedeao] = composantes.map((v) => Math.round(Number(v)));
-  const ttcEnregistre = montantValide(raw.primettc) ? Math.round(Number(raw.primettc)) : null;
-  const estNsia = Number(idCompagnie) === 1;
-  // TTC enregistrée : somme des composantes, arrondie à la pièce de 5 F, ou (historique NSIA) au multiple de 5 supérieur
-  const correspond = (somme) => ttcRetombe(ttcEnregistre, somme, { idProduit: 1, nsia: estNsia });
-  // La CEDEAO est incluse dans la prime nette stockée par le parcours tarifé, mais saisie à part
-  // par le parcours « prime imposée » (sp_maj_manuelle_primes) : on retient le modèle qui
-  // retombe sur la TTC enregistrée, le modèle tarifé par défaut
-  let primeNetteAffichee = null;
-  if (composantes.every(montantValide)) {
-    const cedeaoHorsPrimeNette = !correspond(pnStockee + accessoire + taxe) && correspond(pnStockee + accessoire + taxe + cedeao);
-    primeNetteAffichee = pnStockee - fga - (cedeaoHorsPrimeNette ? 0 : cedeao);
-  }
-  const sommeComposantes = primeNetteAffichee !== null ? primeNetteAffichee + accessoire + taxe + fga + cedeao : null;
-  // Prime imposée : la TTC enregistrée (imposée) est celle de la facture, jamais remplacée par le calcul du système
-  const ttcCalcule = sommeComposantes === null ? null
-    : ((raw.prime_imposee && ttcEnregistre) || ttcRetombe(ttcEnregistre, sommeComposantes, { idProduit: 1, nsia: estNsia })
-      ? ttcEnregistre : arrondirMontant(sommeComposantes, 1));
-  const ecartTtc = ttcCalcule !== null && ttcEnregistre !== null && ttcCalcule !== ttcEnregistre;
-  const montant = (v) => (montantValide(v) ? fcfa(v) : VIDE);
-
-  // Montant en lettres calculé sur la valeur exacte affichée, puis relu (reconversion
-  // en nombre) : en cas de doute, on n'imprime pas un montant partiel ou faux
-  let montantEnLettres = '[MONTANT MANQUANT]';
-  if (ttcCalcule !== null) {
-    const lettres = numberToFrenchWords(ttcCalcule);
-    if (frenchWordsToNumber(lettres) === ttcCalcule) montantEnLettres = `${lettres} FRANCS CFA`;
-  }
-
-  const alerteEcart = ecartTtc ? `
-    <div class="alerte-ecart no-print">
-      <strong>⚠ Écart détecté sur la Prime TTC.</strong>
-      Montant enregistré sur le devis : <strong>${fcfa(ttcEnregistre)} FCFA</strong> -
-      somme Prime Nette + Accessoire + Taxes + FGA + CEDEAO : <strong>${fcfa(ttcCalcule)} FCFA</strong>
-      (écart de ${fcfa(Math.abs(ttcCalcule - ttcEnregistre))} FCFA).
-      La facture affiche le montant recalculé. Vérifiez le devis avant de la transmettre.
-      <em>(Ce bandeau n'apparaît pas à l'impression.)</em>
-    </div>` : '';
-
-  const html = `
-    ${alerteEcart}
-    <div class="facture-auto">
-    ${printDocHeader({ compagnie }, docTitle)}
-    <div class="sous-titre">ASSURANCE ${String(quote.produit || 'AUTOMOBILE').toUpperCase()}</div>
-
-    <table class="cadre-unique facture-cadre">
-      <tr><td colspan="6" class="ligne-compagnie">Compagnie <strong>${compagnie ? String(compagnie).toUpperCase() : VIDE}</strong></td></tr>
-      <tr>
-        <td colspan="3" class="entete-bloc" style="text-align:center;">SOUSCRIPTEUR</td>
-        <td colspan="3" class="entete-bloc" style="text-align:center;">ASSURE</td>
-      </tr>
-      <tr>
-        <td colspan="3" style="text-align:center;">
-          <strong>${souscripteur ? souscripteur.toUpperCase() : VIDE}</strong>
-          ${raw.numeroidentificationclient ? `<br/>N° pièce : <strong>${raw.numeroidentificationclient}</strong>` : ''}
-        </td>
-        <td colspan="3" style="text-align:center;">
-          <strong>${assure ? String(assure).toUpperCase() : VIDE}</strong>
-          ${raw.numeroidentificationassure ? `<br/>N° pièce : <strong>${raw.numeroidentificationassure}</strong>` : ''}
-        </td>
-      </tr>
-      <tr class="ligne-labels">
-        <td>${idLabel}</td><td>${numLabel}</td><td>Effet</td><td>N° Acte</td><td>Effet Acte</td><td>Expiration</td>
-      </tr>
-      <tr class="ligne-valeurs">
-        <td><strong>${txt(raw.iddevis)}</strong></td>
-        <td><strong>${txt(raw.numerodevis)}</strong></td>
-        <td><strong>${date(raw.dateeffet)}</strong></td>
-        <td><strong>${txt(raw.numeroavenant)}</strong></td>
-        <td><strong>${date(raw.dateeffet)}</strong></td>
-        <td><strong>${date(raw.dateexpiration)}</strong></td>
-      </tr>
-      <tr><td colspan="6" style="border:none;height:10px;"></td></tr>
-      <tr class="ligne-labels">
-        <td>PRIME NETTE</td><td>ACCESSOIRE</td><td>TAXES</td><td>FGA</td><td>CEDEAO</td><td>PRIME TTC</td>
-      </tr>
-      <tr class="ligne-valeurs facture-montants">
-        <td><strong>${primeNetteAffichee !== null ? fcfa(primeNetteAffichee) : VIDE}</strong></td>
-        <td><strong>${montant(raw.accessoire)}</strong></td>
-        <td><strong>${montant(raw.taxe)}</strong></td>
-        <td><strong>${montant(raw.fga)}</strong></td>
-        <td><strong>${montant(raw.cedeao)}</strong></td>
-        <td><strong>${ttcCalcule !== null ? fcfa(ttcCalcule) : VIDE}</strong></td>
-      </tr>
-    </table>
-
-    <p class="texte-politesse">
-      En votre aimable règlement par chèque à l'ordre de ${compagnie ? String(compagnie).toUpperCase() : VIDE} ou par tout règlement la somme de
-      ${montantEnLettres} .
-    </p>
-    <p class="texte-politesse">Pièces jointes : 3 exemplaires de l'avenant en référence dont 2 à nous retourner après signature.</p>
-    <p class="texte-politesse">Dans cette attente, nous vous prions d'agréer l'expression de nos sentiments dévoués.</p>
-
-    <div class="bloc-signature-droite">
-      <div>Fait à ${echapperHtml(villeSignature())}, le <strong>${date(estAvenantIncorporation(quote) ? raw.dateeffet : raw.dateemission)}</strong>.</div>
-      <div style="margin-top:28px;"><strong>Pour la société</strong></div>
-    </div>
-
-    <div class="facture-footer">
-      <div class="barcode-block">
-        ${numeroFacture ? code128Svg(numeroFacture) || '' : ''}
-        <div class="barcode-ref">${txt(numeroFacture)}</div>
-      </div>
-      <img src="${logoCabinetPied()}" alt="OREOLE Assurances" class="footer-logo-oreole" />
-    </div>
-    </div>
-  `;
-
-  // Relecture finale : aucun résidu technique ne doit apparaître dans le document
-  if (/\b(undefined|null|NaN)\b/.test(html.replace(/<[^>]*>/g, ' '))) {
-    console.error('Facture proforma : valeur non résolue détectée', raw.iddevis);
-    return `<div class="alerte-ecart no-print"><strong>⚠ Donnée non résolue détectée dans la facture</strong> - vérifiez le devis avant impression.</div>${html}`;
-  }
-  return html;
-};
 
 // --- CONDITIONS PARTICULIÈRES - ASSURANCE AUTOMOBILE (modèle NSIA/OREOLE, cf.
 // police n°1186201263196A). Structure unique Mono / Flotte : en-tête, références
@@ -2235,48 +2092,6 @@ const buildConditionsParticulieresIa = (quote, donnees) => {
     </div>`;
 };
 
-// Facture IA - modèle URANUS « FACTURE N° … » avec assurés et ayants droit
-const buildFactureIa = (quote, donnees) => {
-  const q = quittanceIa(quote, donnees.quittance);
-  const ligneValeur = (libelle, valeur) => `
-    <div class="iaf-ligne"><div class="iaf-l">${libelle}</div><div class="iaf-v">${valeur}</div></div>`;
-  const assures = (donnees.assures || []).map((a) => {
-    const avecParts = aDesPartsIa(a.AyantsDroit);
-    return `
-    <tr><td>${texteIa(a.Nom)}</td><td>${dateTiret(a.DateNaissance)}</td><td>${texteIa(a.Profession)}</td><td>${texteIa(a.AdresseGeographique)}</td><td>${texteIa(a.AdressePostale)}</td></tr>
-    <tr class="iaf-ad"><td></td><td>AYANTS DROIT</td><td>Nom et prénoms</td><td>Qualité</td><td>${avecParts ? 'Part' : ''}</td></tr>
-    ${(a.AyantsDroit || []).map((d) => `
-    <tr><td></td><td></td><td>${texteIa(d.nom_ayant_droit)} ${texteIa(d.prenoms_ayant_droit)}</td><td>${texteIa(d.libelle_qualite)}</td><td>${avecParts ? partIa(d.part) : ''}</td></tr>`).join('')
-      || `<tr><td></td><td></td><td>${AYANT_DROIT_IA}</td><td></td><td></td></tr>`}`;
-  }).join('');
-  return `
-    <div class="iaf">
-      <div class="ia-titre">${titreDevis(texteIa(q.NumeroDevis))}</div>
-      <div class="iaf-rubrique">SOUSCRIPTEUR</div>
-      ${ligneValeur('Nom', texteIa(q.NomClient))}
-      ${ligneValeur('Adresse', texteIa(q.AdresseClient))}
-      <div class="iaf-rubrique">ASSURES, AYANTS DROIT</div>
-      <table class="iaf-assures">
-        <tr class="iaf-entete"><td>Nom</td><td>Date de naissance</td><td>Profession</td><td>Adresse géog.</td><td>Adresse Postale</td></tr>
-        ${assures}
-      </table>
-      <div class="iaf-rubrique">Référence police et périodicité</div>
-      ${ligneValeur('Au titre de la police', texteIa(q.LibelleProduit))}
-      ${ligneValeur('Numéro Devis', texteIa(q.NumeroDevis))}
-      ${ligneValeur('Pour la période allant du', `${dateBarre(q.DateEffet)} Au ${dateBarre(q.DateExpiration)}`)}
-      <div class="iaf-rubrique">Détail de la facture</div>
-      <div class="iaf-detail">
-        <div>Prime Nette : ${fcfaIa(q.PrimeNette)}</div>
-        <div>Accessoire : ${fcfaIa(q.Accessoire)}</div>
-        <div>Taxe d'enregistrement : ${fcfaIa(q.TaxeEnregistrement)}</div>
-        <div>PRIME TOTALE A PAYER: ${fcfaIa(q.PrimeTtc)}</div>
-      </div>
-      <div class="iaf-cima">Conformément aux dispositions de l’Article 13 et suivants du Code des Assurances (Code CIMA) « La prise d’effet du contrat est subordonnée au paiement intégral de la prime ». « Pour les polices des risques autres que la maladie, l’automobile et les marchandises transportées dont la prime est supérieure à 80 fois le SMIG annuel, un délai maximum du contrat peut être accordé au souscripteur » de paiement de 60 jours à compter de la date de prise d'effet ou de renouvellement « A défaut du paiement de la prime dans le délai convenu, le contrat est résilié de plein droit. La portion de prime courue reste acquise à l’assureur sans préjudice des éventuels frais de poursuite et de recouvrement » « Lorsqu’un chèque ou effet remis en paiement de la prime revient impayé, l’assuré est mis en demeure de régulariser le paiement dans un délai de 8 jours ouvrés à compter de la réception de l’acte ou de la lettre de mise en demeure. A l’expiration de ce délai, si la régularisation n’est pas effectuée, le contrat est résilié de plein droit La portion de prime courue reste acquise</div>
-      <div class="iaf-fait">Fait à ${echapperHtml(villeSignature())}, le <b>${dateBarre(estAvenantIncorporation(quote) ? q.DateEffet : q.DateEmission)}.</b></div>
-      <div class="iaf-signatures"><div>LE SOUSCRIPTEUR</div><div>LA COMPAGNIE</div></div>
-    </div>`;
-};
-
 // Annexe IA - liste des assurés du devis avec capitaux et ayants droit (modèle URANUS)
 const buildAnnexeIa = (quote, donnees) => {
   const q = quittanceIa(quote, donnees.quittance);
@@ -2857,27 +2672,29 @@ export const buildFacturePrimeDommages = (p) => {
   const personne = (x) => [x?.Nom, x?.Adresse, x?.Telephone].map((v) => String(v || '').trim()).filter(Boolean).map(e).join('<br/>');
   const ttc = Math.round(Number(c.PrimeTtc) || 0);
   const fait = (c.DateEmission ? dateEnLettres(c.DateEmission, false) : new Date().toLocaleDateString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric' }))
-    .replace(/ (\p{L})/u, (m, l) => ` ${l.toUpperCase()}`);
+    .replace(/ (\p{L})/u, (m, l) => ` ${l.toUpperCase()}`).replace(/^(\d) /, '0$1 ');
   const mentions = String(parametre('documents.mentions_legales', '') || '').trim();
   const marque = String(parametre('documents.mention_marque', '') || '').trim();
-  return `<style>${PIECES_DOMMAGES_STYLES}</style>
+  // Même présentation que la facture des autres branches (FACTURE-OREOLE.pdf, 2026-12-03) : filigrane, compagnie, phrase
+  return `<style>${PIECES_DOMMAGES_STYLES}${STYLES_FACTURE_RC}</style>
   <div class="fp">
+    <img class="fp-filigrane" src="${e(logoCabinetPied())}" alt="" />
     <img class="fp-logo" src="${e(logoCabinetEntete())}" alt="${e(nomCabinet())}" />
     <div class="fp-titre">FACTURE DE PRIME N° ${e(c.NumeroFacture || '')}</div>
     <div class="fp-objet">${objet}</div>
     <table class="fp-table">
       <colgroup><col style="width:18%"/><col style="width:22%"/><col style="width:17%"/><col style="width:9%"/><col style="width:17%"/><col style="width:17%"/></colgroup>
-      <tr><td class="cie" colspan="6">Compagnie : <b>${e(p.OrdreCheque || d.Compagnie || '')}</b></td></tr>
+      <tr><td class="cie" colspan="6">Compagnie : ${e(p.OrdreCheque || d.Compagnie || '')}</td></tr>
       <tr><th colspan="3">SOUSCRIPTEUR</th><th colspan="3">ASSURE</th></tr>
       <tr><td class="pers" colspan="3">${personne(d.Client)}</td><td class="pers" colspan="3">${personne(d.Assure || d.Client)}</td></tr>
-      <tr><th>Id. Police</th><th>N°Police</th><th>Effet</th><th>N° Acte</th><th>Effet Acte</th><th>Expiration</th></tr>
+      <tr><th>Id. Police</th><th>N° Police</th><th>Effet</th><th>N° Acte</th><th>Effet Acte</th><th>Expiration</th></tr>
       <tr><td class="v">${e(c.IdContrat || '')}</td><td class="v">${e(c.NumeroPolice || '')}</td><td class="v">${e(dateCourte(c.DateEffet))}</td>
         <td class="v">${e(c.NumeroActe ?? '0')}</td><td class="v">${e(dateCourte(c.DateEffet))}</td><td class="v">${e(dateCourte(c.DateExpiration))}</td></tr>
       <tr><td class="blanc" colspan="6"></td></tr>
       <tr><th>PRIME NETTE</th><th>ACCESSOIRE</th><th colspan="2">TAXES</th><th colspan="2">PRIME TTC</th></tr>
       <tr><td class="v">${f(c.PrimeNette)}</td><td class="v">${f(c.Accessoire)}</td><td class="v" colspan="2">${f(c.Taxe)}</td><td class="v" colspan="2">${f(ttc)}</td></tr>
     </table>
-    <div class="fp-texte">En votre règlement par chèque à l'ordre de <b>${e(p.OrdreCheque || d.Compagnie || '')}</b> de la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
+    <div class="fp-texte">En votre aimable règlement par chèque à l'ordre de <b>${e(p.OrdreCheque || d.Compagnie || '')}</b> ou par tout règlement la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
     <div class="fp-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
     <div class="fp-fait">Fait à ${e(villeSignature())}, le ${e(fait)}</div>
     <div class="fp-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>
@@ -2964,27 +2781,87 @@ export const printPieceDommages = async (idContrat, piece = 'facture') => {
 };
 
 /* =========================================================================
-   FACTURE DE PRIME RC au modèle OREOLE (« FACTURE DE PRIME N° 000005/01/26 » transmis le 2026-10-28) : logo du
-   cabinet et son anneau en filigrane, « ASSURANCE RESPONSABILITE CIVILE », compagnie (ordre des chèques), souscripteur
-   et assuré, références de la police, primes, montant en lettres, « Fait à …, le 01 Décembre 2025 », « Pour la société ».
-   Données : quittance du contrat ou du devis (quittancecontrat / quittanceproposition, comme la facture OREOLE
-   d'URANUS : Id. Police = identifiant du contrat, N° Acte = numéro d'avenant). Un devis garde son titre
-   « DEVIS N° … » et la colonne N° Devis, sans identifiant (colonne Id. Devis retirée le 2026-10-28). Frais de gestion
-   (RC chef de famille MINENE) : colonne ajoutée s'il y en a.
+   FACTURE DE PRIME au modèle OREOLE (« FACTURE DE PRIME N° 000005/01/26 » transmis le 2026-10-28 pour la RC) : logo
+   du cabinet et son anneau en filigrane, « ASSURANCE <PRODUIT> - <CATÉGORIE> », compagnie (ordre des chèques),
+   souscripteur et assuré, références de la police, primes, montant en lettres, « Fait à …, le 01 Décembre 2025 »,
+   « Pour la société ». Données : quittance du contrat ou du devis (quittancecontrat / quittanceproposition, comme la
+   facture OREOLE d'URANUS : Id. Police = identifiant du contrat, N° Acte = numéro d'avenant). Un devis garde son titre
+   « DEVIS N° … » et la colonne N° Devis, sans identifiant (colonne Id. Devis retirée le 2026-10-28).
+   Depuis le 2026-12-03 (FACTURE-OREOLE.pdf : « voici le format maintenu pour la facture sauf la facture multi risque
+   professionnelle ne change pas »), c'est la facture de toutes les branches (facture proforma d'un devis, facture de
+   prime d'un contrat) ; la MRP garde la sienne (buildSimpleFacture). Restent à part : l'attestation Voyage (seul
+   document Voyage), la facture Dommages (même modèle, buildFacturePrimeDommages) et les factures MINENE et Oreole Santé.
+   Montants : prime nette, accessoire, taxes, prime TTC ; Automobile : FGA et CEDEAO en plus, prime nette hors FGA et
+   CEDEAO (comme l'ancienne facture Auto) ; frais de gestion (MINENE) s'ils ne sont pas un simple écart d'arrondi.
    ========================================================================= */
 const STYLES_FACTURE_RC = `
   .fp { overflow: hidden; }
-  .fp > :not(.fp-filigrane) { position: relative; z-index: 1; }
+  .fp > :not(.fp-filigrane):not(.fp-marque) { position: relative; z-index: 1; }
+  .fp-marque { z-index: 1; }
   .fp-filigrane { position: absolute; z-index: 0; left: 50%; top: 55%; width: 170mm; transform: translate(-50%, -50%); opacity: 0.06; }
   .fp-table th { font-weight: 400; white-space: nowrap; }
   .fp-montants tr:first-child th { border-top: none; }
-  .fp-montants.cinq th { font-size: 10pt; }
+  .fp-montants.serre th { font-size: 10pt; }
+  .fp-montants.serre td.v { font-size: 10.5pt; }
 `;
 
-export const estDevisRc = (quote) => quote?.branche === 'RC'
-  || Number(quote?.raw?.idproduit?.id_produit ?? quote?.raw?.idproduit?.IdProduit ?? quote?.raw?.idproduit) === 8;
+const idProduitImpression = (quote) => {
+  const p = quote?.raw?.idproduit ?? quote?.raw?.produit;
+  const id = Number(p && typeof p === 'object' ? (p.id_produit ?? p.IdProduit) : p);
+  return id || ({ Auto: 1, IA: 2, Voyage: 3, MRH: 4, 'Santé': 5, Transport: 6, MRP: 7, RC: 8, 'Tous Dommages': 9, Vie: 10 }[quote?.branche] ?? null);
+};
 
-export const buildFacturePrimeRc = (q, { contrat = true } = {}) => {
+export const estDevisRc = (quote) => quote?.branche === 'RC' || idProduitImpression(quote) === 8;
+// Multirisque Professionnelle : sa facture ne change pas (demande du 2026-12-03)
+export const estDevisMrp = (quote) => quote?.branche === 'MRP' || idProduitImpression(quote) === 7;
+
+// Objet : « ASSURANCE <PRODUIT> - <CATÉGORIE> » ; la catégorie seule si elle commence par « ASSURANCE » (Dommages :
+// « ASSURANCE CAUTION ») ; omise si elle redit le produit (MRH), pour une flotte Automobile (une catégorie par véhicule)
+// et en Vie (la catégorie du devis n'y a pas de sens)
+const objetFacture = (q, { idProduit, flotte }) => {
+  const produit = String(q.LibelleProduit || '').trim().toUpperCase();
+  const categorie = String(q.LibelleCategorie || '').trim().toUpperCase();
+  if (idProduit === 1 && flotte) return 'ASSURANCE FLOTTE AUTOMOBILE';
+  if (/^ASSURANCE\b/.test(categorie)) return categorie;
+  const base = /^ASSURANCE\b/.test(produit) ? produit : `ASSURANCE ${produit}`;
+  const sansPluriel = (t) => t.normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/S\b/g, '');
+  return categorie && idProduit !== 10 && !sansPluriel(base).includes(sansPluriel(categorie)) ? `${base} - ${categorie}` : base;
+};
+
+// Colonnes de montants de la facture et somme à comparer à la prime TTC enregistrée
+const montantsFacture = (q, { idProduit, nsia }) => {
+  const entier = (v) => Math.round(Number(v) || 0);
+  const [accessoire, taxe, ttc] = [q.Accessoire, q.TaxeEnregistrement, q.PrimeTtc].map(entier);
+  if (idProduit === 1) {
+    // Prime nette stockée = garanties + FGA (+ CEDEAO pour un devis tarifé, sans elle pour un devis à primes imposées)
+    const [fga, cedeao] = [q.Fga, q.Cedeao].map(entier);
+    const pnHorsFga = entier(q.PrimeNetteHorsFga ?? (Number(q.PrimeNette) || 0) - (Number(q.Fga) || 0));
+    const cedeaoIncluse = cedeaoDansPrimeNette({
+      primenette: q.PrimeNette, accessoire: q.Accessoire, taxe: q.TaxeEnregistrement, cedeao: q.Cedeao, primettc: q.PrimeTtc, arrondiNsia: nsia,
+    });
+    const pn = pnHorsFga - (cedeaoIncluse ? cedeao : 0);
+    return {
+      colonnes: [['PRIME NETTE', pn], ['ACCESSOIRE', accessoire], ['TAXES', taxe], ...(fga ? [['FGA', fga]] : []), ...(cedeao ? [['CEDEAO', cedeao]] : [])],
+      ttc,
+      somme: pn + accessoire + taxe + fga + cedeao,
+    };
+  }
+  const pn = entier(q.PrimeNetteHorsFga ?? q.PrimeNette);
+  const base = pn + accessoire + taxe;
+  // FraisGestion de la quittance = TTC - (PN + accessoire + taxe) : vrais frais de gestion (MINENE), ou simple écart
+  // d'arrondi de la TTC, qui n'est pas imprimé
+  const frais = ttcRetombe(ttc, base, { idProduit, nsia }) ? 0 : entier(q.FraisGestion);
+  return {
+    colonnes: [['PRIME NETTE', pn], ['ACCESSOIRE', accessoire], ['TAXES', taxe], ...(frais ? [['FRAIS DE GESTION', frais]] : [])],
+    ttc,
+    somme: base + frais,
+  };
+};
+
+// objet : objet imposé (Facture Oréole MINENE) ; effetPolice : début de la période quand la facture est celle d'un avenant
+export const buildFacturePrime = (q, {
+  contrat = true, idProduit = null, flotte = false, nsia = false, dateFait = null, objet: objetImpose = null, effetPolice = null,
+} = {}) => {
   const e = echapperHtml;
   const f = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/ /g, ' ');
   const renseigne = (v) => {
@@ -2996,22 +2873,21 @@ export const buildFacturePrimeRc = (q, { contrat = true } = {}) => {
   const souscripteur = bloc(q.NomClient, renseigne(q.AdresseClient) || q.AdresseGeographique, telephone);
   const memePersonne = !renseigne(q.NomAssure) || String(q.NomAssure).trim() === String(q.NomClient || '').trim();
   const assure = memePersonne ? souscripteur : bloc(q.NomAssure, q.AdresseAssure);
-  const produit = String(q.LibelleProduit || 'RESPONSABILITE CIVILE').toUpperCase();
-  const categorie = String(q.LibelleCategorie || '').trim().toUpperCase();
-  const objet = `ASSURANCE ${produit}${categorie && categorie !== produit ? ` - ${categorie}` : ''}`;
+  const objet = objetImpose || objetFacture(q, { idProduit, flotte });
   const compagnie = String(documentsCompagnie(q.RaisonSociale)?.OrdreCheque || '').trim() || q.RaisonSociale || '';
   const acte = String(q.NumeroAvenant || '').trim().replace(/^0+(?=\d)/, '');
   // Contrat : Id. Police en première colonne ; devis : pas d'identifiant, une colonne de moins
   const colonnes = contrat ? 6 : 5;
-  const [pn, accessoire, taxe, frais] = [q.PrimeNetteHorsFga ?? q.PrimeNette, q.Accessoire, q.TaxeEnregistrement, q.FraisGestion]
-    .map((v) => Math.round(Number(v) || 0));
-  const ttc = Math.round(Number(q.PrimeTtc) || 0);
-  const somme = pn + accessoire + taxe + frais;
-  const alerte = ttcRetombe(ttc, somme, { idProduit: 8 }) ? '' : `
+  const { colonnes: montants, ttc, somme } = montantsFacture(q, { idProduit, nsia });
+  const lignesMontants = [...montants, ['PRIME TTC', ttc]];
+  // Largeurs : prime TTC et frais de gestion plus larges
+  const poids = lignesMontants.map(([libelle]) => ({ 'PRIME TTC': 1.4, 'FRAIS DE GESTION': 1.45 }[libelle] || 1));
+  const totalPoids = poids.reduce((a, b) => a + b, 0);
+  const alerte = ttcRetombe(ttc, somme, { idProduit, nsia }) ? '' : `
     <div class="alerte-ecart no-print"><strong>Écart sur la prime TTC.</strong> Prime TTC enregistrée : ${f(ttc)} FCFA,
       somme des primes imprimées : ${f(somme)} FCFA. Vérifiez la quittance avant de transmettre la facture.
       <em>(Ce bandeau n'apparaît pas à l'impression.)</em></div>`;
-  const jour = new Date(`${String(q.DateEmission || new Date().toISOString()).slice(0, 10)}T00:00:00`);
+  const jour = new Date(`${String(dateFait || q.DateEmission || new Date().toISOString()).slice(0, 10)}T00:00:00`);
   const mois = jour.toLocaleDateString('fr-FR', { month: 'long' });
   const fait = Number.isNaN(jour.getTime()) ? ''
     : `${String(jour.getDate()).padStart(2, '0')} ${mois.charAt(0).toUpperCase()}${mois.slice(1)} ${jour.getFullYear()}`;
@@ -3031,18 +2907,14 @@ export const buildFacturePrimeRc = (q, { contrat = true } = {}) => {
       <tr><td class="pers" colspan="${colonnes - 3}">${souscripteur}</td><td class="pers" colspan="3">${assure}</td></tr>
       <tr>${contrat ? '<th>Id. Police</th>' : ''}<th>${contrat ? 'N° Police' : 'N° Devis'}</th><th>Effet</th><th>N° Acte</th><th>Effet Acte</th><th>Expiration</th></tr>
       <tr>${contrat ? `<td class="v">${e(q.IdContrat ?? '')}</td>` : ''}<td class="v">${e((contrat ? q.NumeroPolice : q.NumeroDevis) || '')}</td>
-        <td class="v">${e(dateCourte(q.DateEffet))}</td><td class="v">${e(acte)}</td><td class="v">${e(dateCourte(q.DateEffet))}</td>
+        <td class="v">${e(dateCourte(effetPolice || q.DateEffet))}</td><td class="v">${e(acte)}</td><td class="v">${e(dateCourte(q.DateEffet))}</td>
         <td class="v">${e(dateCourte(q.DateExpiration))}</td></tr>
       <tr><td class="blanc" colspan="${colonnes}"></td></tr>
     </table>
-    <table class="fp-table fp-montants${frais ? ' cinq' : ''}">
-      ${frais ? `
-      <colgroup><col style="width:18%"/><col style="width:18%"/><col style="width:15%"/><col style="width:26%"/><col style="width:23%"/></colgroup>
-      <tr><th>PRIME NETTE</th><th>ACCESSOIRE</th><th>TAXES</th><th>FRAIS DE GESTION</th><th>PRIME TTC</th></tr>
-      <tr><td class="v">${f(pn)}</td><td class="v">${f(accessoire)}</td><td class="v">${f(taxe)}</td><td class="v">${f(frais)}</td><td class="v">${f(ttc)}</td></tr>` : `
-      <colgroup><col style="width:21%"/><col style="width:22%"/><col style="width:25%"/><col style="width:32%"/></colgroup>
-      <tr><th>PRIME NETTE</th><th>ACCESSOIRE</th><th>TAXES</th><th>PRIME TTC</th></tr>
-      <tr><td class="v">${f(pn)}</td><td class="v">${f(accessoire)}</td><td class="v">${f(taxe)}</td><td class="v">${f(ttc)}</td></tr>`}
+    <table class="fp-table fp-montants${lignesMontants.length > 4 ? ' serre' : ''}">
+      <colgroup>${poids.map((p) => `<col style="width:${((p / totalPoids) * 100).toFixed(2)}%"/>`).join('')}</colgroup>
+      <tr>${lignesMontants.map(([libelle]) => `<th>${libelle}</th>`).join('')}</tr>
+      <tr>${lignesMontants.map(([, montant]) => `<td class="v">${f(montant)}</td>`).join('')}</tr>
     </table>
     <div class="fp-texte">En votre aimable règlement par chèque à l'ordre de <b>${e(compagnie)}</b> ou par tout règlement la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
     <div class="fp-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
@@ -3051,21 +2923,98 @@ export const buildFacturePrimeRc = (q, { contrat = true } = {}) => {
   </div>`;
 };
 
-/** Facture de prime d'un contrat RC, ou facture proforma d'un devis RC, au modèle OREOLE. */
-export const printFacturePrimeRc = async (quote) => {
+/** Facture de prime d'un contrat, ou facture proforma d'un devis, au modèle OREOLE (toutes branches sauf MRP). */
+export const printFacturePrime = async (quote) => {
   if (!quote) return;
   const contrat = estImpressionContrat(quote);
   const fenetre = ouvrirApercuImpression();
   if (fenetre) fenetre.document.write('<p style="font-family:Arial;padding:20px;">Préparation de la facture…</p>');
   try {
+    // Quittance du contrat ou du devis, quelle que soit la branche
     const q = await impressionRcApi.get(contrat
       ? { idcontrat: quote.raw?.idcontrat || quote.iddevis || quote.id }
       : { iddevis: quote.iddevis || quote.id });
     if (!q.IdDevis && !q.IdContrat) throw new Error('Quittance introuvable.');
+    const idProduit = idProduitImpression(quote) || (/AUTOMOBILE/i.test(q.LibelleProduit || '') ? 1 : null);
     const numero = contrat ? (q.NumeroFacture || q.NumeroPolice) : q.NumeroDevis;
-    openPrintWindow(`${contrat ? 'Facture de prime' : 'Devis'} ${numero || ''}`.trim(), buildFacturePrimeRc(q, { contrat }), fenetre);
+    openPrintWindow(`${contrat ? 'Facture de prime' : 'Devis'} ${numero || ''}`.trim(), buildFacturePrime(q, {
+      contrat,
+      idProduit,
+      flotte: Boolean(quote.flotte ?? quote.raw?.flotte),
+      nsia: /NSIA/i.test(q.RaisonSociale || ''),
+      // Avenant d'incorporation : « Fait à » porte la date d'incorporation (demande du 2026-11-03)
+      dateFait: estAvenantIncorporation(quote) ? q.DateEffet : null,
+    }), fenetre);
   } catch (err) {
-    console.error('Erreur facture RC :', err);
+    console.error('Erreur facture :', err);
+    if (fenetre) {
+      fenetre.document.open();
+      fenetre.document.write('<p style="font-family:Arial;padding:20px;color:#b91c1c;">Impossible de préparer la facture. Veuillez réessayer.</p>');
+      fenetre.document.close();
+    }
+  }
+};
+
+/**
+ * Facture Oréole MINENE (demande du 2026-12-03 : « ajoute cette facture à minéné avec le nom facture oréole ») : modèle
+ * OREOLE ci-dessus, montants du package MINENE (Santé, IA et RC chef de famille), les mêmes que la Facture MINENE : état
+ * des cotisations de la police (familles de la période), forfaits IA et RC par adhérent ; frais de gestion des forfaits
+ * IA et RC. Devis ({ iddevis }) ou police Santé ({ idcontrat }).
+ */
+export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
+  const fenetre = ouvrirApercuImpression();
+  if (fenetre) fenetre.document.write('<p style="font-family:Arial;padding:20px;">Préparation de la facture…</p>');
+  try {
+    const contrat = Boolean(idcontrat);
+    const q = await impressionRcApi.get(contrat ? { idcontrat } : { iddevis });
+    const idDevis = Number(q.IdDevis || iddevis) || 0;
+    const bordereau = await impressionSanteApi.bordereau(idDevis, contrat ? { idcontrat, document: 'facture' } : {});
+    const etat = bordereau?.Etat;
+    if (!etat?.Familles?.length) {
+      if (fenetre) {
+        fenetre.document.open();
+        fenetre.document.write('<p style="font-family:Arial;padding:20px;">La Facture Oréole MINENE ne concerne que les devis et polices MINENE SANTÉ dont les adhérents sont enregistrés.</p>');
+        fenetre.document.close();
+      }
+      return;
+    }
+    const familles = etat.Familles;
+    const somme = (cle) => familles.reduce((s, f) => s + (Number(f[cle]) || 0), 0);
+    const forfaits = (cle) => familles.length * ((Number(etat.Forfaits?.Ia?.[cle]) || 0) + (Number(etat.Forfaits?.Rc?.[cle]) || 0));
+    const ttc = Math.round(somme('PrimeTotaleTtc'));
+    // Santé : primes enregistrées de la police (devis, ou contrat et avenants de la période) quand la TTC Santé de l'état
+    // est la leur ; sinon (devis à réenregistrer) détail recalculé des familles, taxe = TTC - prime nette - accessoire
+    const recap = bordereau.Recap || {};
+    const ttcSante = Math.round(somme('PrimeTtcSante'));
+    const sante = Math.abs(ttcSante - Math.round(Number(recap.PrimeTtc) || 0)) <= 1
+      ? { pn: Number(recap.PrimeNette) || 0, acc: Number(recap.Accessoire) || 0, taxe: Number(recap.Taxe) || 0, frais: Number(recap.FraisGestion) || 0 }
+      : { pn: somme('PrimeNette'), acc: somme('Accessoire'), taxe: ttcSante - somme('PrimeNette') - somme('Accessoire'), frais: 0 };
+    const primeNette = Math.round(sante.pn + forfaits('PrimeNette'));
+    const accessoire = Math.round(sante.acc + forfaits('Accessoire'));
+    const taxe = Math.round(sante.taxe + forfaits('Taxe'));
+    const frais = Math.round(sante.frais + forfaits('FraisGestion'));
+    // Avenant de la période (incorporation, modification) : effet de la police, effet de l'acte et « Fait à » à sa date
+    const jour = (v) => String(v || '').slice(0, 10);
+    const avenant = contrat && jour(etat.DateEffet) && jour(q.DateEffet) && jour(q.DateEffet) !== jour(etat.DateEffet);
+    const numero = contrat ? (q.NumeroFacture || q.NumeroPolice) : q.NumeroDevis;
+    openPrintWindow(`Facture Oreole ${numero || ''}`.trim(), buildFacturePrime({
+      ...q,
+      PrimeNette: primeNette,
+      PrimeNetteHorsFga: primeNette,
+      Accessoire: accessoire,
+      TaxeEnregistrement: taxe,
+      FraisGestion: frais,
+      PrimeTtc: ttc,
+      DateExpiration: etat.DateExpiration || q.DateExpiration,
+    }, {
+      contrat,
+      idProduit: 5,
+      objet: 'ASSURANCE MINENE SANTE - SANTE, IA ET RC CHEF DE FAMILLE',
+      effetPolice: etat.DateEffet,
+      dateFait: avenant ? q.DateEffet : null,
+    }), fenetre);
+  } catch (err) {
+    console.error('Erreur Facture Oréole MINENE :', err);
     if (fenetre) {
       fenetre.document.open();
       fenetre.document.write('<p style="font-family:Arial;padding:20px;color:#b91c1c;">Impossible de préparer la facture. Veuillez réessayer.</p>');
@@ -3912,7 +3861,8 @@ export const printRecuReglementCommun = async (idencaissement, fenetre = null) =
   }
 };
 
-// --- GABARIT B : IA / VOYAGE / TRANSPORT / SANTE (facture simple à blocs) ---
+// --- Facture de la Multirisque Professionnelle (facture simple à blocs), gardée telle quelle le 2026-12-03 : les autres
+// branches impriment la facture OREOLE (printFacturePrime) ---
 const buildSimpleFacture = (quote) => {
   const branche = String(quote.branche || quote.produit || '').toLowerCase();
   const isIa = branche.includes('ia') || branche.includes('accident');
@@ -3980,115 +3930,7 @@ const buildSimpleFacture = (quote) => {
   `;
 };
 
-// --- GABARIT C : MRH (proposition d'assurance habitation) ---
 export const estDevisMrh = (quote) => /mrh|habit/i.test(String(quote?.branche || quote?.produit || ''));
-
-// Lignes du tableau des garanties, comme URANUS : garanties souscrites cumulées sur les maisons
-// (garantiesouscritedevis), capitaux et franchises du résumé financier (saisis par maison : une
-// valeur différente d'une maison à l'autre est listée « a / b »)
-const lignesGarantiesMrh = (garanties, resume) => {
-  const parGarantie = {};
-  (resume?.sous_garanties_acquises || []).forEach((g) => {
-    (parGarantie[g.id_sous_garantie] = parGarantie[g.id_sous_garantie] || []).push(g);
-  });
-  const valeurs = (liste, champ) => {
-    const vues = [...new Set(liste.map((g) => g[champ]).filter((v) => v != null && Number(v) !== 0).map(Number))];
-    return vues.length ? vues : null;
-  };
-  return (garanties || []).map((g) => {
-    const rf = parGarantie[g.idsousgarantie] || [];
-    const capitaux = valeurs(rf, 'capital') || (Number(g.capital) ? [Number(g.capital)] : null);
-    return {
-      libelle: g.libellesousgarantie,
-      capitaux,
-      franchise: valeurs(rf, 'franchise') || (g.textefranchise && g.textefranchise !== 'NEANT' ? g.textefranchise : null),
-      min_franchise: valeurs(rf, 'minfranchise'),
-      max_franchise: valeurs(rf, 'maxfranchise'),
-      taux_franchise: valeurs(rf, 'tauxfranchise'),
-      prime_annuelle: Number(g.primeannuelle) || 0,
-      prime_nette: Number(g.primenette) || 0,
-    };
-  });
-};
-
-const buildMrhFacture = (quote) => {
-  const numero = quote.numero_police_compagnie || quote.numerodevis;
-  const garanties = quote.raw?.garanties || quote.details?.garanties || [];
-  // Montant, liste de montants (un par maison) ou texte de la base
-  const montants = (v) => {
-    if (v == null || v === '' || (Array.isArray(v) && !v.length)) return '-';
-    if (Array.isArray(v)) return v.map((x) => money(x)).join(' / ');
-    return typeof v === 'number' || /^[\d.]+$/.test(String(v)) ? (Number(v) ? money(v) : '-') : String(v);
-  };
-  const dureeJours = quote.raw?.duree_terme_jours
-    ?? (quote.date_effet && quote.date_expiration
-      ? Math.round((new Date(quote.date_expiration) - new Date(quote.date_effet)) / 86400000)
-      : null);
-
-  return `
-    ${printDocHeader(quote, '')}
-    <div class="titre-mrh">
-      ${estImpressionContrat(quote) ? `
-      <div>Assurance MULTIRISQUES HABITATION</div>
-      <div>Proposition ${(quote.compagnie || 'NSIA CI')}</div>` : `
-      <div><b>${titreDevis(quote.numerodevis)}</b></div>
-      <div>Assurance MULTIRISQUES HABITATION - ${(quote.compagnie || 'NSIA CI')}</div>`}
-    </div>
-
-    <div class="ligne-identifiants">
-      N° CLIENT : ${quote.client_id || '-'} &nbsp;|&nbsp; Id. POLICE : ${quote.iddevis} &nbsp;|&nbsp; N° DEVIS : ${numero}
-    </div>
-
-    <table class="bloc-libre">
-      <tr>
-        <td><strong>SOUSCRIPTEUR:</strong> ${(quote.souscripteur || quote.client_nom || '').toUpperCase()}</td>
-        <td><strong>ADRESSE:</strong> ${quote.raw?.adresse || '-'}</td>
-      </tr>
-      <tr>
-        <td><strong>ASSURE:</strong> ${(quote.nomassure || quote.client_nom || '').toUpperCase()}</td>
-        <td><strong>DATE NAISSANCE:</strong> ${quote.raw?.date_naissance_assure ? formatFrDate(quote.raw.date_naissance_assure) : '-'}</td>
-      </tr>
-    </table>
-
-    <div class="ligne-dates">
-      Du: ${formatFrDate(quote.date_effet)} &nbsp;&nbsp; au ${formatFrDate(quote.date_expiration)} à minuit &nbsp;&nbsp; Durée: ${dureeJours ?? '-'} Jours
-    </div>
-
-    <table class="tableau-garanties">
-      <tr class="ligne-labels">
-        <td>Garantie</td><td>Capitaux</td><td>Franchise</td><td>Min Franchise</td><td>Max Franchise</td><td>Taux Frch (%)</td><td>Prime Annuelle</td><td>Prime Nette</td>
-      </tr>
-      ${garanties.length > 0
-        ? garanties.map((g) => `
-          <tr>
-            <td>${g.libelle || g.nom || '-'}</td>
-            <td>${montants(g.capitaux || g.capital)}</td>
-            <td>${montants(g.franchise)}</td>
-            <td>${montants(g.min_franchise)}</td>
-            <td>${montants(g.max_franchise)}</td>
-            <td>${Array.isArray(g.taux_franchise) ? g.taux_franchise.join(' / ') : (g.taux_franchise ?? '-')}</td>
-            <td>${g.prime_annuelle ? money(g.prime_annuelle) : '-'}</td>
-            <td>${g.prime_nette ? money(g.prime_nette) : '-'}</td>
-          </tr>`).join('')
-        : '<tr><td colspan="8" style="text-align:center;color:#94a3b8;">Aucune garantie enregistrée pour ce devis</td></tr>'}
-    </table>
-
-    <table class="recap-vertical">
-      <tr><td class="label">PRIME NETTE</td><td>: ${money(quote.prime_nette)} FCFA</td></tr>
-      <tr><td class="label">TAXES</td><td>: ${money(quote.taxes)} FCFA</td></tr>
-      <tr><td class="label">ACCESSOIRE</td><td>: ${money(quote.accessoires)} FCFA</td></tr>
-      <tr class="ligne-total"><td class="label">PRIME TTC</td><td>: ${money(quote.prime_totale)} FCFA</td></tr>
-      <tr class="ligne-total"><td class="label">NET A PAYER</td><td>: ${money(quote.prime_totale)} FCFA</td></tr>
-    </table>
-
-    <div class="mention-courte">
-      Cette offre n'est qu'une proposition d'assurance. Elle n'engage en rien la compagnie et a une durée de validité
-      d'un (1) mois à compter de sa date d'émission.
-    </div>
-
-    ${printDocFooter(false)}
-  `;
-};
 
 const PRINT_STYLES = `
   /* Marge d'impression à 0 : le navigateur n'a plus de place pour ses en-têtes/pieds de page
@@ -4229,7 +4071,7 @@ const PRINT_STYLES = `
   .cpn-pied-ligne img { height: 18px; }
   .cpn-pied-depuis { text-align: right; font-size: 6pt; color: #666; margin-top: -2px; }
   /* IA (Individuelle Accidents) : proposition / CP / facture, modèles URANUS */
-  .ia, .iaf { font-family: 'Arial Narrow', Arial, Helvetica, sans-serif; font-size: 10pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+  .ia { font-family: 'Arial Narrow', Arial, Helvetica, sans-serif; font-size: 10pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
   .ia-logo { width: 150px; display: block; margin-bottom: 10px; }
   .ia-titre { text-align: center; font-weight: 700; font-size: 13pt; margin: 6px 0 14px; }
   .ia-refs { display: flex; gap: 6px; margin-top: 8px; }
@@ -4263,18 +4105,6 @@ const PRINT_STYLES = `
   table.ia-montants td + td { text-align: right; }
   .ia-fait { text-align: center; font-weight: 700; font-size: 9.5pt; margin: 24px 0 26px; }
   .ia-signatures { display: flex; justify-content: space-between; font-weight: 700; font-size: 9.5pt; }
-  .iaf-rubrique { display: inline-block; min-width: 200px; margin-top: 18px; padding: 4px; border: 1px solid #000; border-radius: 4px; color: #204DA0; font-weight: 700; font-size: 9pt; }
-  .iaf-ligne { display: flex; gap: 0; margin-top: 4px; }
-  .iaf-l { width: 30%; border: 1px solid #000; border-radius: 4px; padding: 4px; font-size: 9pt; font-weight: 700; }
-  .iaf-v { width: 60%; border: 1px solid #000; border-radius: 4px; padding: 4px; font-size: 10pt; }
-  table.iaf-assures { width: 100%; border-collapse: collapse; border: 1px solid #000; margin-top: 8px; }
-  table.iaf-assures td { font-size: 7pt; text-align: center; padding: 2px 3px; border-bottom: 1px solid #000; border-right: 1px solid #000; height: 12px; }
-  table.iaf-assures tr.iaf-entete td, table.iaf-assures tr.iaf-ad td { background: #D8D8D8; font-weight: 700; }
-  table.iaf-assures tr.iaf-ad td:first-child { background: #fff; }
-  .iaf-detail { margin-top: 4px; border: 1px solid #000; border-radius: 4px; padding: 4px; font-size: 9pt; font-weight: 700; line-height: 1.8; }
-  .iaf-cima { margin: 14px 0 0 60px; border: 1px solid #000; padding: 4px; font-size: 9pt; text-align: justify; break-inside: avoid; }
-  .iaf-fait { text-align: right; font-size: 10pt; margin-top: 10px; }
-  .iaf-signatures { display: flex; justify-content: space-between; margin: 45px 60px 0; font-weight: 700; font-size: 9pt; text-decoration: underline; }
   .iaa-corps { margin: 12px 36px 0; }
   .iaa-bandeau { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: #74747b; border-radius: 3px; }
   .iaa-bandeau-titre { font-size: 11pt; font-weight: 700; color: #fff; text-transform: uppercase; }
@@ -4296,25 +4126,6 @@ const PRINT_STYLES = `
   .iaa-vide { padding: 6px 4px; text-align: center; font-size: 8pt; color: #777; }
   .alerte-ecart { border: 2px solid #dc2626; background: #fef2f2; color: #7f1d1d; padding: 8px 12px; margin-bottom: 12px; font-size: 9pt; border-radius: 4px; }
   .facture-montants td { white-space: nowrap; }
-  /* Facture proforma Auto : mise à l'échelle pour occuper la page A4 (le gabarit
-     partagé est calibré pour des documents plus denses) */
-  .facture-auto .facture-header { margin-bottom: 26px; }
-  .facture-auto .header-logo-oreole { height: 62px; }
-  .facture-auto .header-logo-compagnie { height: 54px; }
-  .facture-auto .facture-title { font-size: 15pt; margin-bottom: 10px; }
-  .facture-auto .sous-titre { font-size: 11.5pt; margin-bottom: 22px; }
-  .facture-auto table.cadre-unique { margin-bottom: 30px; }
-  .facture-auto table.cadre-unique td { font-size: 10.5pt; padding: 11px 8px; }
-  .facture-auto .ligne-compagnie { font-size: 11pt !important; }
-  .facture-auto .ligne-labels td { font-size: 9pt; padding: 9px 6px; }
-  .facture-auto .facture-montants td { font-size: 11.5pt; padding: 14px 6px; }
-  .facture-auto .texte-politesse { font-size: 10.5pt; margin: 12px 0; line-height: 1.6; }
-  .facture-auto .bloc-signature-droite { font-size: 10.5pt; margin-top: 44px; }
-  .facture-auto .bloc-signature-droite > div + div { margin-top: 70px !important; }
-  .facture-auto .facture-footer { margin-top: 90px; }
-  .facture-auto .barcode-svg { height: 56px; }
-  .facture-auto .barcode-ref { font-size: 9pt; }
-  .facture-auto .footer-logo-oreole { height: 30px; }
   .barcode-svg { display: block; }
   .cp-signatures { margin-top: 36px; padding: 0 20px; min-height: 90px; }
   @media print {
@@ -4350,67 +4161,16 @@ const openPrintWindow = (title, bodyHtml, targetWindow = null) => {
 };
 
 /**
- * Ouvre une fenêtre d'impression dédiée pour un devis, avec la mise en page
- * fidèle aux 3 gabarits URANUS (Auto / IA-Voyage-Transport-Santé / MRH),
- * logos OREOLE + compagnie et code-barres (Auto uniquement, comme dans les
- * documents sources).
+ * Facture proforma d'un devis ou facture de prime d'un contrat : modèle OREOLE pour toutes les branches
+ * (printFacturePrime, FACTURE-OREOLE.pdf du 2026-12-03) ; la Multirisque Professionnelle garde son gabarit.
  */
 export const printQuoteFacture = (quote) => {
   if (!quote) return;
-  if (estDevisIa(quote)) {
-    return imprimerDocumentIa(quote, `Devis ${quote.numerodevis || ''}`.trim(), buildFactureIa);
-  }
-  // RC (devis et contrat) : facture de prime au modèle OREOLE
-  if (estDevisRc(quote)) return printFacturePrimeRc(quote);
-  // Devis Voyage : numéro d'attestation et adresses lus sur le devis (absents de la liste des devis)
-  if (estDevisVoyage(quote) && !quote.confirme && (quote.iddevis || quote.id)) {
-    const fenetre = ouvrirApercuImpression();
-    impressionVoyageApi.get(quote.iddevis || quote.id)
-      .then(({ quittance: q, voyage }) => ({
-        ...quote,
-        raw: {
-          ...(quote.raw || {}),
-          numero_attestation: voyage?.Complement?.NumeroAttestation || '',
-          adresse: q.AdresseClient || voyage?.Client?.Adresse || '',
-          adresse_assure: q.AdresseAssure || voyage?.Assure?.Adresse || '',
-        },
-        nomassure: q.NomAssure || quote.nomassure,
-        souscripteur: q.NomClient || quote.souscripteur,
-      }))
-      .catch(() => quote)
-      .then((devis) => openPrintWindow(`Devis ${devis.numerodevis || ''}`.trim(), buildSimpleFacture(devis), fenetre));
+  if (estDevisMrp(quote)) {
+    openPrintWindow(`${estImpressionContrat(quote) ? 'Facture' : 'Devis'} ${quote.numerodevis || ''}`.trim(), buildSimpleFacture(quote));
     return;
   }
-  // Devis MRH : garanties souscrites, capitaux/franchises, adresse et date de naissance lus sur le devis
-  if (estDevisMrh(quote) && !quote.confirme && (quote.iddevis || quote.id)) {
-    const fenetre = ouvrirApercuImpression();
-    impressionMrhApi.get(quote.iddevis || quote.id)
-      .then(({ quittance: q, garanties, resume }) => ({
-        ...quote,
-        raw: {
-          ...(quote.raw || {}),
-          adresse: q.AdresseClient || quote.raw?.adresse || '',
-          date_naissance_assure: q.DateNaissanceAssure || quote.raw?.date_naissance_assure || null,
-          duree_terme_jours: q.Duree ?? quote.raw?.duree_terme_jours,
-          garanties: lignesGarantiesMrh(garanties, resume),
-        },
-        nomassure: q.NomAssure || quote.nomassure,
-        souscripteur: q.NomClient || quote.souscripteur,
-      }))
-      .catch(() => quote)
-      .then((devis) => openPrintWindow(`Devis ${devis.numerodevis || ''}`.trim(), buildMrhFacture(devis), fenetre));
-    return;
-  }
-  const branche = String(quote.branche || quote.produit || '').toLowerCase();
-  let bodyHtml;
-  if (branche.includes('auto')) {
-    bodyHtml = buildAutoFacture(quote);
-  } else if (branche.includes('mrh') || branche.includes('habit')) {
-    bodyHtml = buildMrhFacture(quote);
-  } else {
-    bodyHtml = buildSimpleFacture(quote);
-  }
-  openPrintWindow(`${estImpressionContrat(quote) ? 'Facture' : 'Devis'} ${quote.numerodevis || ''}`.trim(), bodyHtml);
+  printFacturePrime(quote);
 };
 
 /**

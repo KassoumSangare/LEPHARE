@@ -465,13 +465,14 @@ def _vehicules_flotte(cursor, contrat, ids=None, cle=None):
         SELECT dd.{t['detail_pk']}, dd.matricule, m.libellemarque, dd.modelevehicule,
                tv.libelletype, dd.puissancefiscale, dd.chargeutile, se.libelle,
                dd.valeurneuve, dd.valeurvenale, dd.nombreplace,
-               tr.idtarif, tr.libelle, cat.codecategorie, cat.libellecategorie, dd.{t['cle']}
+               tr.idtarif, tr.libelle, cat.codecategorie, cat.libellecategorie, dd.{t['cle']}, o.libelleoffre
         FROM {t['detail']} dd
         LEFT JOIN stdmarque m ON m.idmarque = dd.idmarque
         LEFT JOIN stdtypevehicule tv ON tv.id = dd.idtypevehicule
         LEFT JOIN stdenergie se ON {t['energie']}
         LEFT JOIN stdtarif tr ON tr.idtarif = dd.idtarif
         LEFT JOIN stdcategorie cat ON cat.idcategorie = tr.idcategorie
+        LEFT JOIN stdoffre o ON o.idoffre = dd.idoffre
         WHERE {filtre}
         ORDER BY cat.codecategorie, tr.idtarif, dd.{t['detail_pk']}
         """,
@@ -495,10 +496,11 @@ def _vehicules_flotte(cursor, contrat, ids=None, cle=None):
             "code_categorie": code_categorie,
             "categorie": categorie,
             "piece": piece,
+            "offre": (offre or "").strip() or None,
             "garanties": [],
         }
         for (iddetail, matricule, marque, modele, type_vehicule, puissance, charge, energie,
-             neuve, venale, places, idtarif, tarif, code_categorie, categorie, piece) in cursor.fetchall()
+             neuve, venale, places, idtarif, tarif, code_categorie, categorie, piece, offre) in cursor.fetchall()
     ]
     cursor.execute(
         f"""
@@ -589,6 +591,53 @@ def vehicules_conditions_particulieres_flotte(pk, contrat=False):
         for v in nouveaux:
             v["incorpore"] = True
         return _numeroter(flotte + nouveaux)
+
+
+def vehicules_assures_flotte(pk):
+    """
+    Véhicules assurés par la police d'une flotte automobile, pour la fiche du contrat (demande du 2026-12-03 : « suite à
+    une incorporation la liste des véhicules de la flotte est mise à jour avec le nouveau véhicule ») : ceux de la période
+    du contrat (contrat de base et avenants émis : incorporations comprises, retirés écartés, comme les Conditions
+    Particulières), du contrat de base aux véhicules incorporés, chacun avec l'avenant qui l'a ajouté ou modifié.
+    Les incorporations encore en devis (non confirmées, donc non assurées) sont données à part.
+    """
+    with connection.cursor() as cursor:
+        periode = periode_contrat(cursor, pk)
+        if periode:
+            vehicules = _vehicules_flotte(cursor, True, objets_periode(cursor, periode))
+            mouvements = {m["IdContrat"]: m for m in periode["Mouvements"]}
+        else:
+            vehicules, mouvements = _vehicules_flotte(cursor, True, cle=pk), {}
+        for v in vehicules:
+            mouvement = mouvements.get(v["piece"])
+            v["incorpore"] = bool(mouvement and mouvement["Avenant"] == "INC")
+            v["mouvement"] = {
+                "Avenant": mouvement["Avenant"], "Libelle": mouvement["LibelleAvenant"],
+                "NumeroAvenant": mouvement["NumeroAvenant"], "DateEffet": mouvement["DateEffet"],
+            } if mouvement else None
+            del v["garanties"]
+        en_cours = []
+        if periode:
+            cursor.execute(
+                """SELECT d.iddevis, d.numerodevis, d.dateeffet::date,
+                          ARRAY(SELECT TRIM(x.matricule) FROM stddevisdetail x WHERE x.iddevis = d.iddevis ORDER BY x.iddevisdetail)
+                   FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant
+                   WHERE a.codeavenant = 'INC' AND d.idoldhist = %s
+                     AND NOT COALESCE(d.confirme, FALSE) AND NOT COALESCE(d.archive, FALSE)
+                     AND EXISTS (SELECT 1 FROM stddevisdetail x WHERE x.iddevis = d.iddevis)
+                   ORDER BY d.iddevis""",
+                [periode["IdDevisBase"]],
+            )
+            en_cours = [{"IdDevis": iddevis, "NumeroDevis": numero, "DateEffet": effet.isoformat() if effet else None,
+                         "Vehicules": [m for m in matricules if m]}
+                        for iddevis, numero, effet, matricules in cursor.fetchall()]
+    return {
+        "NumeroPolice": periode["NumeroPolice"] if periode else None,
+        "DateEffet": periode["DateEffet"] if periode else None,
+        "DateExpiration": periode["DateExpiration"] if periode else None,
+        "Vehicules": sorted(_numeroter(vehicules), key=lambda v: v["rang"]),
+        "IncorporationsEnCours": en_cours,
+    }
 
 
 def donnees_conditions_particulieres(objet, contrat=False):
@@ -1236,6 +1285,12 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
         """Véhicules et garanties d'une flotte (voir vehicules_conditions_particulieres_flotte)."""
         contrat = cast(Contrat, self.get_object())
         return Response(vehicules_conditions_particulieres_flotte(contrat.pk, contrat=True), status=status.HTTP_200_OK)
+
+    @action(detail=True, methods=["get"], url_path="vehicules")
+    def vehicules(self, request, pk=None):
+        """Véhicules assurés par la police d'une flotte, pour la fiche du contrat (voir vehicules_assures_flotte)."""
+        contrat = cast(Contrat, self.get_object())
+        return Response(vehicules_assures_flotte(contrat.pk), status=status.HTTP_200_OK)
 
     @action(detail=True, methods=["get"], url_path="releve-compte")
     def releve_compte(self, request, pk=None):

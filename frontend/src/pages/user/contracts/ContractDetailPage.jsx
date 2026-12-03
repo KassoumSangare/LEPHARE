@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import BlocOreole from './BlocOreole';
 import BlocMinene from './BlocMinene';
+import VehiculesFlotte from './VehiculesFlotte';
 import BlocApporteursAffaire from '../../../components/apporteurs/BlocApporteursAffaire';
 import { imprimerOreole } from '../../../utils/impressionsOreole';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
@@ -441,6 +442,9 @@ export const ContractDetailPage = () => {
           </div>
         </div>
       </div>
+
+      {/* Flotte Auto : véhicules assurés par la police, à jour des incorporations et des retraits */}
+      {id && contract.branche === 'Auto' && contract.raw?.flotte && <VehiculesFlotte idContrat={id} />}
 
       {/* SECTION 2 : Décompte Financier & Documents (Conformes exactement aux captures d'écran) */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem' }}>

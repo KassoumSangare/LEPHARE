@@ -17,6 +17,7 @@ import {
   printBordereauTransport,
   libelleDocumentDommages,
   printDocumentDevisDommages,
+  printFactureOreoleMinene,
 } from '../../../utils/exportUtils';
 import { imprimerDocumentSante } from '../../../utils/impressionsSante';
 import { formatDate } from '../../../utils/dateUtils';
@@ -964,6 +965,18 @@ export const ViewQuoteModal = ({
                   >
                     <FileText size={15} />
                     <span>Imprimer Facture MINENE</span>
+                  </button>
+                )}
+                {santeMinene && (
+                  <button
+                    type="button"
+                    className="btn btn-secondary"
+                    onClick={() => printFactureOreoleMinene({ iddevis: idDevisBase })}
+                    title="Facture Oréole (proforma) : Santé, Individuelle Accidents et RC chef de famille, au modèle de facture OREOLE - enregistrable en PDF"
+                    style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+                  >
+                    <FileText size={15} />
+                    <span>Imprimer Facture Oréole</span>
                   </button>
                 )}
                 {santeMinene && devisRenouvellement && (

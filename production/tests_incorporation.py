@@ -1,7 +1,9 @@
 from datetime import date
+from unittest import mock
 
 from django.test import SimpleTestCase
 
+from . import views
 from .incorporation import ErreurRenouvellement, _cle_immatriculation, _verifier_periode, _verifier_periode_devis
 
 
@@ -45,3 +47,48 @@ class IncorporationPeriodeTests(SimpleTestCase):
     def test_immatriculation_comparee_sans_espaces_ni_tirets(self):
         self.assertEqual(_cle_immatriculation(" 5267 ja-01 "), _cle_immatriculation("5267JA01"))
         self.assertNotEqual(_cle_immatriculation("5267JA01"), _cle_immatriculation("5267JA02"))
+
+
+class VehiculesAssuresFlotteTests(SimpleTestCase):
+    """Fiche d'un contrat flotte (demande du 2026-12-03) : le véhicule incorporé figure dans la liste de la flotte."""
+
+    def lire(self, vehicules, mouvements, en_cours):
+        periode = {"NumeroPolice": "P1", "DateEffet": "2026-01-01", "DateExpiration": "2026-12-31", "IdDevisBase": 10,
+                   "Mouvements": mouvements}
+        curseur = mock.MagicMock()
+        curseur.fetchall.return_value = en_cours
+        connexion = mock.MagicMock()
+        connexion.cursor.return_value.__enter__.return_value = curseur
+        with mock.patch.object(views, "connection", connexion),                 mock.patch.object(views, "periode_contrat", return_value=periode),                 mock.patch.object(views, "objets_periode", return_value=[v["id"] for v in vehicules]),                 mock.patch.object(views, "_vehicules_flotte", return_value=vehicules):
+            return views.vehicules_assures_flotte(1)
+
+    @staticmethod
+    def vehicule(identifiant, piece, matricule):
+        return {"id": identifiant, "immatriculation": matricule, "piece": piece, "code_categorie": "201", "id_tarif": 1,
+                "garanties": [{"id_garantie": 1}]}
+
+    def test_vehicule_incorpore_ajoute_en_fin_de_liste(self):
+        incorporation = {"IdContrat": 2, "Avenant": "INC", "LibelleAvenant": "INCORPORATION", "NumeroAvenant": "1",
+                         "DateEffet": "2026-06-01"}
+        r = self.lire([self.vehicule(11, 1, "AA1"), self.vehicule(5, 2, "BB2"), self.vehicule(12, 1, "CC3")],
+                      [incorporation], [])
+        self.assertEqual([v["immatriculation"] for v in r["Vehicules"]], ["AA1", "CC3", "BB2"])
+        self.assertEqual([v["rang"] for v in r["Vehicules"]], [1, 2, 3])
+        self.assertEqual([v["incorpore"] for v in r["Vehicules"]], [False, False, True])
+        self.assertIsNone(r["Vehicules"][0]["mouvement"])
+        self.assertEqual(r["Vehicules"][2]["mouvement"]["DateEffet"], "2026-06-01")
+        self.assertNotIn("garanties", r["Vehicules"][0])
+        self.assertEqual(r["IncorporationsEnCours"], [])
+
+    def test_incorporation_en_devis_donnee_a_part(self):
+        r = self.lire([self.vehicule(11, 1, "AA1")], [], [(30, "D30", date(2026, 9, 1), ["DD4", ""])])
+        self.assertEqual(len(r["Vehicules"]), 1)
+        self.assertEqual(r["IncorporationsEnCours"],
+                         [{"IdDevis": 30, "NumeroDevis": "D30", "DateEffet": "2026-09-01", "Vehicules": ["DD4"]}])
+
+    def test_autre_avenant_garde_son_libelle(self):
+        changement = {"IdContrat": 3, "Avenant": "CHI", "LibelleAvenant": "CHANGEMENT D'IMMATRICULATION",
+                      "NumeroAvenant": "2", "DateEffet": "2026-03-01"}
+        r = self.lire([self.vehicule(11, 3, "AA9")], [changement], [])
+        self.assertFalse(r["Vehicules"][0]["incorpore"])
+        self.assertEqual(r["Vehicules"][0]["mouvement"]["Avenant"], "CHI")

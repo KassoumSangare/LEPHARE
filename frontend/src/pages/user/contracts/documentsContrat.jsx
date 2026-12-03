@@ -1,7 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Paperclip } from 'lucide-react';
 import { contractApi, dommagesApi } from '../../../api/endpoints';
-import { printContratFacture, printContratConditionsParticulieres, estDevisVoyage, estDevisDommages, printCotationDommagesContrat, printPieceDommages } from '../../../utils/exportUtils';
+import { printContratFacture, printContratConditionsParticulieres, estDevisVoyage, estDevisDommages, printCotationDommagesContrat, printPieceDommages, printFactureOreoleMinene } from '../../../utils/exportUtils';
 import { estDevisSante, imprimerDocumentSante } from '../../../utils/impressionsSante';
 import { estAvenantPolice, imprimerAvenantPolice } from '../../../utils/impressionsAvenants';
 import { FenetrePieceJointe, usePieceJointe } from '../../../components/common/PieceJointe';
@@ -101,8 +101,9 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
       ...[['facture', 'Facture de prime'], ...documentsDommages.map((d) => [d.Id, d.Titre.charAt(0) + d.Titre.slice(1).toLowerCase()])]
         .map(([piece, libelle]) => imprimer(`piece-${piece}`, libelle, () => printPieceDommages(id, piece))),
     ] : []),
-    // Dommages : la facture de prime est celle du modèle OREOLE ci-dessus ; RC : même modèle (printFacturePrimeRc)
-    ...(!contratVoyage && !contratDommages ? [imprimer('facture', contratRc ? 'Facture de prime' : 'Facture', () => printContratFacture(contrat))] : []),
+    // Dommages : la facture de prime est celle du modèle OREOLE ci-dessus ; autres branches : même modèle (printFacturePrime),
+    // sauf la Multirisque Professionnelle qui garde sa facture (2026-12-03)
+    ...(!contratVoyage && !contratDommages ? [imprimer('facture', idProduit === 7 || contrat.branche === 'MRP' ? 'Facture' : 'Facture de prime', () => printContratFacture(contrat))] : []),
     imprimer('cp', contratVoyage ? 'Attestation d’assurance et d’assistance voyage' : 'Conditions particulières',
       () => printContratConditionsParticulieres(contrat)),
     // Santé (gabarits URANUS) : liste des assurés ; MINENE : barème et ayants droit de l'IA MINENE de la police
@@ -115,6 +116,9 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
     // MINENE (police Santé, ou IA / RC qui lui est rattachée) : facture des trois assurances, à l'en-tête du client
     ...(idContratFactureMinene ? [imprimer('facture-minene', 'Facture MINENE',
       () => imprimerDocumentSante('facture', { idcontrat: idContratFactureMinene }))] : []),
+    // Même package MINENE au modèle de facture OREOLE (demande du 2026-12-03)
+    ...(idContratFactureMinene ? [imprimer('facture-oreole', 'Facture Oréole',
+      () => printFactureOreoleMinene({ idcontrat: idContratFactureMinene }))] : []),
     // Renouvellement MINENE : courrier au modèle OREOLE (« COURRIER DE RENOUVELLEMENT_MINENE », 2026-12-01)
     ...(idContratFactureMinene && codeAvenant === 'REN' ? [imprimer('courrier-minene', 'Courrier de renouvellement',
       () => imprimerDocumentSante('courrier', { idcontrat: idContratFactureMinene }))] : []),

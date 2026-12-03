@@ -1969,6 +1969,14 @@ export const contractApi = {
   creerIncorporation: async (idContrat, donnees) => (await apiClient.post(`/incorporation/${idContrat}/`, donnees)).data,
   // Période et mode (prorata / forfaitaire) d'un devis d'incorporation ; { Incorporation: false } pour un autre devis
   lireDevisIncorporation: async (idDevis) => (await apiClient.get(`/incorporation/devis/${idDevis}/`)).data,
+  // Véhicules déjà assurés par la flotte à la date d'un devis d'incorporation (les incorporés de ce devis écartés)
+  vehiculesAssuresIncorporation: async (idDevis) => {
+    const { data } = await apiClient.get(`/devis/${idDevis}/vehicules-flotte/`);
+    return (Array.isArray(data) ? data : []).filter((v) => !v.incorpore).sort((a, b) => a.rang - b.rang);
+  },
+  // Véhicules assurés par la police d'une flotte (période du contrat : incorporations comprises, retirés écartés) et
+  // incorporations encore en devis (production/views.vehicules_assures_flotte)
+  vehiculesFlotte: async (idContrat) => (await apiClient.get(`/contrat/${idContrat}/vehicules/`)).data,
   // IA et RC MINENE rattachées à la police Santé MINENE du contrat (production/minene_connexes.py)
   getMineneConnexes: async (idContrat) => (await apiClient.get(`/minene/${idContrat}/connexes/`)).data,
   // Police Santé MINENE par son numéro (client, période, durée, IA et RC liées) ; recherche par numéro ou client
