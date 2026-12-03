@@ -183,6 +183,12 @@ export const imageSignatureCabinet = ({ hauteur = '28mm', position = 'centre' } 
   return `<img class="signature-cabinet" src="${String(adresse).replace(/"/g, '&quot;')}" alt="Signature et cachet ${nomCabinet().replace(/[<>"&]/g, '')}" `
     + `style="display:block;height:${hauteur};width:auto;max-width:100%;margin:${POSITIONS_SIGNATURE[position] || POSITIONS_SIGNATURE.centre};" />`;
 };
+/**
+ * Espace laissé sous la mention du cabinet pour la signature et le cachet apposés à la main : factures, quittances et
+ * documents contractuels (CP, conventions, avenants), que la direction signe elle-même (demande du 2026-12-03). Même
+ * hauteur que l'image qu'il remplace.
+ */
+export const espaceSignatureManuscrite = ({ hauteur = '28mm' } = {}) => `<div class="signature-manuscrite" style="height:${hauteur};"></div>`;
 
 // ------------------------------------------------------------------ compagnies
 // Logos livrés avec l'application : seulement si la compagnie n'a aucun réglage de documents

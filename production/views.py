@@ -816,17 +816,19 @@ def donnees_conditions_particulieres(objet, contrat=False):
                 }
                 for g in sorted(garanties.values(), key=lambda g: g["nature"])
             ],
+            # Montants enregistrés exacts (centimes compris, plus tronqués au franc) : le récapitulatif de la CP les met en
+            # colonnes comme la facture, pour imprimer les mêmes montants (contrôle facture / CP du 2026-12-03)
             "montants": {
-                "accessoire": int(objet.accessoire or 0),
-                "taxe": int(objet.taxe or 0),
-                "fga": int(objet.fga or 0),
-                "cedeao": int(objet.cedeao or 0),
+                "accessoire": float(objet.accessoire or 0),
+                "taxe": float(objet.taxe or 0),
+                "fga": float(objet.fga or 0),
+                "cedeao": float(objet.cedeao or 0),
                 # Frais de gestion (ADEC MINENE : 1 500 F par adhérent en IA et RC), compris dans la TTC (2026-12-01)
-                "frais_gestion": int(objet.accessoiregestionnaire or 0),
+                "frais_gestion": float(objet.accessoiregestionnaire or 0),
                 # Prime nette enregistrée (FGA et CEDEAO compris) : IA MINENE à plusieurs adhérents, dont seule la ligne
                 # principale porte les garanties
-                "prime_nette_enregistree": int(objet.primenette or 0),
-                "prime_ttc_enregistree": int(objet.primettc or 0),
+                "prime_nette_enregistree": float(objet.primenette or 0),
+                "prime_ttc_enregistree": float(objet.primettc or 0),
                 # Prime imposée : la TTC enregistrée est celle à imprimer (pas la somme recalculée des garanties)
                 "prime_imposee": bool(getattr(objet, "prime_imposee", False)),
             },

@@ -8,7 +8,7 @@
    adhérents, affiliés) et, pour un contrat, ayants droit de l'IA MINENE rattachée à la police.
    ========================================================================= */
 import { courrierRenouvellementApi, impressionSanteApi } from '../api/endpoints';
-import { formuleSante, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
+import { espaceSignatureManuscrite, formuleSante, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 import { champsCourrier, courrierHtml } from './courrierRenouvellement';
@@ -618,7 +618,7 @@ const pageFactureMinene = (d) => {
     <div class="fm-cima">Conformément à l'article 13 du Code CIMA, la prise d'effet des garanties est subordonnée au paiement intégral de la prime.</div>
     <div class="fm-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
     <div class="fm-fait">Fait à ${texte(villeSignature())}, le ${date(avenant?.DateEffet || q.DateEmission) || new Date().toLocaleDateString('fr-FR')}</div>
-    <div class="fm-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>`);
+    <div class="fm-signe">Pour la société${espaceSignatureManuscrite()}</div>`);
 };
 
 // Facture Oreole Santé (impressionsOreole.js) : même gabarit, mêmes styles et même pied que la facture MINENE (demande du 2026-11-30)
