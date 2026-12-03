@@ -5,7 +5,7 @@ from datetime import date
 from django.test import SimpleTestCase
 
 from . import views_finance
-from .chiffre_affaires import assembler, ventiler_reste
+from .chiffre_affaires import assembler, periode, rafas_exercice, ventiler_reste
 
 EN_COURS = {"debut": date(2026, 1, 1), "au": date(2026, 11, 12), "debut_n1": date(2025, 1, 1), "au_n1": date(2025, 11, 12)}
 CLOS = {"debut": date(2025, 1, 1), "au": date(2025, 12, 31), "debut_n1": date(2024, 1, 1), "au_n1": date(2024, 12, 31)}
@@ -13,49 +13,82 @@ SANS_RAFAS = {"Lignes": [], "NonReglee": 0.0}
 SANS_APPORTEUR = {"Payees": 0.0, "APayer": 0.0}
 
 
-def acte(annee, mois, commission, accessoires=0, pn=0, nombre=1, comparable=True):
+def acte(annee, mois, commission, accessoires=0, pn=0, nombre=1, comparable=True, ttc=0):
+    """Ligne de chiffre_affaires.lire_acquis : actes rangés à l'année et au mois de leur date d'effet."""
     return {"annee": annee, "mois": mois, "comparable": comparable, "nombre": nombre, "commission": commission,
-            "accessoires": accessoires, "pn": pn}
+            "accessoires": accessoires, "pn": pn, "ttc": ttc}
 
 
-def percu(source, jour, montant, produit=1, compagnie=1):
-    return {"source": source, "jour": jour, "montant": montant, "idproduit": produit, "idcompagnie": compagnie}
+def percu(source, jour, montant, produit=1, compagnie=1, effet=None):
+    """Somme reçue le « jour » sur un acte qui prend effet le « effet » (le jour même à défaut)."""
+    return {"source": source, "jour": jour, "effet": effet or jour, "montant": montant, "idproduit": produit,
+            "idcompagnie": compagnie}
+
+
+def facture_rafas(effet, montant, emission=None, paiement=None, base=0):
+    """Ligne de chiffre_affaires.lire_rafas : facture de commission COURTIER, période commençant le « effet »."""
+    return {"effet": effet, "emission": emission or effet, "paiement": paiement, "montant": montant, "base": base}
 
 
 class ChiffreAffairesAcquis(SimpleTestCase):
     def test_commissions_et_accessoires_du_cabinet(self):
-        ca = assembler(EN_COURS, [acte(2026, 3, 100_000, 5_000, 400_000), acte(2026, 11, 20_000, 1_000, 100_000)], [], SANS_RAFAS, SANS_APPORTEUR)
+        ca = assembler(EN_COURS, [acte(2026, 3, 100_000, 5_000, 400_000, ttc=480_000),
+                                  acte(2026, 11, 20_000, 1_000, 100_000, ttc=120_000)], [], SANS_RAFAS, SANS_APPORTEUR)
         self.assertEqual((ca["Total"], ca["Commissions"], ca["Accessoires"]), (126_000, 120_000, 6_000))
         self.assertEqual(ca["TauxMoyen"], 25.2)  # 126 000 sur 500 000 de prime nette
+        self.assertEqual(ca["PrimeTtc"], 600_000)
         self.assertEqual(ca["ParMois"][2]["ChiffreAffaires"], 105_000)
 
     def test_comparaison_a_la_meme_date_de_l_an_dernier(self):
+        # Acte de 2025 émis après le 12/11/2025 : pas encore connu à la même date de l'an dernier, mais dans le graphique
         lignes = [acte(2026, 1, 50_000), acte(2025, 1, 30_000), acte(2025, 12, 70_000, comparable=False)]
         ca = assembler(EN_COURS, lignes, [], SANS_RAFAS, SANS_APPORTEUR)
-        self.assertEqual(ca["Precedent"], 30_000)  # décembre 2025 hors de la même période
-        self.assertEqual(ca["ParMois"][11]["ChiffreAffairesPrecedent"], 70_000)  # mais dans le graphique
+        self.assertEqual(ca["Precedent"], 30_000)
+        self.assertEqual(ca["ParMois"][11]["ChiffreAffairesPrecedent"], 70_000)
 
     def test_mois_a_venir_sans_chiffre(self):
         ca = assembler(EN_COURS, [acte(2026, 1, 10_000)], [], SANS_RAFAS, SANS_APPORTEUR)
         self.assertIsNone(ca["ParMois"][11]["ChiffreAffaires"])
+        self.assertIsNone(ca["ParMois"][11]["Percu"])
         self.assertEqual(ca["ParMois"][10]["ChiffreAffaires"], 0)
         clos = assembler(CLOS, [acte(2025, 12, 10_000)], [], SANS_RAFAS, SANS_APPORTEUR)
         self.assertEqual(clos["ParMois"][11]["ChiffreAffaires"], 10_000)
+
+    def test_renouvellement_emis_d_avance(self):
+        # Contrat qui prend effet en décembre 2026, déjà émis au 12/11/2026 : chiffre d'affaires 2026, au mois de décembre
+        ca = assembler(EN_COURS, [acte(2026, 1, 10_000), acte(2026, 12, 40_000)], [], SANS_RAFAS, SANS_APPORTEUR)
+        self.assertEqual(ca["Total"], 50_000)
+        self.assertEqual((ca["ParMois"][11]["ChiffreAffaires"], ca["ParMois"][11]["Percu"]), (40_000, 0))
+        self.assertEqual(sum(m["ChiffreAffaires"] or 0 for m in ca["ParMois"]), ca["Total"])
 
     def test_montant_invalide_compte_pour_zero(self):
         ca = assembler(EN_COURS, [acte(2026, 2, float("nan"), 2_000)], [], SANS_RAFAS, SANS_APPORTEUR)
         self.assertEqual(ca["Total"], 2_000)
 
     def test_rafas_dans_le_chiffre_d_affaires(self):
-        rafas = {"Lignes": [{"sens": "emis", "jour": date(2026, 6, 30), "nombre": 1, "montant": 650_000, "base": 10_000_000},
-                            {"sens": "regle", "jour": date(2026, 7, 15), "nombre": 1, "montant": 650_000, "base": 0},
-                            {"sens": "emis", "jour": date(2025, 6, 30), "nombre": 1, "montant": 500_000, "base": 8_000_000}],
+        rafas = {"Lignes": [facture_rafas(date(2026, 6, 1), 650_000, emission=date(2026, 6, 30), paiement=date(2026, 7, 15),
+                                          base=10_000_000),
+                            facture_rafas(date(2025, 6, 1), 500_000, emission=date(2025, 6, 30), base=8_000_000)],
                  "NonReglee": 100_000}
         ca = assembler(EN_COURS, [acte(2026, 6, 50_000, pn=200_000)], [], rafas, SANS_APPORTEUR)
         self.assertEqual((ca["Total"], ca["Rafas"], ca["Precedent"]), (700_000, 650_000, 500_000))
+        self.assertEqual((ca["RafasFactures"], ca["RafasBase"]), (1, 10_000_000))
         self.assertEqual(ca["TauxMoyen"], 25.0)  # RAFAS à part : pas de prime d'assurance
         self.assertEqual((ca["Percu"]["Rafas"], ca["EnAttente"]["Rafas"]), (650_000, 100_000))
         self.assertEqual(ca["ParMois"][5]["ChiffreAffaires"], 700_000)
+        self.assertEqual(ca["ParMois"][5]["Percu"], 650_000)  # au mois de la période facturée, non du règlement
+
+    def test_rafas_de_l_exercice_au_debut_de_la_periode_facturee(self):
+        # Période d'octobre à décembre 2025 facturée et réglée en 2026 : chiffre d'affaires et perçu de 2025
+        lignes = [facture_rafas(date(2025, 10, 1), 300_000, emission=date(2026, 1, 10), paiement=date(2026, 2, 5))]
+        en_2026 = assembler(EN_COURS, [], [], {"Lignes": lignes, "NonReglee": 0.0}, SANS_APPORTEUR)
+        self.assertEqual((en_2026["Rafas"], en_2026["Percu"]["Rafas"]), (0, 0))
+        clos = {**CLOS, "jour": date(2026, 11, 12), "jour_n1": date(2026, 11, 12)}
+        en_2025 = assembler(clos, [], [], {"Lignes": lignes, "NonReglee": 0.0}, SANS_APPORTEUR)
+        self.assertEqual((en_2025["Rafas"], en_2025["Percu"]["Rafas"]), (300_000, 300_000))
+        self.assertEqual(rafas_exercice(lignes, clos), {"NombreNonReglee": 0, "NonReglee": 0.0, "Reglee": 300_000.0})
+        self.assertEqual(rafas_exercice(lignes, {**clos, "jour": date(2026, 1, 31)}),
+                         {"NombreNonReglee": 1, "NonReglee": 300_000.0, "Reglee": 0.0})
 
 
 class ChiffreAffairesPercu(SimpleTestCase):
@@ -63,18 +96,45 @@ class ChiffreAffairesPercu(SimpleTestCase):
         lignes = [percu("Compagnies", date(2026, 4, 2), 80_000, produit=1, compagnie=7),
                   percu("FraisCourtiers", date(2026, 11, 3), 12_500, produit=5, compagnie=29),
                   percu("Reprises", date(2026, 2, 1), 9_000, produit=1, compagnie=7),
-                  percu("Compagnies", date(2025, 4, 2), 40_000), percu("Compagnies", date(2025, 12, 2), 99_000)]
+                  percu("Compagnies", date(2025, 4, 2), 40_000),
+                  # Commission d'un acte de 2025 reçue après le 12/11/2025 : hors de la même date de l'an dernier
+                  percu("Compagnies", date(2025, 12, 2), 99_000, effet=date(2025, 3, 1))]
         ca = assembler(EN_COURS, [], lignes, SANS_RAFAS, SANS_APPORTEUR, en_attente={"AReclamer": 15_000, "Reclamees": 5_000})
         self.assertEqual(ca["Percu"], {"Total": 101_500, "Compagnies": 80_000, "FraisCourtiers": 12_500, "Reprises": 9_000, "Rafas": 0})
-        self.assertEqual(ca["PercuPrecedent"], 40_000)  # décembre 2025 hors de la même période
+        self.assertEqual(ca["PercuPrecedent"], 40_000)
         self.assertEqual(ca["PercuParProduit"], {1: 89_000, 5: 12_500})
         self.assertEqual(ca["PercuParCompagnie"], {7: 89_000, 29: 12_500})
         self.assertEqual(ca["ParMois"][3]["Percu"], 80_000)
         self.assertEqual(ca["EnAttente"]["Total"], 20_000)
 
+    def test_commission_rattachee_a_l_exercice_du_contrat(self):
+        """Consigne du 2026-12-02 : le chiffre d'affaires suit l'exercice de validité du contrat, et non la date d'encaissement
+        de la commission. Contrat du 1er juillet 2025, commission réglée par la compagnie le 10 mars 2026."""
+        reglement = [percu("Compagnies", date(2026, 3, 10), 60_000, produit=1, compagnie=7, effet=date(2025, 7, 1))]
+        en_2026 = assembler(EN_COURS, [acte(2026, 2, 20_000)], reglement, SANS_RAFAS, SANS_APPORTEUR)
+        self.assertEqual((en_2026["Total"], en_2026["Percu"]["Total"]), (20_000, 0))
+        self.assertEqual(en_2026["PercuParCompagnie"], {})
+        clos = {**CLOS, "jour": date(2026, 11, 12), "jour_n1": date(2026, 11, 12)}
+        en_2025 = assembler(clos, [acte(2025, 7, 60_000)], reglement, SANS_RAFAS, SANS_APPORTEUR)
+        self.assertEqual((en_2025["Total"], en_2025["Percu"]["Total"]), (60_000, 60_000))
+        self.assertEqual(en_2025["ParMois"][6]["Percu"], 60_000)  # au mois de l'effet du contrat
+        self.assertEqual(en_2025["PercuParCompagnie"], {7: 60_000})
+
+    def test_reglement_apres_le_jour_ignore(self):
+        # Situation au 12/11/2026 : un règlement daté après ce jour n'est pas encore perçu
+        ca = assembler(EN_COURS, [], [percu("Compagnies", date(2026, 12, 20), 5_000, effet=date(2026, 3, 1))],
+                       SANS_RAFAS, SANS_APPORTEUR)
+        self.assertEqual(ca["Percu"]["Total"], 0)
+
     def test_net_des_apporteurs(self):
         ca = assembler(EN_COURS, [acte(2026, 5, 300_000)], [], SANS_RAFAS, {"Payees": 25_000, "APayer": 50_000})
         self.assertEqual((ca["Apporteurs"]["Total"], ca["Net"]), (75_000, 225_000))
+
+    def test_periode_completee(self):
+        p = periode(EN_COURS)
+        self.assertEqual((p["fin"], p["fin_n1"], p["jour"], p["jour_n1"]),
+                         (date(2026, 12, 31), date(2025, 12, 31), date(2026, 11, 12), date(2025, 11, 12)))
+        self.assertEqual(periode({**CLOS, "jour": date(2026, 11, 12)})["jour"], date(2026, 11, 12))
 
 
 def quittance(ca, exercice=True, encaisse=0, lephare=None, reverse=0, paye=0, payee=0, reclamations=(), oreole=False,
@@ -87,7 +147,8 @@ def quittance(ca, exercice=True, encaisse=0, lephare=None, reverse=0, paye=0, pa
 
 class ResteAPercevoir(SimpleTestCase):
     """Demande du 2026-11-24 : le cadre reprend l'écran Reversements aux compagnies, la commission rangée à l'étape où attend sa
-    prime ; chiffre d'affaires de la période = déjà perçu sur ses actes + reste à percevoir."""
+    prime ; chiffre d'affaires de l'exercice = déjà perçu sur ses actes + reste à percevoir (exercice : date d'effet de
+    l'acte, consigne du 2026-12-02)."""
 
     LIGNES = [
         quittance(10_000),                                                              # prime à encaisser
@@ -122,7 +183,8 @@ class ResteAPercevoir(SimpleTestCase):
 
     def test_chiffre_d_affaires_egal_au_percu_plus_le_reste(self):
         actes = [acte(2026, 3, sum(l["ca"] for l in self.LIGNES if l["exercice"]))]
-        rafas = {**self.RAFAS, "Lignes": [{"sens": "emis", "jour": date(2026, 5, 2), "nombre": 2, "montant": 7_500, "base": 0}]}
+        rafas = {**self.RAFAS, "Lignes": [facture_rafas(date(2026, 5, 2), 6_500),
+                                          facture_rafas(date(2026, 5, 2), 1_000, paiement=date(2026, 6, 1))]}
         ca = assembler(EN_COURS, actes, [], rafas, SANS_APPORTEUR, en_attente={}, reste=self.LIGNES)
         self.assertEqual(ca["ResteAPercevoir"]["DejaPercu"] + ca["ResteAPercevoir"]["Total"], ca["Total"])
 

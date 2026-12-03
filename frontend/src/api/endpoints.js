@@ -1382,6 +1382,10 @@ export const consommationsApi = {
   // (sante/consommations_statistiques.py) ; export : { Arrete, Nature, Cles, Taux } (taux commerciaux saisis, en fraction)
   statistiques: async (params) => (await apiClient.get('/consommations/statistiques/', { params: sansVide(params), timeout: 120000 })).data,
   exporterStatistiques: async (donnees) => apiClient.post('/consommations/statistiques/export/', donnees, { responseType: 'blob', timeout: 300000 }),
+  // MINENE Santé : état détaillé des consommations par souscripteur et classeur Excel au modèle OREOLE, clause d'ajustement S/P
+  // (sante/consommations_statistiques_minene.py) ; export : { Arrete, Cles, Taux } (taux d'ajustement saisis par état, en fraction)
+  statistiquesMinene: async (params) => (await apiClient.get('/consommations/minene/statistiques/', { params: sansVide(params), timeout: 120000 })).data,
+  exporterStatistiquesMinene: async (donnees) => apiClient.post('/consommations/minene/statistiques/export/', donnees, { responseType: 'blob', timeout: 300000 }),
   synthese: async (params) => (await apiClient.get('/consommations/synthese/', { params: sansVide(params) })).data,
   rechercher: async (q, programme) => (await apiClient.get('/consommations/recherche/', { params: sansVide({ q, programme }) })).data,
   famille: async (matricule, programme) => (await apiClient.get(`/consommations/famille/${matricule}/`, { params: sansVide({ programme }) })).data,

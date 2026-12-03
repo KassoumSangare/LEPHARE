@@ -29,7 +29,7 @@ import {
 } from 'lucide-react';
 
 import {
-  AIDE_CHIFFRE_AFFAIRES, aideResteAPercevoir, Anime, BoutonVoir, cheminDevis, Detail, Evolution, francs, heureMaj, Jauge, lignesResteAPercevoir,
+  AIDE_CHIFFRE_AFFAIRES, aidePercu, aideResteAPercevoir, Anime, BoutonVoir, cheminDevis, Detail, Evolution, francs, heureMaj, Jauge, lignesResteAPercevoir,
   MiniBarres, nombre, partsChiffreAffaires, pluriel, pourcent, Repartition, Section, Tuile,
 } from '../../components/common/Cockpit';
 import { DataTable } from '../../components/common/DataTable';
@@ -275,7 +275,7 @@ export const UserDashboard = () => {
                     icone={Coins}
                     couleur="emerald"
                     vers={isDirectorOrAdmin && peut(DROIT_TABLEAU) ? '/admin/dashboard' : undefined}
-                    aide={`${AIDE_CHIFFRE_AFFAIRES} Depuis le 1er janvier.`}
+                    aide={AIDE_CHIFFRE_AFFAIRES}
                     evolution={<Evolution actuel={ca.Total} precedent={ca.Precedent} au={ca.AuPrecedent} />}
                   >
                     <Repartition libelle="Composition du chiffre d'affaires (commissions)" parts={partsChiffreAffaires(ca)} />
@@ -293,18 +293,15 @@ export const UserDashboard = () => {
                 )}
                 {blocPercu && (
                   <Tuile
-                    titre={`Perçu en ${exercice}`}
+                    titre={`Perçu sur ${exercice}`}
                     valeur={<Anime valeur={ca.Percu.Total} format={francs} />}
                     icone={PiggyBank}
                     couleur="blue"
                     vers={isDirectorOrAdmin && peut('commissions.view') ? '/admin/commissions' : undefined}
-                    aide="Sommes reçues par le cabinet depuis le 1er janvier : règlements des compagnies, frais courtiers gardés à l'encaissement, affaires antérieures déjà réglées, RAFAS"
-                    lignes={[
-                      ...(sourcesPercues.length
-                        ? sourcesPercues.map(([cle, libelle]) => <Detail libelle={libelle} valeur={francs(ca.Percu[cle])} />)
-                        : ['Aucun règlement de commission saisi cette année']),
-                      <Detail libelle="Ce mois-ci" valeur={francs(ca.Mois?.Percu)} />,
-                    ]}
+                    aide={aidePercu(exercice)}
+                    lignes={sourcesPercues.length
+                      ? sourcesPercues.map(([cle, libelle]) => <Detail libelle={libelle} valeur={francs(ca.Percu[cle])} />)
+                      : [`Aucune commission reçue sur les contrats ${exercice}`]}
                   />
                 )}
                 {blocReste && (
@@ -491,7 +488,7 @@ export const UserDashboard = () => {
                   icone={Layers}
                   titre={`Production ${exercice} par branche`}
                   sousTitre={caListes
-                    ? 'Primes TTC émises et commissions du cabinet (au taux et sur les accessoires) depuis le 1er janvier'
+                    ? `Primes TTC émises depuis le 1er janvier, commissions du cabinet (au taux et sur les accessoires) des contrats ${exercice}`
                     : 'Primes TTC émises depuis le 1er janvier'}
                 >
                   {d.ParBranche.length === 0 ? (

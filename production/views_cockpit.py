@@ -105,14 +105,19 @@ def echeances_polices(cursor, du, au):
 
 def _branches(cursor, jour, avec_ca):
     """Bloc « Production par branche » : actes et primes TTC émis depuis le 1er janvier ; avec_ca : chiffre d'affaires de
-    chaque branche (droit « Chiffre d'affaires dans les autres blocs »)."""
+    chaque branche (droit « Chiffre d'affaires dans les autres blocs »), actes de l'exercice rattachés à leur date d'effet
+    (production/chiffre_affaires.py)."""
+    p = chiffre_affaires.periode({"debut": date(jour.year, 1, 1), "au": jour, "debut_n1": date(jour.year - 1, 1, 1),
+                                  "au_n1": _meme_jour(jour, jour.year - 1)})
     lignes = _lignes(cursor, f"""
-        SELECT c.idproduit, COALESCE(p.libelleproduit, 'Autres') AS branche, COUNT(*) AS nombre, SUM(c.primettc) AS ttc,
-               SUM({CA_CONTRAT}) AS chiffre_affaires
+        SELECT c.idproduit, COALESCE(p.libelleproduit, 'Autres') AS branche, COUNT(*) FILTER (WHERE x.emis) AS nombre,
+               SUM(c.primettc) FILTER (WHERE x.emis) AS ttc, SUM({CA_CONTRAT}) FILTER (WHERE x.exercice) AS chiffre_affaires
         FROM stdcontrat c LEFT JOIN stdproduit p ON p.idproduit = c.idproduit
-        WHERE {CONTRAT_VALIDE} AND c.dateemission::date BETWEEN %s AND %s
+        CROSS JOIN LATERAL (SELECT c.dateemission::date BETWEEN %(debut)s AND %(au)s AS emis,
+                                   {chiffre_affaires.SQL_EXERCICE} AS exercice) x
+        WHERE {CONTRAT_VALIDE} AND (x.emis OR {'x.exercice' if avec_ca else 'FALSE'})
         GROUP BY 1, 2 ORDER BY {'5' if avec_ca else '4'} DESC NULLS LAST, 4 DESC NULLS LAST
-    """, [date(jour.year, 1, 1), jour])
+    """, p)
     return [{"IdProduit": b["idproduit"], "Branche": b["branche"], "Nombre": b["nombre"], "PrimeTtc": _franc(b["ttc"]),
              **({"ChiffreAffaires": _franc(b["chiffre_affaires"])} if avec_ca else {})} for b in lignes]
 
@@ -322,7 +327,8 @@ def _commissions(jour):
 
 
 def _chiffre_affaires(cursor, jour, commissions):
-    """Chiffre d'affaires du cabinet depuis le 1er janvier, comparé à la même date de l'an dernier, et ce mois-ci."""
+    """Chiffre d'affaires du cabinet de l'exercice (actes rattachés à leur date d'effet), comparé à l'exercice précédent connu
+    à la même date de l'an dernier, et ce mois-ci."""
     p = {"debut": date(jour.year, 1, 1), "au": jour, "debut_n1": date(jour.year - 1, 1, 1), "au_n1": _meme_jour(jour, jour.year - 1)}
     ca = chiffre_affaires.calculer(cursor, p, en_attente=commissions)
     mois = ca["ParMois"][jour.month - 1]

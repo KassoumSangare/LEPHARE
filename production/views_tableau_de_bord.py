@@ -60,14 +60,14 @@ def _exercices(cursor, annee_courante):
 
 
 def _production(cursor, p):
+    """Primes émises sur la période (date d'émission) ; le chiffre d'affaires, rattaché à l'exercice de la date d'effet, est
+    à part (production/chiffre_affaires.py)."""
     t = _une(cursor, f"""
         SELECT COUNT(*) FILTER (WHERE x.n) AS nombre, COALESCE(SUM(c.primettc) FILTER (WHERE x.n), 0) AS ttc,
                COALESCE(SUM(c.primenette) FILTER (WHERE x.n), 0) AS pn,
-               COALESCE(SUM({chiffre_affaires.SQL_CHIFFRE_AFFAIRES}) FILTER (WHERE x.n), 0) AS commission,
                COUNT(*) FILTER (WHERE x.n AND a.codeavenant = 'AFN') AS afn,
                COUNT(*) FILTER (WHERE x.n AND a.codeavenant = 'REN') AS ren,
-               COUNT(*) FILTER (WHERE x.n1) AS nombre_n1, COALESCE(SUM(c.primettc) FILTER (WHERE x.n1), 0) AS ttc_n1,
-               COALESCE(SUM({chiffre_affaires.SQL_CHIFFRE_AFFAIRES}) FILTER (WHERE x.n1), 0) AS commission_n1
+               COUNT(*) FILTER (WHERE x.n1) AS nombre_n1, COALESCE(SUM(c.primettc) FILTER (WHERE x.n1), 0) AS ttc_n1
         FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
         CROSS JOIN LATERAL (SELECT c.dateemission::date BETWEEN %(debut)s AND %(au)s AS n,
                                    c.dateemission::date BETWEEN %(debut_n1)s AND %(au_n1)s AS n1) x
@@ -75,9 +75,8 @@ def _production(cursor, p):
     """, p)
     return {
         "Nombre": t["nombre"], "PrimeTtc": _franc(t["ttc"]), "PrimeNette": _franc(t["pn"]),
-        "Commission": _franc(t["commission"]), "AffairesNouvelles": t["afn"], "Renouvellements": t["ren"],
-        "Avenants": t["nombre"] - t["afn"] - t["ren"],
-        "Precedent": {"Nombre": t["nombre_n1"], "PrimeTtc": _franc(t["ttc_n1"]), "Commission": _franc(t["commission_n1"])},
+        "AffairesNouvelles": t["afn"], "Renouvellements": t["ren"], "Avenants": t["nombre"] - t["afn"] - t["ren"],
+        "Precedent": {"Nombre": t["nombre_n1"], "PrimeTtc": _franc(t["ttc_n1"])},
     }
 
 
@@ -109,11 +108,23 @@ def _par_mois(cursor, p):
     } for m in range(1, 13)]
 
 
+# Primes des actes émis sur la période (x.emis) et chiffre d'affaires des actes de l'exercice (x.exercice, date d'effet :
+# production/chiffre_affaires.py), par branche ou par compagnie
+_PRIMES_ET_CHIFFRE_AFFAIRES = f"""
+               COUNT(*) FILTER (WHERE x.emis) AS nombre, SUM(NULLIF(c.primettc, 'NaN')) FILTER (WHERE x.emis) AS ttc,
+               SUM(NULLIF(c.primenette, 'NaN')) FILTER (WHERE x.emis) AS pn,
+               SUM(NULLIF(c.commissionintermediaire, 'NaN')) FILTER (WHERE x.exercice) AS commission,
+               SUM({chiffre_affaires.SQL_ACCESSOIRES_CABINET}) FILTER (WHERE x.exercice) AS accessoires,
+               SUM(NULLIF(c.primenette, 'NaN')) FILTER (WHERE x.exercice) AS pn_exercice"""
+_EMIS_OU_EXERCICE = f"""CROSS JOIN LATERAL (SELECT c.dateemission::date BETWEEN %(debut)s AND %(au)s AS emis,
+                                           {chiffre_affaires.SQL_EXERCICE} AS exercice) x
+        WHERE {CONTRAT_VALIDE} AND (x.emis OR x.exercice)"""
+
+
 def _par_branche(cursor, p, ca):
     production = _lignes(cursor, f"""
-        SELECT c.idproduit, COUNT(*) AS nombre, SUM(NULLIF(c.primettc, 'NaN')) AS ttc, SUM(NULLIF(c.primenette, 'NaN')) AS pn,
-               SUM(NULLIF(c.commissionintermediaire, 'NaN')) AS commission, SUM({chiffre_affaires.SQL_ACCESSOIRES_CABINET}) AS accessoires
-        FROM stdcontrat c WHERE {CONTRAT_VALIDE} AND c.dateemission::date BETWEEN %(debut)s AND %(au)s
+        SELECT c.idproduit, {_PRIMES_ET_CHIFFRE_AFFAIRES}
+        FROM stdcontrat c {_EMIS_OU_EXERCICE}
         GROUP BY 1
     """, p)
     # Encaissements saisis sur l'exercice : primes de l'exercice et des exercices antérieurs
@@ -152,11 +163,14 @@ def _par_branche(cursor, p, ca):
             "ResteAEncaisser": 0.0, "QuittancesImpayees": 0, "ChiffreAffairesPercu": 0.0,
         })
 
+    # Prime nette des actes de l'exercice : base du taux de commission de la branche
+    pn_exercice = {}
     for l in production:
         b = branche(l["idproduit"])
         commission, accessoires = float(l["commission"] or 0), float(l["accessoires"] or 0)
         b.update(Nombre=l["nombre"], PrimeTtc=float(l["ttc"] or 0), PrimeNette=float(l["pn"] or 0),
                  Commission=commission, Accessoires=accessoires, ChiffreAffaires=commission + accessoires)
+        pn_exercice[l["idproduit"]] = float(l["pn_exercice"] or 0)
     for l in encaissements:
         b = branche(l["idproduit"])
         b["EncaisseExercice" if l["exercice"] else "EncaisseAnterieur"] += float(l["montant"] or 0)
@@ -164,8 +178,8 @@ def _par_branche(cursor, p, ca):
         b = branche(l["idproduit"])
         b.update(PrimeEmiseQuittancee=float(l["ttc"] or 0), EncaisseSurEmissions=float(l["encaisse"] or 0),
                  ResteAEncaisser=float(l["reste"] or 0), QuittancesImpayees=l["impayees"])
-    # Chiffre d'affaires perçu sur l'exercice : règlements des compagnies, frais courtiers gardés à l'encaissement, affaires
-    # antérieures soldées (production/chiffre_affaires.py)
+    # Chiffre d'affaires de l'exercice déjà perçu : règlements des compagnies, commission OREOLE d'Oreole Santé gardée à
+    # l'encaissement, affaires antérieures soldées (production/chiffre_affaires.py)
     for id_produit, montant in ca["PercuParProduit"].items():
         branche(id_produit)["ChiffreAffairesPercu"] += float(montant)
 
@@ -174,18 +188,16 @@ def _par_branche(cursor, p, ca):
     for b in sorted(branches.values(), key=lambda b: (-b["ChiffreAffaires"], -b["PrimeTtc"], b["Branche"])):
         ligne = {k: (_franc(v) if isinstance(v, float) else v) for k, v in b.items()}
         ligne["TauxRecouvrement"] = _taux(b["EncaisseSurEmissions"], b["PrimeEmiseQuittancee"])
-        ligne["TauxCommission"] = _taux(b["ChiffreAffaires"], b["PrimeNette"])
+        ligne["TauxCommission"] = _taux(b["ChiffreAffaires"], pn_exercice.get(b["IdProduit"], 0))
         resultat.append(ligne)
     return resultat
 
 
 def _par_compagnie(cursor, p, ca):
     lignes = _lignes(cursor, f"""
-        SELECT c.idcompagnie, COALESCE(TRIM(co.raisonsociale), 'Compagnie non renseignée') AS compagnie, COUNT(*) AS nombre,
-               SUM(NULLIF(c.primettc, 'NaN')) AS ttc, SUM(NULLIF(c.commissionintermediaire, 'NaN')) AS commission,
-               SUM({chiffre_affaires.SQL_ACCESSOIRES_CABINET}) AS accessoires
-        FROM stdcontrat c LEFT JOIN stdcompagnie co ON co.idcompagnie = c.idcompagnie
-        WHERE {CONTRAT_VALIDE} AND c.dateemission::date BETWEEN %(debut)s AND %(au)s
+        SELECT c.idcompagnie, COALESCE(TRIM(co.raisonsociale), 'Compagnie non renseignée') AS compagnie,
+               {_PRIMES_ET_CHIFFRE_AFFAIRES}
+        FROM stdcontrat c LEFT JOIN stdcompagnie co ON co.idcompagnie = c.idcompagnie {_EMIS_OU_EXERCICE}
         GROUP BY 1, 2
     """, p)
     percu = dict(ca["PercuParCompagnie"])
@@ -193,7 +205,8 @@ def _par_compagnie(cursor, p, ca):
                  "PrimeTtc": _franc(l["ttc"]), "Commission": _franc(l["commission"]), "Accessoires": _franc(l["accessoires"]),
                  "ChiffreAffaires": _franc(l["commission"]) + _franc(l["accessoires"]),
                  "ChiffreAffairesPercu": percu.pop(l["idcompagnie"], 0)} for l in lignes]
-    # Compagnie qui a réglé des commissions sur l'exercice sans acte émis dans l'exercice
+    # Commissions déjà perçues sur l'exercice d'une compagnie sans acte rattaché (compagnie du règlement différente de celle
+    # du contrat)
     if percu:
         noms = {l["idcompagnie"]: (l["raisonsociale"] or "").strip() for l in _lignes(
             cursor, "SELECT idcompagnie, raisonsociale FROM stdcompagnie WHERE idcompagnie = ANY(%s)", [[k for k in percu if k]])}
@@ -318,10 +331,14 @@ def tableau_de_bord(request):
     if not 2000 <= exercice <= jour.year:
         return Response({"detail": f"Exercice hors limites : de 2000 à {jour.year}."}, status=status.HTTP_400_BAD_REQUEST)
 
-    # Exercice en cours : arrêté au jour, comparé à la même date de l'an dernier ; exercice clos : année entière
+    # Exercice en cours : arrêté au jour, comparé à la même date de l'an dernier ; exercice clos : année entière. Chiffre
+    # d'affaires : actes de l'exercice (date d'effet) connus au jour, l'exercice précédent tel qu'il était connu à la même
+    # date de l'an dernier (exercice en cours) ou au jour (exercice clos, comparé entier)
     au = jour if exercice == jour.year else date(exercice, 12, 31)
-    p = {"debut": date(exercice, 1, 1), "au": au, "debut_n1": date(exercice - 1, 1, 1), "au_n1": _meme_jour(au, exercice - 1),
-         "decaissements": sorted(views_finance.MODES_DECAISSEMENT)}
+    p = chiffre_affaires.periode({
+        "debut": date(exercice, 1, 1), "au": au, "debut_n1": date(exercice - 1, 1, 1), "au_n1": _meme_jour(au, exercice - 1),
+        "jour": jour, "jour_n1": _meme_jour(jour, jour.year - 1) if exercice == jour.year else jour,
+        "decaissements": sorted(views_finance.MODES_DECAISSEMENT)})
     with connection.cursor() as cursor:
         situation = _situation(cursor, jour, p["debut"], au)
         # Chiffre d'affaires du cabinet : commissions et accessoires acquis, perçus, en attente (courtier, 2026-11-12)
@@ -340,17 +357,16 @@ def tableau_de_bord(request):
             "ParBranche": branches,
             "ParCompagnie": _par_compagnie(cursor, p, ca),
         }
-        # Régimes autofinancés (RAFAS) : la commission du courtier sur les cotisations fait partie du chiffre d'affaires du cabinet
-        # (demande du 2026-11-10) ; elle n'a pas de prime d'assurance ni d'encaissement de prime
-        from sante.rafas import commissions_rafas
-        rafas = commissions_rafas(cursor, p["debut"], au, p["debut_n1"], p["au_n1"])
-    if rafas["Commission"] or rafas["Percue"] or rafas["CommissionN1"]:
+    # Régimes autofinancés (RAFAS) : la commission du courtier sur les cotisations fait partie du chiffre d'affaires du cabinet
+    # (demande du 2026-11-10) ; elle n'a pas de prime d'assurance ni d'encaissement de prime. Factures dont la période
+    # commence dans l'exercice, comme le chiffre d'affaires (production/chiffre_affaires.py)
+    if ca["Rafas"] or ca["Percu"]["Rafas"]:
         branches.append({
-            "IdProduit": None, "Branche": "RAFAS - Régime autofinancé", "CategorieCima": "Assurance des personnes", "Nombre": rafas["Nombre"],
-            "PrimeTtc": 0, "PrimeNette": 0, "Commission": rafas["Commission"], "Accessoires": 0, "ChiffreAffaires": rafas["Commission"],
-            "EncaisseExercice": 0, "EncaisseAnterieur": 0, "PrimeEmiseQuittancee": 0, "EncaisseSurEmissions": 0, "ResteAEncaisser": 0,
-            "QuittancesImpayees": 0, "ChiffreAffairesPercu": rafas["Percue"], "TauxRecouvrement": None,
-            "TauxCommission": _taux(rafas["Commission"], rafas["Base"]), "BaseCommission": rafas["Base"],
+            "IdProduit": None, "Branche": "RAFAS - Régime autofinancé", "CategorieCima": "Assurance des personnes",
+            "Nombre": ca["RafasFactures"], "PrimeTtc": 0, "PrimeNette": 0, "Commission": ca["Rafas"], "Accessoires": 0,
+            "ChiffreAffaires": ca["Rafas"], "EncaisseExercice": 0, "EncaisseAnterieur": 0, "PrimeEmiseQuittancee": 0,
+            "EncaisseSurEmissions": 0, "ResteAEncaisser": 0, "QuittancesImpayees": 0, "ChiffreAffairesPercu": ca["Percu"]["Rafas"],
+            "TauxRecouvrement": None, "TauxCommission": _taux(ca["Rafas"], ca["RafasBase"]), "BaseCommission": ca["RafasBase"],
             "LibelleBase": "des cotisations du régime",
         })
         branches.sort(key=lambda b: (-b["ChiffreAffaires"], -b["PrimeTtc"], b["Branche"]))
@@ -366,8 +382,8 @@ def tableau_de_bord(request):
     }
     resultat["ChiffreAffaires"] = {
         **{cle: valeur for cle, valeur in ca.items() if cle not in ("ParMois", "PercuParProduit", "PercuParCompagnie")},
-        # Part des primes émises qui revient au cabinet
-        "PartDesPrimes": _taux(ca["Commissions"] + ca["Accessoires"], production["PrimeTtc"]),
+        # Part des primes TTC des actes de l'exercice qui revient au cabinet
+        "PartDesPrimes": _taux(ca["Commissions"] + ca["Accessoires"], ca["PrimeTtc"]),
     }
     resultat["Situation"] = situation
     resultat["Alertes"] = _alertes(situation)

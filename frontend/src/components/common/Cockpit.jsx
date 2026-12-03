@@ -19,9 +19,16 @@ export const heureMaj = (instant) => new Date(instant).toLocaleTimeString('fr-FR
 // courtiers, accessoire courtier, honoraires du courtier sont des synonymes : tous forment le chiffre d'affaires
 export const SYNONYMES_CHIFFRE_AFFAIRES = 'commission acquise, générée ou réelle, taux de commission OREOLE ASSURANCES ou COURTIER, frais de courtage, '
   + 'frais courtiers, accessoire courtier, honoraires du courtier';
-export const AIDE_CHIFFRE_AFFAIRES = `Revenu du cabinet, quel que soit son nom (${SYNONYMES_CHIFFRE_AFFAIRES}) : commissions des actes émis, `
-  + 'contrats annulés exclus, et commission RAFAS facturée. Les primes reviennent aux compagnies ; les honoraires du gestionnaire (MCI, VITALIS) '
+// Consigne du 2026-12-02 : rattaché à l'exercice de validité du contrat (date d'effet), et non à la date d'encaissement de la commission
+export const AIDE_CHIFFRE_AFFAIRES = `Revenu du cabinet, quel que soit son nom (${SYNONYMES_CHIFFRE_AFFAIRES}) : commissions des contrats et avenants `
+  + 'de l\'exercice, rattachées à l\'exercice de leur date d\'effet quelle que soit la date d\'émission ou d\'encaissement de la commission, '
+  + 'contrats annulés exclus, et commission RAFAS. Les primes reviennent aux compagnies ; les honoraires du gestionnaire (MCI, VITALIS) '
   + 'et les frais de gestion n\'en font pas partie.';
+// Perçu : ce que le cabinet a déjà reçu sur les contrats de l'exercice, quelle que soit la date du règlement
+export const aidePercu = (exercice) => (
+  `Commissions des contrats ${exercice} déjà reçues par le cabinet, quelle que soit la date du règlement : règlements des compagnies, `
+  + 'commission OREOLE d\'Oreole Santé gardée à l\'encaissement, affaires antérieures déjà réglées, RAFAS'
+);
 // Composition : la commission au taux de la compagnie, la commission sur les accessoires (accessoire courtier, frais courtiers
 // d'Oreole Santé), la commission RAFAS
 export const partsChiffreAffaires = (ca) => [
@@ -116,7 +123,7 @@ export const Detail = ({ libelle, valeur, serie, secondaire }) => (
 // d'info ») : quatre lignes courtes qui font le total, sans nombre de quittances ni exercices antérieurs ; RAFAS et URANUS
 // seulement s'ils ont un montant ; le cumul des réclamations en retrait, sous les réclamées
 export const aideResteAPercevoir = (exercice) => (
-  `Commission ${exercice} pas encore reçue, selon où en est la prime : pas encore encaissée, encaissée mais pas encore reversée `
+  `Commission des contrats ${exercice} pas encore reçue, selon où en est la prime : pas encore encaissée, encaissée mais pas encore reversée `
   + 'à la compagnie, reversée avec la commission à réclamer, réclamée mais pas encore payée.'
 );
 

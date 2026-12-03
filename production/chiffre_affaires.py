@@ -16,28 +16,39 @@ cotisation Santé pure (cotisation - IA - AFA), apporteurs déduits, est la prov
 « chargement pour sinistres à payer » (stdcontrat.accessoireintermediaire de la part Santé) appartient à cette provision : il
 n'est pas un revenu du cabinet (avant le 2026-12-02, il était compté dans le chiffre d'affaires). SQL_ACCESSOIRES_CABINET.
 
+Rattachement (consigne du 2026-12-02 : « le chiffre d'affaires doit être rattaché à l'exercice de validité du contrat, et
+non à la date d'encaissement de la commission ») : la commission d'un acte (affaire nouvelle, renouvellement, avenant)
+appartient à l'exercice de sa date d'effet (stdcontrat.dateeffet), quelles que soient sa date d'émission et la date à
+laquelle le cabinet la reçoit. Une commission de 2025 réglée en 2026 reste au chiffre d'affaires et au perçu de 2025 ; un
+renouvellement émis en décembre 2025 pour le 1er janvier 2026 est du chiffre d'affaires 2026. Avant cette consigne : acquis
+à la date d'émission, perçu à la date du règlement. Les primes émises (production, encaissements) gardent leurs dates.
+
 - Acquis : commission du contrat (stdcontrat.commissionintermediaire) + accessoires du cabinet
-  (stdcontrat.accessoireintermediaire, sauf la part Santé d'Oreole Santé) des actes émis sur la
-  période (date d'émission), contrats annulés exclus, comme la commission due des reversements (views_finance) ; plus la
-  commission du courtier sur les régimes autofinancés RAFAS facturée sur la période (sante/rafas.py).
-- Perçu : règlements de commissions des compagnies (date du règlement), commission OREOLE d'Oreole Santé gardée
-  par le cabinet à l'encaissement de la cotisation, qui n'est ni reversée ni réclamée (date de l'encaissement, au prorata du
-  montant encaissé), affaires antérieures
-  saisies avec leur commission déjà perçue, commission RAFAS réglée (date du règlement).
-- En attente (situation au jour) : commissions des primes reversées non encore payées (views_finance) et commission RAFAS
-  facturée non réglée.
+  (stdcontrat.accessoireintermediaire, sauf la part Santé d'Oreole Santé) des actes de l'exercice (SQL_EXERCICE) connus au
+  jour, contrats annulés exclus, comme la commission due des reversements (views_finance) ; plus la commission du courtier
+  sur les régimes autofinancés RAFAS dont la période facturée commence dans l'exercice (sante/rafas.py).
+- Perçu : ce que le cabinet a déjà reçu au jour sur ces actes, quelle qu'en soit la date : règlements de commissions des
+  compagnies, commission OREOLE d'Oreole Santé gardée par le cabinet à l'encaissement de la cotisation, qui n'est ni
+  reversée ni réclamée (au prorata du montant encaissé), affaires antérieures saisies avec leur commission déjà perçue,
+  commission RAFAS réglée.
+- En attente (situation au jour, tous exercices) : commissions des primes reversées non encore payées (views_finance) et
+  commission RAFAS facturée non réglée.
 - Reste à percevoir (demande du 2026-11-24 : le cadre reprend l'écran Reversements aux compagnies) : commission des actes
-  émis sur la période pas encore perçue, situation au jour, quittance par quittance, rangée à l'étape où elle attend
+  de l'exercice pas encore perçue, situation au jour, quittance par quittance, rangée à l'étape où elle attend
   (ETAPES_RESTE) : prime à encaisser, prime encaissée à reverser ou payée en direct à la compagnie (onglet « Quittances
   à reverser », bordereau de reversement de prime ou de réclamation de commission à émettre), bordereau de
   reversement à payer à la compagnie, commission à réclamer, réclamée non payée, prime encaissée avant LE PHARE (reprise
-  d'URANUS) ; plus la commission RAFAS de la période non réglée. Chiffre d'affaires = déjà perçu sur ces actes + reste à
+  d'URANUS) ; plus la commission RAFAS de l'exercice non réglée. Chiffre d'affaires = déjà perçu sur ces actes + reste à
   percevoir. Les actes des exercices antérieurs dont la prime est passée par la caisse de LE PHARE et dont la commission
   n'est pas perçue sont comptés à part, hors total.
-- Apporteurs : commissions dues aux apporteurs d'affaires sur les quittances émises de la période, d'après le dernier
-  calcul du module Apporteurs (production/apporteurs.py).
+- Apporteurs : commissions dues aux apporteurs d'affaires sur les actes de l'exercice, d'après le dernier calcul du
+  module Apporteurs (production/apporteurs.py).
+- Comparaison : exercice précédent tel qu'il était connu à la même date (actes émis et commissions reçues jusqu'au
+  « jour_n1 »).
 
-Période p : {"debut", "au", "debut_n1", "au_n1"} (exercice arrêté au jour « au », même date de l'exercice précédent).
+Période p : {"debut", "au", "debut_n1", "au_n1"} et, au besoin, {"jour", "jour_n1"} (periode()) : exercice du 1er janvier
+« debut » au 31 décembre « fin », situation au « jour » (« au » à défaut), exercice précédent connu au « jour_n1 » (« au_n1 »
+à défaut).
 """
 import math
 from datetime import date
@@ -54,6 +65,8 @@ SQL_EST_OREOLE_SANTE = "EXISTS (SELECT 1 FROM lephare_oreole_package opk WHERE o
 SQL_ACCESSOIRES_CABINET = f"(CASE WHEN {SQL_EST_OREOLE_SANTE} THEN 0 ELSE {_VALIDE.format('c.accessoireintermediaire')} END)"
 # Chiffre d'affaires d'un contrat c : commission + accessoires du cabinet
 SQL_CHIFFRE_AFFAIRES = f"({_VALIDE.format('c.commissionintermediaire')} + {SQL_ACCESSOIRES_CABINET})"
+# Acte c de l'exercice (paramètres de periode()) : date d'effet dans l'exercice, acte émis au jour
+SQL_EXERCICE = "(c.dateeffet::date BETWEEN %(debut)s AND %(fin)s AND c.dateemission::date <= %(jour)s)"
 # Décaissement de prime mal affectée : compté en négatif, comme la caisse
 _MONTANT_ENCAISSE = ("CASE WHEN UPPER(TRIM(COALESCE(m.abregereglement, ''))) = ANY(%(decaissements)s) "
                      "THEN -de.montant_encaissement ELSE de.montant_encaissement END")
@@ -90,109 +103,142 @@ def _taux(part, total):
     return round(float(part) * 100 / float(total), 1) if total else None
 
 
+def periode(p):
+    """Période complétée : fin de l'exercice et de l'exercice précédent, situation au « jour » et exercice précédent connu
+    au « jour_n1 » (« au » et « au_n1 » à défaut)."""
+    return {**p, "fin": date(p["debut"].year, 12, 31), "fin_n1": date(p["debut_n1"].year, 12, 31),
+            "jour": p.get("jour") or p["au"], "jour_n1": p.get("jour_n1") or p["au_n1"]}
+
+
 def _parametres(p):
-    return {**p, "decaissements": sorted(views_finance.MODES_DECAISSEMENT)}
+    return {**periode(p), "decaissements": sorted(views_finance.MODES_DECAISSEMENT)}
 
 
 # ------------------------------------------------------------------ lectures
 def lire_acquis(cursor, p):
-    """Commissions et accessoires des actes émis du 1er janvier de l'exercice précédent au jour, par mois."""
+    """Commissions et accessoires des actes de l'exercice et de l'exercice précédent connus au jour, par mois de la date
+    d'effet ; comparable : acte de l'exercice précédent déjà émis au « jour_n1 »."""
     return _lignes(cursor, f"""
-        SELECT EXTRACT(YEAR FROM c.dateemission)::int AS annee, EXTRACT(MONTH FROM c.dateemission)::int AS mois,
-               (c.dateemission::date <= %(au_n1)s OR c.dateemission::date >= %(debut)s) AS comparable,
+        SELECT EXTRACT(YEAR FROM c.dateeffet::date)::int AS annee, EXTRACT(MONTH FROM c.dateeffet::date)::int AS mois,
+               (c.dateemission::date <= %(jour_n1)s) AS comparable,
                COUNT(*) AS nombre, SUM({_VALIDE.format('c.commissionintermediaire')}) AS commission,
-               SUM({SQL_ACCESSOIRES_CABINET}) AS accessoires, SUM({_VALIDE.format('c.primenette')}) AS pn
+               SUM({SQL_ACCESSOIRES_CABINET}) AS accessoires, SUM({_VALIDE.format('c.primenette')}) AS pn,
+               SUM({_VALIDE.format('c.primettc')}) AS ttc
         FROM stdcontrat c
-        WHERE {CONTRAT_VALIDE} AND c.dateemission::date BETWEEN %(debut_n1)s AND %(au)s
+        WHERE {CONTRAT_VALIDE} AND c.dateeffet::date BETWEEN %(debut_n1)s AND %(fin)s AND c.dateemission::date <= %(jour)s
         GROUP BY 1, 2, 3
-    """, p)
+    """, periode(p))
+
+
+# Date d'effet de l'acte d'une quittance q (celle de son contrat, de la quittance à défaut)
+_EFFET_QUITTANCE = """LEFT JOIN LATERAL (SELECT MIN(cq.dateeffet)::date AS effet FROM stdcontrat cq
+                                     WHERE cq.idquittance = q.idquittance) eq ON TRUE"""
 
 
 def lire_percu(cursor, p):
-    """Sommes perçues par le cabinet du 1er janvier de l'exercice précédent au jour : (source, idproduit, idcompagnie, jour, montant)."""
+    """Sommes reçues par le cabinet au jour sur les actes de l'exercice et de l'exercice précédent : (source, idproduit,
+    idcompagnie, jour de la réception, effet de l'acte, montant)."""
     p = _parametres(p)
-    lignes = [dict(l, source="Compagnies") for l in _lignes(cursor, """
-        SELECT q.idproduit, pc.compagnie_id AS idcompagnie, pc.date_paiement::date AS jour, SUM(dp.montant_commission_paye) AS montant
+    lignes = [dict(l, source="Compagnies") for l in _lignes(cursor, f"""
+        SELECT q.idproduit, pc.compagnie_id AS idcompagnie, pc.date_paiement::date AS jour,
+               COALESCE(eq.effet, q.dateeffet::date) AS effet, SUM(dp.montant_commission_paye) AS montant
         FROM std_detail_paiement_commission dp
         JOIN std_paiement_commission pc ON pc.id = dp.paiement_id
         JOIN stddetailreversement d ON d.iddetailreversement = dp.detail_reversement_id
         JOIN stddetailencaissement de ON de.iddetailencaissement = d.iddetailencaissement
         JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
-        WHERE NOT dp.est_annule AND pc.date_paiement::date BETWEEN %(debut_n1)s AND %(au)s
-        GROUP BY 1, 2, 3
+        {_EFFET_QUITTANCE}
+        WHERE NOT dp.est_annule AND pc.date_paiement::date <= %(jour)s
+          AND COALESCE(eq.effet, q.dateeffet::date) BETWEEN %(debut_n1)s AND %(fin)s
+        GROUP BY 1, 2, 3, 4
     """, p)]
     if _table(cursor, "lephare_oreole_package"):
         # Oreole Santé, part Santé : gérée sans assureur, ni reversée ni réclamée (consigne du 2026-11-24,
         # views_finance.SQL_EST_OREOLE) ; le cabinet garde sa commission OREOLE (7 % de la prime HT, commission du contrat) à
         # l'encaissement : part du cabinet = commission / cotisation, au prorata de l'encaissé. Le chargement pour sinistres à
         # payer reste à la provision pour dépenses de santé (états financiers OREOLE du 2026-12-02)
+        # Quittances Oreole Santé de l'exercice et du précédent d'abord (premier contrat de la quittance), puis leurs encaissements
         lignes += [dict(l, source="FraisCourtiers") for l in _lignes(cursor, f"""
-            SELECT q.idproduit, ct.idcompagnie, e.dateencaissement::date AS jour,
+            WITH ct AS (
+                SELECT * FROM (
+                    SELECT DISTINCT ON (c.idquittance) c.idquittance, c.iddevis, c.idcompagnie, c.dateeffet::date AS effet,
+                           {_VALIDE.format('c.commissionintermediaire')} AS frais
+                    FROM stdcontrat c WHERE c.idquittance IS NOT NULL ORDER BY c.idquittance, c.idcontrat) premier
+                WHERE premier.effet BETWEEN %(debut_n1)s AND %(fin)s AND premier.frais > 0
+                  AND EXISTS (SELECT 1 FROM lephare_oreole_package opk WHERE opk.iddevis_sante = premier.iddevis)
+            )
+            SELECT q.idproduit, ct.idcompagnie, e.dateencaissement::date AS jour, ct.effet,
                    SUM(({_MONTANT_ENCAISSE}) * ct.frais / NULLIF(q.primettc, 'NaN')) AS montant
-            FROM stddetailencaissement de
+            FROM ct
+            JOIN stdquittance q ON q.idquittance = ct.idquittance
+            JOIN stddetailencaissement de ON de.numeroquittance = q.numeroquittance
             JOIN stdencaissement e ON e.idencaissement = de.idencaissement
             LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = e.idmodepaiement
-            JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
-            JOIN LATERAL (SELECT c.iddevis, c.idcompagnie, {_VALIDE.format('c.commissionintermediaire')} AS frais
-                          FROM stdcontrat c WHERE c.idquittance = q.idquittance ORDER BY c.idcontrat LIMIT 1) ct ON TRUE
-            WHERE NOT COALESCE(e.piece_annulee, FALSE) AND e.dateencaissement::date BETWEEN %(debut_n1)s AND %(au)s
-              AND NULLIF(q.primettc, 'NaN') > 0 AND ct.frais > 0
-              AND EXISTS (SELECT 1 FROM lephare_oreole_package opk WHERE opk.iddevis_sante = ct.iddevis)
-            GROUP BY 1, 2, 3
+            WHERE NOT COALESCE(e.piece_annulee, FALSE) AND e.dateencaissement::date <= %(jour)s
+              AND NULLIF(q.primettc, 'NaN') > 0
+            GROUP BY 1, 2, 3, 4
         """, p)]
     if _table(cursor, "lephare_reprise"):
         # Affaire antérieure soldée : commission déjà perçue hors LE PHARE (date de la reprise à défaut, celle de l'émission)
         lignes += [dict(l, source="Reprises") for l in _lignes(cursor, f"""
             SELECT c.idproduit, c.idcompagnie, COALESCE(r.date_commission_percue, c.dateemission::date) AS jour,
-                   SUM({SQL_CHIFFRE_AFFAIRES}) AS montant
+                   c.dateeffet::date AS effet, SUM({SQL_CHIFFRE_AFFAIRES}) AS montant
             FROM lephare_reprise r JOIN stdcontrat c ON c.idcontrat = r.idcontrat
-            WHERE r.commission_percue AND {CONTRAT_VALIDE}
-              AND COALESCE(r.date_commission_percue, c.dateemission::date) BETWEEN %(debut_n1)s AND %(au)s
-            GROUP BY 1, 2, 3
+            WHERE r.commission_percue AND {CONTRAT_VALIDE} AND c.dateeffet::date BETWEEN %(debut_n1)s AND %(fin)s
+              AND COALESCE(r.date_commission_percue, c.dateemission::date) <= %(jour)s
+            GROUP BY 1, 2, 3, 4
         """, p)]
     return lignes
 
 
 def lire_rafas(cursor, p):
-    """Commission du courtier sur les régimes autofinancés : facturée (date d'émission), réglée (date de règlement), et reste
-    non réglé au jour. Rien sans la migration production 0218."""
+    """Commission du courtier sur les régimes autofinancés : factures de l'exercice et de l'exercice précédent (début de la
+    période facturée), avec leur émission et leur règlement, et reste non réglé au jour, tous exercices. Rien sans la
+    migration production 0218."""
     if not _table(cursor, "lephare_rafas_honoraire"):
         return {"Lignes": [], "NonReglee": 0.0}
+    p = periode(p)
     lignes = _lignes(cursor, """
-        SELECT 'emis' AS sens, date_emission AS jour, COUNT(*) AS nombre, SUM(montant) AS montant, SUM(base) AS base
-        FROM lephare_rafas_honoraire WHERE beneficiaire = 'COURTIER' AND date_emission BETWEEN %(debut_n1)s AND %(au)s GROUP BY 2
-        UNION ALL
-        SELECT 'regle', date_paiement, COUNT(*), SUM(montant), 0
-        FROM lephare_rafas_honoraire WHERE beneficiaire = 'COURTIER' AND date_paiement BETWEEN %(debut_n1)s AND %(au)s GROUP BY 2
+        SELECT periode_du AS effet, date_emission AS emission, date_paiement AS paiement, montant, base
+        FROM lephare_rafas_honoraire
+        WHERE beneficiaire = 'COURTIER' AND periode_du BETWEEN %(debut_n1)s AND %(fin)s AND date_emission <= %(jour)s
     """, p)
     cursor.execute("""SELECT COALESCE(SUM(montant), 0) FROM lephare_rafas_honoraire
-                      WHERE beneficiaire = 'COURTIER' AND date_paiement IS NULL AND date_emission <= %s""", [p["au"]])
-    non_reglee = _nombre(cursor.fetchone()[0])
-    # Commission facturée sur la période : réglée ou non, situation au jour (reste à percevoir)
-    cursor.execute("""
-        SELECT COUNT(*) FILTER (WHERE date_paiement IS NULL), COALESCE(SUM(montant) FILTER (WHERE date_paiement IS NULL), 0),
-               COALESCE(SUM(montant) FILTER (WHERE date_paiement IS NOT NULL), 0)
-        FROM lephare_rafas_honoraire WHERE beneficiaire = 'COURTIER' AND date_emission BETWEEN %(debut)s AND %(au)s
-    """, p)
-    nombre, montant, reglee = cursor.fetchone()
-    return {"Lignes": lignes, "NonReglee": non_reglee,
-            "Periode": {"NombreNonReglee": nombre, "NonReglee": _nombre(montant), "Reglee": _nombre(reglee)}}
+                      WHERE beneficiaire = 'COURTIER' AND date_paiement IS NULL AND date_emission <= %s""", [p["jour"]])
+    return {"Lignes": lignes, "NonReglee": _nombre(cursor.fetchone()[0]), "Periode": rafas_exercice(lignes, p)}
+
+
+def rafas_exercice(lignes, p):
+    """Commission RAFAS de l'exercice (lignes de lire_rafas), réglée ou non au jour : reste à percevoir."""
+    p = periode(p)
+    nombre, non_reglee, reglee = 0, 0.0, 0.0
+    for l in lignes:
+        if not p["debut"] <= _jour(l["effet"]) <= p["fin"]:
+            continue
+        if l.get("paiement") and _jour(l["paiement"]) <= p["jour"]:
+            reglee += _nombre(l["montant"])
+        else:
+            nombre += 1
+            non_reglee += _nombre(l["montant"])
+    return {"NombreNonReglee": nombre, "NonReglee": non_reglee, "Reglee": reglee}
 
 
 def lire_apporteurs(cursor, p):
-    """Commissions des apporteurs d'affaires sur les quittances émises de la période (payées ou à payer)."""
+    """Commissions des apporteurs d'affaires sur les actes de l'exercice (payées ou à payer)."""
     if not _table(cursor, "lephare_commission_apporteur"):
         return {"Payees": 0.0, "APayer": 0.0}
     cursor.execute("""
-        SELECT COALESCE(SUM(montant) FILTER (WHERE statut = 'PAYEE'), 0), COALESCE(SUM(montant) FILTER (WHERE statut = 'A_PAYER'), 0)
-        FROM lephare_commission_apporteur WHERE statut <> 'ANNULEE' AND dateemission BETWEEN %(debut)s AND %(au)s
-    """, p)
+        SELECT COALESCE(SUM(a.montant) FILTER (WHERE a.statut = 'PAYEE'), 0),
+               COALESCE(SUM(a.montant) FILTER (WHERE a.statut = 'A_PAYER'), 0)
+        FROM lephare_commission_apporteur a LEFT JOIN stdcontrat c ON c.idcontrat = a.idcontrat
+        WHERE a.statut <> 'ANNULEE' AND COALESCE(c.dateeffet::date, a.dateemission) BETWEEN %(debut)s AND %(fin)s
+    """, periode(p))
     payees, a_payer = cursor.fetchone()
     return {"Payees": _nombre(payees), "APayer": _nombre(a_payer)}
 
 
 def lire_reste(cursor, p):
-    """Commission de chaque quittance, situation au jour (reste à percevoir) : actes émis sur la période (exercice) et actes
+    """Commission de chaque quittance, situation au jour (reste à percevoir) : actes de l'exercice (date d'effet) et actes
     antérieurs dont la prime est passée par la caisse de LE PHARE (encaissée depuis le début des reversements, ou reversée).
     Encaissé net (décaissements déduits), reversé (bordereaux non annulés), dont payé à la compagnie (bordereau validé,
     « Direct » compris), commission payée par la compagnie et réclamations en cours : mêmes règles que l'écran des
@@ -216,11 +262,11 @@ def lire_reste(cursor, p):
             WHERE de.numeroquittance = q.numeroquittance AND NOT COALESCE(b.annule, FALSE)"""
     return _lignes(cursor, f"""
         WITH ct AS (
-            SELECT c.idquittance, c.dateemission::date >= %(debut)s AS exercice, SUM({SQL_CHIFFRE_AFFAIRES}) AS ca,
+            SELECT c.idquittance, c.dateeffet::date >= %(debut)s AS exercice, SUM({SQL_CHIFFRE_AFFAIRES}) AS ca,
                    BOOL_OR({oreole}) AS oreole, BOOL_OR({reprise}) AS reprise_percue, BOOL_OR({package}) AS package
             FROM stdcontrat c
-            WHERE {CONTRAT_VALIDE} AND c.dateemission::date <= %(au)s
-              AND (c.dateemission::date >= %(debut)s OR c.idquittance IN (
+            WHERE {CONTRAT_VALIDE} AND c.dateemission::date <= %(jour)s AND c.dateeffet::date <= %(fin)s
+              AND (c.dateeffet::date >= %(debut)s OR c.idquittance IN (
                     SELECT qa.idquittance FROM stdquittance qa
                     JOIN stddetailencaissement de ON de.numeroquittance = qa.numeroquittance
                     JOIN stdencaissement e ON e.idencaissement = de.idencaissement
@@ -337,12 +383,16 @@ def _jour(valeur):
 
 
 def assembler(p, acquis, percu, rafas, apporteurs, en_attente=None, reste=None):
-    """Chiffre d'affaires de la période, comparé au même temps de l'exercice précédent, par mois, et perçu par branche et
-    par compagnie. en_attente : commissions des primes reversées non payées (AReclamer, Reclamees), situation au jour ;
-    reste : lignes de lire_reste, ventilées dans « ResteAPercevoir » (absent sans elles)."""
-    annee, debut, au, au_n1 = p["debut"].year, p["debut"], p["au"], p["au_n1"]
+    """Chiffre d'affaires de l'exercice (actes rangés à leur date d'effet), comparé à l'exercice précédent connu à la même
+    date, par mois de la date d'effet, avec ce qui en est déjà perçu, par branche et par compagnie. en_attente : commissions
+    des primes reversées non payées (AReclamer, Reclamees), situation au jour ; reste : lignes de lire_reste, ventilées dans
+    « ResteAPercevoir » (absent sans elles)."""
+    p = periode(p)
+    annee, debut, fin, jour_n1 = p["debut"].year, p["debut"], p["fin"], p["jour_n1"]
+    debut_n1, fin_n1, situation = p["debut_n1"], p["fin_n1"], p["jour"]
     mois = {m: {"Mois": m, "Acquis": 0.0, "AcquisPrecedent": 0.0, "Percu": 0.0} for m in range(1, 13)}
-    t = {"Commissions": 0.0, "Accessoires": 0.0, "Rafas": 0.0, "PrimeNette": 0.0, "Nombre": 0, "Precedent": 0.0}
+    t = {"Commissions": 0.0, "Accessoires": 0.0, "Rafas": 0.0, "PrimeNette": 0.0, "PrimeTtc": 0.0, "Nombre": 0,
+         "Precedent": 0.0}
 
     for l in acquis:
         ca = _nombre(l["commission"]) + _nombre(l["accessoires"])
@@ -350,6 +400,7 @@ def assembler(p, acquis, percu, rafas, apporteurs, en_attente=None, reste=None):
             t["Commissions"] += _nombre(l["commission"])
             t["Accessoires"] += _nombre(l["accessoires"])
             t["PrimeNette"] += _nombre(l["pn"])
+            t["PrimeTtc"] += _nombre(l.get("ttc"))
             t["Nombre"] += l["nombre"]
             mois[l["mois"]]["Acquis"] += ca
         else:
@@ -360,46 +411,52 @@ def assembler(p, acquis, percu, rafas, apporteurs, en_attente=None, reste=None):
     percu_sources = {cle: 0.0 for cle in SOURCES_PERCU}
     percu_n1, par_produit, par_compagnie = 0.0, {}, {}
 
-    def compter_percu(source, jour, montant, id_produit=None, id_compagnie=None):
+    def compter_percu(source, jour, effet, montant, id_produit=None, id_compagnie=None):
+        """Somme reçue le « jour » sur un acte qui prend effet le « effet » : comptée à l'exercice de l'acte."""
         nonlocal percu_n1
-        if debut <= jour <= au:
-            percu_sources[source] += montant
-            mois[jour.month]["Percu"] += montant
-            if source != "Rafas":
-                par_produit[id_produit] = par_produit.get(id_produit, 0.0) + montant
-                par_compagnie[id_compagnie] = par_compagnie.get(id_compagnie, 0.0) + montant
-        elif jour <= au_n1:
+        if debut <= effet <= fin:
+            if jour <= situation:
+                percu_sources[source] += montant
+                mois[effet.month]["Percu"] += montant
+                if source != "Rafas":
+                    par_produit[id_produit] = par_produit.get(id_produit, 0.0) + montant
+                    par_compagnie[id_compagnie] = par_compagnie.get(id_compagnie, 0.0) + montant
+        elif debut_n1 <= effet <= fin_n1 and jour <= jour_n1:
             percu_n1 += montant
 
     for l in percu:
-        compter_percu(l["source"], _jour(l["jour"]), _nombre(l["montant"]), l["idproduit"], l["idcompagnie"])
+        compter_percu(l["source"], _jour(l["jour"]), _jour(l["effet"]), _nombre(l["montant"]), l["idproduit"], l["idcompagnie"])
 
     rafas_nombre = rafas_base = 0.0
     for l in rafas["Lignes"]:
-        jour, montant = _jour(l["jour"]), _nombre(l["montant"])
-        if l["sens"] == "regle":
-            compter_percu("Rafas", jour, montant)
-        elif jour.year == annee:
+        effet, montant = _jour(l["effet"]), _nombre(l["montant"])
+        if debut <= effet <= fin:
             t["Rafas"] += montant
-            rafas_nombre += l["nombre"]
+            rafas_nombre += 1
             rafas_base += _nombre(l["base"])
-            mois[jour.month]["Acquis"] += montant
-        else:
-            mois[jour.month]["AcquisPrecedent"] += montant
-            if jour <= au_n1:
+            mois[effet.month]["Acquis"] += montant
+        elif debut_n1 <= effet <= fin_n1:
+            mois[effet.month]["AcquisPrecedent"] += montant
+            if _jour(l["emission"]) <= jour_n1:
                 t["Precedent"] += montant
+        if l.get("paiement"):
+            compter_percu("Rafas", _jour(l["paiement"]), effet, montant)
 
     total = t["Commissions"] + t["Accessoires"] + t["Rafas"]
     en_attente = en_attente or {}
     attente = {"AReclamer": _nombre(en_attente.get("AReclamer")), "Reclamees": _nombre(en_attente.get("Reclamees")),
                "Rafas": rafas["NonReglee"]}
     retro = apporteurs["Payees"] + apporteurs["APayer"]
-    en_cours = annee == au.year and au.month < 12
+
+    def du_mois(m, montant):
+        # Mois à venir de l'exercice en cours sans acte déjà émis : pas de chiffre (et non zéro)
+        return None if annee == situation.year and m > situation.month and not _franc(montant) else _franc(montant)
+
     resultat = {
         "Total": _franc(total),
         "Commissions": _franc(t["Commissions"]), "Accessoires": _franc(t["Accessoires"]), "Rafas": _franc(t["Rafas"]),
         "Nombre": t["Nombre"], "RafasFactures": int(rafas_nombre), "RafasBase": _franc(rafas_base),
-        "PrimeNette": _franc(t["PrimeNette"]),
+        "PrimeNette": _franc(t["PrimeNette"]), "PrimeTtc": _franc(t["PrimeTtc"]),
         # Revenu du cabinet rapporté aux primes nettes des actes (RAFAS à part : pas de prime d'assurance)
         "TauxMoyen": _taux(t["Commissions"] + t["Accessoires"], t["PrimeNette"]),
         "Precedent": _franc(t["Precedent"]),
@@ -410,10 +467,9 @@ def assembler(p, acquis, percu, rafas, apporteurs, en_attente=None, reste=None):
         "Net": _franc(total - retro),
         "ParMois": [{
             "Mois": m,
-            # Mois à venir de l'exercice en cours : pas de chiffre (et non zéro)
-            "ChiffreAffaires": _franc(v["Acquis"]) if not (en_cours and m > au.month) else None,
+            "ChiffreAffaires": du_mois(m, v["Acquis"]),
             "ChiffreAffairesPrecedent": _franc(v["AcquisPrecedent"]),
-            "Percu": _franc(v["Percu"]) if not (en_cours and m > au.month) else None,
+            "Percu": None if du_mois(m, v["Acquis"]) is None else _franc(v["Percu"]),
         } for m, v in mois.items()],
         "PercuParProduit": {k: _franc(v) for k, v in par_produit.items()},
         "PercuParCompagnie": {k: _franc(v) for k, v in par_compagnie.items()},

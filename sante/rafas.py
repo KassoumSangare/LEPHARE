@@ -1511,21 +1511,8 @@ def supprimer_honoraire(idhonoraire):
     return fonds(h["idconvention"], {"exercice": h["idexercice"]})
 
 
-# ------------------------------------------------------------------ chiffre d'affaires (tableau de bord de la direction)
-def commissions_rafas(cursor, debut, au, debut_n1=None, au_n1=None):
-    """Commission du courtier sur les régimes autofinancés : facturée (date d'émission) et encaissée (date de règlement) sur la période ;
-    chiffre d'affaires du cabinet (demande du 2026-11-10). Zéro tant que la migration production 0218 n'est pas appliquée."""
-    vide = {"Nombre": 0, "Base": 0, "Commission": 0, "CommissionN1": 0, "Percue": 0}
-    if not _tables_presentes(cursor):
-        return vide
-    l = _une(cursor, """SELECT COUNT(*) FILTER (WHERE date_emission BETWEEN %(debut)s AND %(au)s) AS nombre,
-                               COALESCE(SUM(base) FILTER (WHERE date_emission BETWEEN %(debut)s AND %(au)s), 0) AS base,
-                               COALESCE(SUM(montant) FILTER (WHERE date_emission BETWEEN %(debut)s AND %(au)s), 0) AS commission,
-                               COALESCE(SUM(montant) FILTER (WHERE date_emission BETWEEN %(debut_n1)s AND %(au_n1)s), 0) AS commission_n1,
-                               COALESCE(SUM(montant) FILTER (WHERE date_paiement BETWEEN %(debut)s AND %(au)s), 0) AS percue
-                        FROM lephare_rafas_honoraire WHERE beneficiaire = 'COURTIER'""",
-             {"debut": debut, "au": au, "debut_n1": debut_n1 or debut, "au_n1": au_n1 or debut - dt.timedelta(days=1)})
-    return {"Nombre": l["nombre"], "Base": int(l["base"]), "Commission": int(l["commission"]), "CommissionN1": int(l["commission_n1"]), "Percue": int(l["percue"])}
+# Chiffre d'affaires : la commission du courtier (factures COURTIER) est lue par production/chiffre_affaires.py (lire_rafas),
+# rattachée à l'exercice où commence la période facturée
 
 
 # ------------------------------------------------------------------ vues

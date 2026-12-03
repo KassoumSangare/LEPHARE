@@ -12,6 +12,7 @@ import { dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
 import { AnalyseConsommations, BarreFiltres, useAnalyse } from './consommations/AnalyseConsommations';
 import { FILTRES_MINENE, FiltresMinene, MineneConsommations, ONGLETS_MINENE, useMinene } from './consommations/MineneConsommations';
 import { StatistiquesConsommations } from './consommations/StatistiquesConsommations';
+import { StatistiquesMinene } from './consommations/StatistiquesMinene';
 
 /* =========================================================================
    Suivi des consommations santé : relevés du gestionnaire (MCI CARE) importés, droits, plafonds et soldes de chaque assuré et de ses
@@ -22,7 +23,8 @@ import { StatistiquesConsommations } from './consommations/StatistiquesConsommat
    - Suivi : fiche assuré, plafonds, contrôles, anomalies (sante/consommations.py ; « fraude » renommée « anomalie » le 2026-11-11) ;
    - Données : imports des relevés, effectifs et états des cotisations.
    Statistiques (2026-12-02) : état détaillé des consommations par souscripteur au modèle des classeurs d'OREOLE et son fichier Excel
-   (consommations/StatistiquesConsommations.jsx), export à part du rapport Word.
+   (consommations/StatistiquesConsommations.jsx), export à part du rapport Word ; MINENE Santé : état détaillé au modèle « ETAT DES
+   CONSOMMATIONS 2026 » d'OREOLE, clause d'ajustement S/P et prime de l'exercice suivant (consommations/StatistiquesMinene.jsx).
    Données de santé : chaque onglet suit son droit (consommations.view, consommations.fraude, consommations.import).
    ========================================================================= */
 const DROITE = { textAlign: 'right' };
@@ -683,6 +685,7 @@ const ONGLETS_MINENE_LISTE = [
   { groupe: 'Analyse', cle: 'm-familles', libelle: 'Familles et formules', icone: Users },
   { groupe: 'Analyse', cle: 'm-prestations', libelle: 'Prestations', icone: Stethoscope },
   { groupe: 'Analyse', cle: 'm-beneficiaires', libelle: 'Bénéficiaires', icone: UserSearch },
+  { groupe: 'Analyse', cle: 'm-statistiques', libelle: 'Statistiques', icone: FileSpreadsheet },
   { groupe: 'Suivi', cle: 'fiche', libelle: 'Fiche assuré', icone: UserSearch },
   { groupe: 'Suivi', cle: 'fraude', libelle: 'Anomalie', icone: ShieldAlert, droit: 'consommations.fraude' },
   { groupe: 'Données', cle: 'imports', libelle: 'Imports', icone: Upload, droit: 'consommations.import' },
@@ -827,6 +830,7 @@ export default function ConsommationsSantePage() {
             filtres={filtresMinene} onFiltrer={setFiltresMinene} onChangerOnglet={changer} />
         )}
         {onglet === 'statistiques' && !minene && <StatistiquesConsommations />}
+        {onglet === 'm-statistiques' && minene && <StatistiquesMinene />}
         {onglet === 'fiche' && <OngletFiche matriculeInitial={matricule} programme={programme} />}
         {onglet === 'plafonds' && <OngletPlafonds onOuvrir={ouvrirFiche} />}
         {onglet === 'controles' && <OngletControles />}

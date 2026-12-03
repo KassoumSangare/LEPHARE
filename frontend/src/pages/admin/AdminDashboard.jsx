@@ -25,7 +25,7 @@ import {
 } from 'lucide-react';
 
 import {
-  AIDE_CHIFFRE_AFFAIRES, aideResteAPercevoir, Anime, BoutonVoir, Detail, Evolution, francs, heureMaj, Jauge, lignesResteAPercevoir, nombre,
+  AIDE_CHIFFRE_AFFAIRES, aidePercu, aideResteAPercevoir, Anime, BoutonVoir, Detail, Evolution, francs, heureMaj, Jauge, lignesResteAPercevoir, nombre,
   partsChiffreAffaires, pluriel, pourcent, Repartition, Section, Segments, SYNONYMES_CHIFFRE_AFFAIRES, Tuile,
 } from '../../components/common/Cockpit';
 import { GraphiqueMensuel } from '../../components/common/GraphiqueMensuel';
@@ -48,7 +48,7 @@ const ICONES_ALERTE = {
   commissions_a_reclamer: HandCoins,
 };
 
-// Sommes perçues par le cabinet, dans l'ordre de la réponse du serveur
+// Sommes déjà reçues par le cabinet sur les contrats de l'exercice, dans l'ordre de la réponse du serveur
 const SOURCES_PERCU = [
   ['Compagnies', 'Règlements des compagnies'],
   ['FraisCourtiers', 'Commission OREOLE Oreole Santé (7 %)'],
@@ -211,27 +211,27 @@ export const AdminDashboard = () => {
                     <Repartition libelle="Composition du chiffre d'affaires (commissions)" parts={partsChiffreAffaires(ca)} />
                     <dl className="cockpit-chiffres-cles">
                       <div><dt>Taux moyen</dt><dd>{pourcent(ca.TauxMoyen)}</dd><dd className="aide">de la prime nette</dd></div>
-                      <div><dt>Part des primes</dt><dd>{pourcent(ca.PartDesPrimes)}</dd><dd className="aide">des primes TTC émises</dd></div>
+                      <div><dt>Part des primes</dt><dd>{pourcent(ca.PartDesPrimes)}</dd><dd className="aide">des primes TTC de ces actes</dd></div>
                       {ca.Apporteurs?.Total > 0 ? (
                         <div><dt>Après les apporteurs</dt><dd>{francs(ca.Net)}</dd><dd className="aide">{francs(ca.Apporteurs.Total)} leur reviennent</dd></div>
                       ) : (
-                        <div><dt>Actes</dt><dd>{nombre(ca.Nombre)}</dd><dd className="aide">émis sur la période</dd></div>
+                        <div><dt>Actes</dt><dd>{nombre(ca.Nombre)}</dd><dd className="aide">prenant effet en {n}</dd></div>
                       )}
                     </dl>
                   </Tuile>
                 )}
                 {blocPercu && (
                   <Tuile
-                    titre={`Perçu en ${n}`}
+                    titre={`Perçu sur ${n}`}
                     valeur={<Anime valeur={ca.Percu.Total} format={francs} />}
                     icone={PiggyBank}
                     couleur="blue"
                     vers={peut('commissions.view') ? '/admin/commissions' : undefined}
-                    aide="Sommes reçues par le cabinet sur la période : règlements des compagnies, frais courtiers gardés à l'encaissement, affaires antérieures déjà réglées, RAFAS"
+                    aide={aidePercu(n)}
                     evolution={<Evolution actuel={ca.Percu.Total} precedent={ca.PercuPrecedent} au={d.AuPrecedent} />}
                     lignes={sourcesPercues.length
                       ? sourcesPercues.map(([cle, libelle]) => <Detail libelle={libelle} valeur={francs(ca.Percu[cle])} />)
-                      : ['Aucun règlement de commission saisi sur la période']}
+                      : [`Aucune commission reçue sur les contrats ${n}`]}
                   />
                 )}
                 {blocReste && (
@@ -304,7 +304,7 @@ export const AdminDashboard = () => {
             <Section
               icone={BarChart3}
               titre="Chiffre d'affaires par mois"
-              sousTitre={`Commissions du cabinet (au taux et sur les accessoires) des actes émis en ${n} et en ${n - 1}, sommes perçues en ${n}, en francs CFA`}
+              sousTitre={`Commissions du cabinet (au taux et sur les accessoires) des contrats ${n} et ${n - 1}, au mois de leur date d'effet, et part déjà perçue, en francs CFA`}
             >
               <GraphiqueMensuel
                 mois={d.ParMois}
@@ -313,7 +313,7 @@ export const AdminDashboard = () => {
                 series={[
                   { cle: 'ChiffreAffaires', libelle: `Chiffre d'affaires ${n}`, classe: 'n', forme: 'barre' },
                   { cle: 'ChiffreAffairesPrecedent', libelle: `Chiffre d'affaires ${n - 1}`, classe: 'n1', forme: 'barre' },
-                  { cle: 'Percu', libelle: `Perçu en ${n}`, classe: 'enc', forme: 'ligne' },
+                  { cle: 'Percu', libelle: `Déjà perçu sur ${n}`, classe: 'enc', forme: 'ligne' },
                 ]}
               />
             </Section>
@@ -514,10 +514,11 @@ export const AdminDashboard = () => {
               <p className="cockpit-note">
                 {caListes && (
                   <>
-                    Chiffre d'affaires : commission du cabinet sur chaque acte émis sur la période, au taux de la compagnie et sur les
-                    accessoires (accessoire courtier ; en Oreole Santé, frais courtiers et honoraires OREOLE). Les termes {SYNONYMES_CHIFFRE_AFFAIRES} désignent
-                    tous ce chiffre d'affaires. Perçu : règlements des compagnies saisis dans LE PHARE, frais courtiers gardés à
-                    l'encaissement des cotisations, affaires antérieures déjà réglées et commission RAFAS réglée.
+                    Chiffre d'affaires : commission du cabinet sur chaque acte qui prend effet en {n}, quelles que soient ses dates
+                    d'émission et d'encaissement, au taux de la compagnie (en Oreole Santé, commission OREOLE) et sur les accessoires
+                    (accessoire courtier). Les termes {SYNONYMES_CHIFFRE_AFFAIRES} désignent tous ce chiffre d'affaires. Perçu : part
+                    déjà reçue à ce jour, règlements des compagnies saisis dans LE PHARE, commission OREOLE gardée à l'encaissement des
+                    cotisations, affaires antérieures déjà réglées et commission RAFAS réglée.
                     {' '}
                   </>
                 )}
