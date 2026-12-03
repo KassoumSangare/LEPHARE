@@ -185,6 +185,10 @@ const pagesCp = (d) => {
   const ajustement = d.bordereau?.Minene && !Number(d.bordereau.Recap?.Ecart) ? Number(d.bordereau.Recap?.Ajustement) || 0 : 0;
   // Imprimées depuis un avenant (incorporation…) : primes de l'avenant, familles à sa date
   const avenant = Boolean(d.periode && !d.periode.EstBase);
+  // Frais de gestion : hors période à avenants, le champ de la quittance n'est que le reste TTC - (prime nette + accessoires
+  // + taxe) ; un reste de 1 ou 2 F est un arrondi, pas des frais (la CP imprimait -2, -1 ou 1 F que la facture n'a pas ;
+  // contrôle facture / CP du 2026-12-03)
+  const fraisGestion = Math.abs(Number(q.FraisGestion) || 0) <= 2 ? 0 : Number(q.FraisGestion);
   const page1 = `
     <div class="bandeau">${q.NumeroPolice ? `CONDITIONS PARTICULIERES${avenant ? ` - AVENANT N° ${texte(q.NumeroAvenant)} -` : ''} POLICE` : 'DEVIS'} N° ${texte(numero)}</div>
     <table class="cadre entete">
@@ -201,7 +205,7 @@ const pagesCp = (d) => {
     </tr></table>
     <table class="primes">
       <tr>${ajustement ? `<td>Prime Nette avant ajustement</td><td>${libelleAjustement(d.bordereau.TauxAjustement)}</td>` : ''}<td>Prime Nette</td><td>Accessoires</td><td>Taxe</td><td>Frais de Gestion</td><td>Prime TTC</td></tr>
-      <tr>${ajustement ? `<td>${montant(d.bordereau.Recap.PrimeNetteAvantAjustement)}</td><td>${ajustement < 0 ? '- ' : '+ '}${montant(Math.abs(ajustement))}</td>` : ''}<td>${montant(q.PrimeNetteHorsFga ?? q.PrimeNette)}</td><td>${montant(q.Accessoire)}</td><td>${montant(q.TaxeEnregistrement)}</td><td>${montant(q.FraisGestion)}</td><td>${montant(q.PrimeTtc)}</td></tr>
+      <tr>${ajustement ? `<td>${montant(d.bordereau.Recap.PrimeNetteAvantAjustement)}</td><td>${ajustement < 0 ? '- ' : '+ '}${montant(Math.abs(ajustement))}</td>` : ''}<td>${montant(q.PrimeNetteHorsFga ?? q.PrimeNette)}</td><td>${montant(q.Accessoire)}</td><td>${montant(q.TaxeEnregistrement)}</td><td>${montant(fraisGestion)}</td><td>${montant(q.PrimeTtc)}</td></tr>
     </table>
     ${mentionAvenants(d.periode)}
     <div class="rubrique">OBJET DU CONTRAT</div>

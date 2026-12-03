@@ -1192,7 +1192,13 @@ const ID_INDIVIDUELLE_CHAUFFEUR = 16;
 // Prime nette du récapitulatif des CP auto : hors FGA (qui a sa ligne), CEDEAO comprise comme dans
 // le tableau des garanties (pas de ligne CEDEAO au récapitulatif). Un devis à primes imposées
 // (sp_maj_manuelle_primes) enregistre sa prime nette sans la CEDEAO : elle y est alors rajoutée.
+// En-tête vide (devis de renouvellement de flotte pas encore finalisé) : ni prime nette ni FGA au récapitulatif, comme sur
+// la facture (la CP imprimait une prime nette négative, moins le FGA des véhicules ; contrôle facture / CP du 2026-12-03)
+const enteteVideAuto = (q) => Math.round(Number(q.PrimeNette) || 0) === 0 && Math.round(Number(q.PrimeTtc) || 0) === 0;
+const fgaRecapAuto = (q) => (enteteVideAuto(q) ? 0 : q.Fga);
+
 const primeNetteRecapAuto = (q, estNsia, primeImposee = false) => {
+  if (enteteVideAuto(q)) return 0;
   const pnHorsFgaEnregistree = q.PrimeNetteHorsFga ?? (q.PrimeNette !== undefined && q.PrimeNette !== null
     ? Number(q.PrimeNette) - Number(q.Fga || 0) : null);
   if (pnHorsFgaEnregistree === null) return null;
@@ -1373,7 +1379,7 @@ const buildConditionsParticulieresMono = (quote, cp, { contrat = false } = {}) =
             <tr><td>Prime Nette</td><td>${montant(primeNetteHorsFga)}</td></tr>
             <tr><td>Accessoire</td><td>${montant(q.Accessoire)}</td></tr>
             <tr><td>Taxe d'enregistrement</td><td>${montant(q.TaxeEnregistrement)}</td></tr>
-            <tr><td>FGA</td><td>${montant(q.Fga)}</td></tr>
+            <tr><td>FGA</td><td>${montant(fgaRecapAuto(q))}</td></tr>
             <tr><td>Prime TTC</td><td>${montant(q.PrimeTtc)}</td></tr>
           </table>
           <table class="cpn-net">
@@ -1662,7 +1668,7 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
             <tr><td>Prime Nette</td><td>${primeNetteRecap === null ? VIDE : montant(primeNetteRecap)}</td></tr>
             <tr><td>Accessoire</td><td>${montant(q.Accessoire)}</td></tr>
             <tr><td>Taxe d'enregistrement</td><td>${montant(q.TaxeEnregistrement)}</td></tr>
-            <tr><td>FGA</td><td>${montant(q.Fga)}</td></tr>
+            <tr><td>FGA</td><td>${montant(fgaRecapAuto(q))}</td></tr>
             <tr><td>Prime TTC</td><td>${montant(q.PrimeTtc)}</td></tr>
           </table>
           <div class="cpf-net"><span>Total net à payer</span><span>${montant(q.PrimeTtc)}</span></div>
@@ -1996,18 +2002,24 @@ const tableauGarantiesIa = (garanties, { capitalTexte = false } = {}) => {
     </table>`;
 };
 
-// Frais de gestion (ADEC des IA MINENE) comptés dans les accessoires : pas de ligne à part hors Santé (demande du 2026-12-03)
-const decompteIa = (q, primeNette) => `
+// Décompte des documents IA aux montants de la facture (montantsFacture, contrôle facture / CP du 2026-12-03) : frais de
+// gestion enregistrés (ADEC des IA MINENE) comptés dans les accessoires, pas de ligne à part hors Santé (demande du
+// 2026-12-03). Le champ FraisGestion de la quittance n'était que le reste TTC - détail (793, 1 ou 2 F imprimés en frais)
+const decompteIa = (q, quote) => {
+  const { colonnes, ttc } = montantsFacture(q, { idProduit: 2, nsia: /NSIA/i.test(q.RaisonSociale || ''), fraisGestion: fraisGestionImpression(quote) ?? 0 });
+  const c = Object.fromEntries(colonnes);
+  return `
   <div class="ia-decompte">
-    <p>Par conséquent, le souscripteur s'engage à payer au comptant à la signature du présent avenant la somme de FCFA ${montantIa(q.PrimeTtc)} décomptée comme suit:</p>
+    <p>Par conséquent, le souscripteur s'engage à payer au comptant à la signature du présent avenant la somme de FCFA ${montantIa(ttc)} décomptée comme suit:</p>
     <table class="ia-montants">
-      <tr><td>Prime nette:</td><td>${montantIa(primeNette)}</td></tr>
-      <tr><td>Accessoires:</td><td>${montantIa((Number(q.Accessoire) || 0) + (Number(q.FraisGestion) || 0))}</td></tr>
-      <tr><td>Taxes d'enregistrement:</td><td>${montantIa(q.TaxeEnregistrement)}</td></tr>
-      <tr><td>Total à Payer:</td><td>${montantIa(q.PrimeTtc)}</td></tr>
+      <tr><td>Prime nette:</td><td>${montantIa(c['PRIME NETTE'])}</td></tr>
+      <tr><td>Accessoires:</td><td>${montantIa(c.ACCESSOIRE)}</td></tr>
+      <tr><td>Taxes d'enregistrement:</td><td>${montantIa(c.TAXES)}</td></tr>
+      <tr><td>Total à Payer:</td><td>${montantIa(ttc)}</td></tr>
     </table>
     <p>Il n'est pas autrement dérogé au terme du présent contrat</p>
   </div>`;
+};
 
 // Proposition IA « groupe » (devis flotte) - modèle URANUS « PROPOSITION INDIVIDUELLE ACCIDENTS GROUPE »
 const buildPropositionIaGroupe = (quote, donnees) => {
@@ -2033,7 +2045,7 @@ const buildPropositionIaGroupe = (quote, donnees) => {
       </div>
       ${paragrapheProposition(q)}
       ${estCategorieGroupe(q) ? '' : tableauGarantiesIa(donnees.garanties, { capitalTexte: true })}
-      ${decompteIa(q, q.PrimeNetteHorsFga)}
+      ${decompteIa(q, quote)}
       <div class="ia-fait">Fait à ${echapperHtml(villeSignature())}, le ${dateTiret(estAvenantIncorporation(quote) ? q.DateEffet : q.DateEmission)}</div>
       <div class="ia-signatures"><div>LE SOUSCRIPTEUR</div><div>POUR LA COMPAGNIE</div></div>
     </div>`;
@@ -2093,7 +2105,7 @@ const buildConditionsParticulieresIa = (quote, donnees) => {
         </div>
       </div>
       ${tableauGarantiesIa(donnees.garanties)}`}
-      ${decompteIa(q, q.PrimeNette)}
+      ${decompteIa(q, quote)}
       <div class="ia-fait">Fait à ${echapperHtml(villeSignature())} le ${dateBarre(estAvenantIncorporation(quote) ? q.DateEffet : q.DateEmission)}</div>
       <div class="ia-signatures"><div>Le Souscripteur</div><div>Pour la Compagnie</div></div>
     </div>`;
