@@ -652,6 +652,19 @@ def _offre_saisie(cursor, id_offre, id_devis, incorporation):
     return offre
 
 
+def taux_commission_devis(cursor, id_devis, id_compagnie, date_emission):
+    """Taux de commission du cabinet d'un devis Vie : celui de son offre commerciale (Réglages Vie, demande du 2026-12-03 :
+    AFA 30 %, Retraite complémentaire 2 %), sinon celui de la compagnie. Même règle que sp_confirmation_devis v5 ; sans la
+    migration production 0238 : taux de la compagnie seul."""
+    cursor.execute("SELECT to_regprocedure('public.fn_lephare_taux_commission_vie(integer)') IS NOT NULL")
+    if cursor.fetchone()[0]:
+        cursor.execute("SELECT COALESCE(fn_lephare_taux_commission_vie(%s), fn_get_taux_commission(%s, %s, %s), 0)",
+                       [id_devis, ID_PRODUIT_VIE, id_compagnie, date_emission])
+    else:
+        cursor.execute("SELECT COALESCE(fn_get_taux_commission(%s, %s, %s), 0)", [ID_PRODUIT_VIE, id_compagnie, date_emission])
+    return Decimal(str(cursor.fetchone()[0] or 0))
+
+
 def enregistrer(donnees, id_utilisateur):
     from . import vie_retraite  # import local : vie_retraite reprend les outils de ce module
 
@@ -768,8 +781,7 @@ def enregistrer(donnees, id_utilisateur):
                 [id_devis, assure["IdClient"], assure["Rang"], assure["Qualite"], assure["Beneficiaires"], assure["Acte"]],
             )
         vie_offres.lier_devis(cursor, id_devis, offre, str(donnees.get("Fichier") or "").strip())
-        cursor.execute("SELECT COALESCE(fn_get_taux_commission(%s, %s, %s), 0)", [ID_PRODUIT_VIE, entete["IdCompagnie"], date_emission_du_jour()])
-        taux_commission = Decimal(str(cursor.fetchone()[0] or 0))
+        taux_commission = taux_commission_devis(cursor, id_devis, entete["IdCompagnie"], date_emission_du_jour())
         cursor.execute(
             """
             UPDATE stddevis SET primeannuelle = %s, primenette = %s, accessoire = %s, accessoirecompagnie = %s,

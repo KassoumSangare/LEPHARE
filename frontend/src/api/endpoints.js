@@ -258,6 +258,8 @@ export const customerApi = {
   // GET /api/client/:id/dossier/ (dossier 360° : identité, synthèse, tous les devis en cours et
   // toutes les émissions de contrats du client, filtrés en base)
   getDossierClient: async (id) => (await apiClient.get(`/client/${id}/dossier/`)).data,
+  // GET /api/client/:id/releve-compte/?du=&au= (extrait de compte : quittances de la période et non soldées, devis de la période)
+  getReleveCompte: async (id, params) => (await apiClient.get(`/client/${id}/releve-compte/`, { params })).data,
   // POST /api/client/
   createClient: async (clientData) => {
     const payload = sanitizeClientForApi(clientData);

@@ -142,6 +142,28 @@ class ClientViewSet(viewsets.ModelViewSet):
             }
         )
 
+    @action(detail=True, methods=["get"], url_path="releve-compte")
+    def releve_compte(self, request, pk=None):
+        """Extrait de compte du client du <du> au <au> (AAAA-MM-JJ, année en cours par défaut) : quittances de la période et
+        quittances non soldées, devis de la période (production/releve_compte.extrait_compte_client)."""
+        from datetime import date
+
+        from django.db import connection
+
+        from production.releve_compte import extrait_compte_client
+
+        aujourdhui = date.today()
+        try:
+            du = date.fromisoformat(request.query_params.get("du") or f"{aujourdhui.year}-01-01")
+            au = date.fromisoformat(request.query_params.get("au") or f"{aujourdhui.year}-12-31")
+        except ValueError:
+            return Response({"error": "Période : dates attendues au format AAAA-MM-JJ."}, status=status.HTTP_400_BAD_REQUEST)
+        if du > au:
+            return Response({"error": "Période : la date de début dépasse la date de fin."}, status=status.HTTP_400_BAD_REQUEST)
+        client = self.get_object()
+        with connection.cursor() as cursor:
+            return Response(extrait_compte_client(cursor, client.IdClient, du, au))
+
 
 class ClientRestreintViewSet(viewsets.ModelViewSet):
     queryset = Client.objects.filter(~Q(IdClient=0)).exclude(Statut=STATUT_ARCHIVE).order_by("Nom", "Prenoms")[:5000]

@@ -121,14 +121,16 @@
 
 /* ---------- réglages : offres */
 .vie-offres-admin { display: flex; flex-direction: column; gap: 0.6rem; }
-.vie-offre-carte { display: grid; grid-template-columns: 1.4fr 1fr 0.9fr 1.2fr 70px auto; gap: 0.6rem; align-items: end; padding: 0.75rem 0.85rem; border-radius: 12px;
+/* Sans le taux de commission (migration production 0238 absente) : une colonne de moins */
+.vie-offres-admin.sans-taux .vie-offre-carte { grid-template-columns: 1.4fr 1fr 0.9fr 1.2fr 70px auto; }
+.vie-offre-carte { display: grid; grid-template-columns: 1.4fr 1fr 0.9fr 1.2fr 70px 70px auto; gap: 0.6rem; align-items: end; padding: 0.75rem 0.85rem; border-radius: 12px;
   border: 1px solid var(--border-subtle); background: var(--bg-surface); transition: border-color var(--transition-fast), opacity var(--transition-fast); }
 .vie-offre-carte.inactive { opacity: 0.65; }
 .vie-offre-carte.modifiee { border-color: var(--vie-bord); }
 .vie-offre-carte label { display: flex; flex-direction: column; gap: 0.25rem; font-size: 0.7rem; font-weight: 700; color: var(--text-muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .vie-offre-carte .large { grid-column: 1 / -2; }
 .vie-offre-carte-actions { display: flex; align-items: center; gap: 0.4rem; }
-@media (max-width: 980px) { .vie-offre-carte { grid-template-columns: 1fr 1fr; } .vie-offre-carte .large { grid-column: 1 / -1; } }
+@media (max-width: 980px) { .vie-offre-carte, .vie-offres-admin.sans-taux .vie-offre-carte { grid-template-columns: 1fr 1fr; } .vie-offre-carte .large { grid-column: 1 / -1; } }
 
 @media (prefers-reduced-motion: reduce) {
   .vie-offre-texte, .vie-kpi, .vie-table tbody tr, .vie-suggestion, .vie-depot.survol { animation: none; }

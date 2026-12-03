@@ -5,8 +5,9 @@ migration production 0219 (production/vie_offres.py).
 
 Pour chaque offre : libellé de la liste, formulaire de saisie (assurés avec capital et prime, ou cotisations salarié et
 employeur), périodicité (Mensuelle : un état par mois, du 1er au dernier jour), sous-garantie portée par les lignes du
-devis, description affichée sous la liste, ordre et activation. Une offre déjà utilisée n'est jamais supprimée : elle se
-désactive (les devis qui la portent la gardent).
+devis, description affichée sous la liste, ordre, activation et taux de commission du cabinet (migration production 0238,
+demande du 2026-12-03 : AFA 30 %, Retraite complémentaire 2 % ; vide = taux de la compagnie). Une offre déjà utilisée
+n'est jamais supprimée : elle se désactive (les devis qui la portent la gardent).
 
 GET  /api/parametrage/vie/offres/            offres (actives et inactives), formulaires, périodicités, sous-garanties Vie
 POST /api/parametrage/vie/offres/            nouvelle offre
@@ -17,6 +18,7 @@ Lecture pour tout utilisateur connecté, écriture selon le droit tarifs.update 
 
 import re
 import unicodedata
+from decimal import Decimal, InvalidOperation
 
 from django.db import connection, transaction
 from rest_framework import permissions, status
@@ -66,6 +68,20 @@ def _code(cursor, libelle, id_offre=0):
         code = f"{base}_{rang}"
 
 
+def _taux(valeur):
+    """Taux de commission saisi : vide = taux de la compagnie, sinon pourcentage de 0 à 100 (deux décimales)."""
+    texte = str(valeur if valeur is not None else "").strip().replace(",", ".").replace("%", "").strip()
+    if not texte:
+        return None
+    try:
+        taux = Decimal(texte)
+    except InvalidOperation as erreur:
+        raise ErreurParametrage("Taux de commission : nombre attendu, ou vide pour le taux de la compagnie.") from erreur
+    if not taux.is_finite() or not 0 <= taux <= 100:
+        raise ErreurParametrage("Taux de commission : entre 0 et 100 %.")
+    return taux.quantize(Decimal("0.01"))
+
+
 def _saisie(cursor, donnees, id_offre=0):
     libelle = _texte(donnees.get("Libelle"), 100, "Libellé", obligatoire=True)
     if "(" in libelle or ")" in libelle:
@@ -90,11 +106,19 @@ def _saisie(cursor, donnees, id_offre=0):
     if not 0 <= ordre <= 999:
         raise ErreurParametrage("Ordre : entre 0 et 999.")
     return {"Libelle": libelle, "Saisie": saisie, "Periodicite": periodicite, "IdGarantie": id_garantie, "Ordre": ordre,
-            "Description": _texte(donnees.get("Description"), 500, "Description"), "Actif": bool(donnees.get("Actif", True))}
+            "Description": _texte(donnees.get("Description"), 500, "Description"), "Actif": bool(donnees.get("Actif", True)),
+            "TauxCommission": _taux(donnees.get("TauxCommission"))}
+
+
+def _ecrire_taux(cursor, id_offre, offre):
+    """Taux de commission de l'offre (colonne de la migration production 0238, rien à écrire sans elle)."""
+    if vie_offres.taux_reglable(cursor):
+        cursor.execute("UPDATE lephare_vie_offre SET taux_commission = %s WHERE idoffre = %s", [offre["TauxCommission"], id_offre])
 
 
 def _reponse(cursor, **extra):
     return Response({"Offres": _liste(cursor), "Garanties": _garanties(cursor), "Reglable": True,
+                     "TauxReglable": vie_offres.taux_reglable(cursor),
                      "Saisies": [{"Code": c, "Libelle": l} for c, l in vie_offres.SAISIES.items()],
                      "Periodicites": [{"Code": c, "Libelle": l} for c, l in vie_offres.PERIODICITES.items()]} | extra)
 
@@ -128,6 +152,7 @@ def offres(request):
                  offre["Description"], offre["Actif"], offre["Ordre"], _auteur(request)],
             )
             id_offre = cursor.fetchone()[0]
+            _ecrire_taux(cursor, id_offre, offre)
         apres = vie_offres.offre_par_id(cursor, id_offre)
         _journal(request, f"Offre Vie « {offre['Libelle']} » créée", {"avant": None, "apres": apres})
         return _reponse(cursor, Offre=apres)
@@ -167,6 +192,7 @@ def offre(request, id_offre):
             [offre_saisie["Libelle"], offre_saisie["Saisie"], offre_saisie["Periodicite"], offre_saisie["IdGarantie"],
              offre_saisie["Description"], offre_saisie["Actif"], offre_saisie["Ordre"], _auteur(request), id_offre],
         )
+        _ecrire_taux(cursor, id_offre, offre_saisie)
         apres = vie_offres.offre_par_id(cursor, id_offre)
         _journal(request, f"Offre Vie « {apres['Libelle']} » modifiée", {"avant": avant, "apres": apres})
         return _reponse(cursor, Offre=apres)

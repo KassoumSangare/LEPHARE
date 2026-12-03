@@ -4,6 +4,10 @@ dans l'administration (Réglages Vie, configuration_api/parametrage_vie.py) et p
 d'un devis Vie (production/afa.py). Tables de la migration production 0219 : lephare_vie_offre, lephare_vie_devis (offre de
 chaque devis), lephare_vie_cotisant (salariés d'un état de cotisations, production/vie_retraite.py).
 
+Taux de commission du cabinet par offre (demande du 2026-12-03 : AFA 30 %, Retraite complémentaire 2 % ; migration production
+0238) : lephare_vie_offre.taux_commission, vide = taux de la compagnie ; appliqué au devis (afa.taux_commission), à la
+confirmation et à la correction du contrat (fn_lephare_taux_commission_vie).
+
 Base où la migration 0219 n'est pas encore appliquée : seule l'offre AFA est proposée et les devis AFA s'enregistrent comme
 avant (aucune requête sur les tables absentes, qui mettrait l'écran en erreur).
 """
@@ -18,10 +22,12 @@ MIGRATION = "production 0219_vie_offres_commerciales"
 
 # Offre des devis Vie d'avant les offres commerciales et des bases sans la migration 0219
 OFFRE_AFA = {"IdOffre": 0, "Code": CODE_AFA, "Libelle": "AFA", "Saisie": SAISIE_CAPITAL, "Periodicite": "ANNUELLE",
-             "IdGarantie": ID_GARANTIE_DECES, "Garantie": "DÉCÈS TOUTES CAUSES", "Description": "", "Actif": True, "Ordre": 1}
+             "IdGarantie": ID_GARANTIE_DECES, "Garantie": "DÉCÈS TOUTES CAUSES", "Description": "", "Actif": True, "Ordre": 1,
+             "TauxCommission": None}
 
 COLONNES = """o.idoffre, o.code, o.libelle, o.saisie, o.periodicite, o.idgarantie, TRIM(COALESCE(sg.libellesousgarantie, '')),
               o.description, o.actif, o.ordre"""
+MIGRATION_TAUX = "production 0238_commission_vie_par_offre"
 
 
 def tables_presentes(cursor):
@@ -30,10 +36,23 @@ def tables_presentes(cursor):
     return bool(cursor.fetchone()[0])
 
 
+def taux_reglable(cursor):
+    """Migration 0238 appliquée : taux de commission du cabinet réglé par offre (lephare_vie_offre.taux_commission)."""
+    cursor.execute("""SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public'
+                      AND table_name = 'lephare_vie_offre' AND column_name = 'taux_commission')""")
+    return bool(cursor.fetchone()[0])
+
+
+def _colonnes(cursor):
+    return COLONNES + (", o.taux_commission" if taux_reglable(cursor) else ", NULL::numeric")
+
+
 def _offre(ligne):
-    idoffre, code, libelle, saisie, periodicite, idgarantie, garantie, description, actif, ordre = ligne
+    idoffre, code, libelle, saisie, periodicite, idgarantie, garantie, description, actif, ordre = ligne[:10]
+    taux = ligne[10] if len(ligne) > 10 else None
     return {"IdOffre": idoffre, "Code": code, "Libelle": libelle, "Saisie": saisie, "Periodicite": periodicite,
-            "IdGarantie": idgarantie, "Garantie": garantie, "Description": description, "Actif": bool(actif), "Ordre": ordre}
+            "IdGarantie": idgarantie, "Garantie": garantie, "Description": description, "Actif": bool(actif), "Ordre": ordre,
+            "TauxCommission": float(taux) if taux is not None else None}
 
 
 def offres(cursor, actives_seulement=True):
@@ -41,7 +60,7 @@ def offres(cursor, actives_seulement=True):
     if not tables_presentes(cursor):
         return [dict(OFFRE_AFA)]
     cursor.execute(
-        f"""SELECT {COLONNES} FROM lephare_vie_offre o LEFT JOIN stdsousgarantie sg ON sg.idsousgarantie = o.idgarantie
+        f"""SELECT {_colonnes(cursor)} FROM lephare_vie_offre o LEFT JOIN stdsousgarantie sg ON sg.idsousgarantie = o.idgarantie
             {'WHERE o.actif' if actives_seulement else ''} ORDER BY o.ordre, o.libelle"""
     )
     return [_offre(l) for l in cursor.fetchall()]
@@ -51,11 +70,12 @@ def offre_par_id(cursor, id_offre):
     """Offre n° id_offre (0 ou vide : AFA), None si inconnue."""
     if not tables_presentes(cursor):
         return dict(OFFRE_AFA) if not id_offre else None
+    colonnes = _colonnes(cursor)
     if id_offre:
-        cursor.execute(f"""SELECT {COLONNES} FROM lephare_vie_offre o LEFT JOIN stdsousgarantie sg ON sg.idsousgarantie = o.idgarantie
+        cursor.execute(f"""SELECT {colonnes} FROM lephare_vie_offre o LEFT JOIN stdsousgarantie sg ON sg.idsousgarantie = o.idgarantie
                            WHERE o.idoffre = %s""", [id_offre])
     else:
-        cursor.execute(f"""SELECT {COLONNES} FROM lephare_vie_offre o LEFT JOIN stdsousgarantie sg ON sg.idsousgarantie = o.idgarantie
+        cursor.execute(f"""SELECT {colonnes} FROM lephare_vie_offre o LEFT JOIN stdsousgarantie sg ON sg.idsousgarantie = o.idgarantie
                            WHERE o.code = %s""", [CODE_AFA])
     ligne = cursor.fetchone()
     return _offre(ligne) if ligne else (dict(OFFRE_AFA) if not id_offre else None)
@@ -80,7 +100,7 @@ def offre_du_devis(cursor, id_devis):
         return dict(OFFRE_AFA)
     cursor.execute(
         f"""{CHAINE}
-            SELECT {COLONNES} FROM chaine c
+            SELECT {_colonnes(cursor)} FROM chaine c
             JOIN lephare_vie_devis v ON v.iddevis = c.iddevis
             JOIN lephare_vie_offre o ON o.idoffre = v.idoffre
             LEFT JOIN stdsousgarantie sg ON sg.idsousgarantie = o.idgarantie

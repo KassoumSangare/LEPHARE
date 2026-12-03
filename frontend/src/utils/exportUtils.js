@@ -3299,6 +3299,96 @@ export const printReleveCompte = (releve, lignes) => {
 };
 
 /* =========================================================================
+   EXTRAIT DE COMPTE D'UN CLIENT (fiche client, modèle OREOLE « releve de compte.pdf » reçu le 2026-12-03) : période,
+   nom et adresse du client ; par ligne période, opération (branche fusionnée sur ses lignes consécutives, sinon dans le
+   libellé), débit, crédit, solde, nature de l'encaissement ; total ; « Fait à … », « Pour la société » signé à la main.
+   Données : customerApi.getReleveCompte (production/releve_compte.extrait_compte_client).
+   ========================================================================= */
+const EXTRAIT_STYLES = `
+  .rlv-titre.ext { margin-bottom: 3mm; font-size: 8.5pt; }
+  .rlv-sous-titre { text-align: center; font-weight: 700; font-size: 8pt; margin: 0 0 6mm; }
+  .rlv-entete.ext { grid-template-columns: 28mm 1fr; margin: 0 0 7mm 30mm; row-gap: 4mm; }
+  .rlv-table td.br { font-weight: 700; }
+  .rlv-table td.nat { font-size: 6.8pt; }
+  .rlv-signe.ext { text-transform: none; }
+`;
+
+export const buildExtraitCompte = (releve, lignes) => {
+  const e = echapperHtml;
+  const f = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/[\u202f\u00a0]/g, ' ');
+  const periode = (l) => [dateCourte(l.DateEffet), dateCourte(l.DateExpiration)].filter(Boolean).join(' au ');
+  // Branche après branche, puis par date d'effet (ordre du serveur gardé pour les égalités)
+  const ls = lignes.map((l, i) => ({ ...l, rang: i })).sort((a, b) => (a.IdProduit || 0) - (b.IdProduit || 0)
+    || String(a.Branche).localeCompare(String(b.Branche), 'fr') || String(a.DateEffet).localeCompare(String(b.DateEffet)) || a.rang - b.rang);
+  // Fusions sur les lignes consécutives : période identique ; même branche (cellule « Automobile » du modèle)
+  const etendue = (i, egal) => {
+    if (i > 0 && egal(ls[i - 1], ls[i])) return 0;
+    let n = 1;
+    while (i + n < ls.length && egal(ls[i], ls[i + n])) n += 1;
+    return n;
+  };
+  const memePeriode = (a, b) => periode(a) === periode(b);
+  const memeBranche = (a, b) => a.Branche === b.Branche;
+  const blocBranche = ls.map((l, i) => {
+    let debut = i;
+    while (debut > 0 && memeBranche(ls[debut - 1], l)) debut -= 1;
+    return etendue(debut, memeBranche);
+  });
+  const somme = (champ) => lignes.reduce((t, l) => t + (Number(l[champ]) || 0), 0);
+  const corps = ls.map((l, i) => {
+    const nPeriode = etendue(i, memePeriode);
+    const nBranche = etendue(i, memeBranche);
+    const groupe = blocBranche[i] > 1;
+    const operation = groupe
+      ? `${nBranche ? `<td class="br" rowspan="${nBranche}">${e(l.Branche)}</td>` : ''}<td class="op">${e(l.OperationCourte)}</td>`
+      : `<td class="op" colspan="2">${e(l.Operation).replace(e(` police ${l.Branche} `), ` police <b>${e(l.Branche)}</b> `)}</td>`;
+    return `<tr>
+        ${nPeriode ? `<td rowspan="${nPeriode}">${e(periode(l))}</td>` : ''}
+        ${operation}
+        <td class="n">${f(l.Debit)}</td><td class="n">${f(l.Credit)}</td><td class="n">${f(l.Solde)}</td>
+        <td class="nat">${e(l.NatureEncaissement || '')}</td>
+      </tr>`;
+  }).join('');
+  const aujourdhui = new Date().toLocaleDateString('fr-FR', { day: '2-digit', month: 'long', year: 'numeric' })
+    .replace(/ (\p{L})/u, (m, l) => ` ${l.toUpperCase()}`);
+  const mentions = String(parametre('documents.mentions_legales', '') || '').trim();
+  const marque = String(parametre('documents.mention_marque', '') || '').trim();
+
+  return `<style>${RELEVE_STYLES}${EXTRAIT_STYLES}</style>
+  <div class="rlv">
+    <img class="rlv-logo" src="${e(logoCabinetEntete())}" alt="${e(nomCabinet())}" />
+    <div class="rlv-titre ext">EXTRAIT DE COMPTE</div>
+    <div class="rlv-sous-titre">Période du ${e(dateCourte(releve.Du))} au ${e(dateCourte(releve.Au))}</div>
+    <div class="rlv-entete ext">
+      <span>Nom :</span><b>${e(releve.Client?.Nom || '')}</b>
+      <span>Adresse:</span><b>${e(releve.Client?.Adresse || '')}</b>
+    </div>
+    <div class="rlv-corps">
+      <table class="rlv-table">
+        <colgroup><col style="width:14%"/><col style="width:12%"/><col style="width:25%"/><col style="width:12%"/><col style="width:10%"/><col style="width:12%"/><col style="width:15%"/></colgroup>
+        <tr><th>Période</th><th colspan="2">Opération</th><th>Débit</th><th>Crédit</th><th>Solde</th><th>Nature de l'encaissement</th></tr>
+        ${corps}
+        <tr class="total"><td colspan="3">TOTAL</td><td class="n">${f(somme('Debit'))}</td>
+          <td class="n">${f(somme('Credit'))}</td><td class="n">${f(somme('Solde'))}</td><td></td></tr>
+      </table>
+      <div class="rlv-fait">Fait à ${e(villeSignature())}, le ${e(aujourdhui)}</div>
+      <div class="rlv-signe ext">Pour la société${espaceSignatureManuscrite()}</div>
+    </div>
+    ${marque ? `<div class="rlv-marque">${e(marque)}</div>` : ''}
+    <div class="rlv-pied">
+      <img src="${e(logoCabinetPied())}" alt="" />
+      ${mentions ? `<div>${e(mentions)}</div>` : ''}
+    </div>
+  </div>`;
+};
+
+/** Imprime l'extrait de compte d'un client avec les lignes retenues (données de customerApi.getReleveCompte). */
+export const printExtraitCompte = (releve, lignes) => {
+  if (!releve || !lignes?.length) return;
+  openPrintWindow(`Extrait de compte ${releve.Client?.Nom || ''}`.trim(), buildExtraitCompte(releve, lignes));
+};
+
+/* =========================================================================
    VOYAGE : Attestation d'assurance et d'assistance voyage d'un contrat (demande de visa),
    d'après l'attestation AMSA imprimée fournie par l'utilisateur (certificat AMSAVOCIV00001381).
    Garanties, convention et assistance (COVEREDGE) sont celles de cet imprimé : AMSA n'a qu'une

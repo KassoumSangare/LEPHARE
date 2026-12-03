@@ -9,10 +9,12 @@ import { confirmer } from '../../../../utils/dialogue';
 import '../../../user/quotes/vie/vie.css';
 
 // Réglages Vie : offres commerciales de la liste déroulante du devis Vie (configuration_api/parametrage_vie.py) : libellé,
-// formulaire de saisie (assurés avec capital et prime, ou cotisations salarié et employeur), périodicité, garantie des lignes.
+// formulaire de saisie (assurés avec capital et prime, ou cotisations salarié et employeur), périodicité, garantie des lignes,
+// taux de commission du cabinet (vide : taux de la compagnie ; AFA 30 %, Retraite complémentaire 2 %, 2026-12-03).
 
-const OFFRE_VIDE = { Libelle: '', Saisie: 'CAPITAL', Periodicite: 'ANNUELLE', IdGarantie: 231, Ordre: 10, Description: '', Actif: true };
-const champs = (o) => ({ Libelle: o.Libelle, Saisie: o.Saisie, Periodicite: o.Periodicite, IdGarantie: Number(o.IdGarantie), Ordre: Number(o.Ordre) || 0, Description: o.Description || '', Actif: Boolean(o.Actif) });
+const OFFRE_VIDE = { Libelle: '', Saisie: 'CAPITAL', Periodicite: 'ANNUELLE', IdGarantie: 231, Ordre: 10, Description: '', Actif: true, TauxCommission: '' };
+const taux = (v) => (v === null || v === undefined || v === '' ? '' : String(v));
+const champs = (o) => ({ Libelle: o.Libelle, Saisie: o.Saisie, Periodicite: o.Periodicite, IdGarantie: Number(o.IdGarantie), Ordre: Number(o.Ordre) || 0, Description: o.Description || '', Actif: Boolean(o.Actif), TauxCommission: taux(o.TauxCommission) });
 
 const CarteOffre = ({ offre, listes, onEnregistre, onRetire, nouvelle }) => {
   const { success, error: toastError } = useToast();
@@ -66,6 +68,12 @@ const CarteOffre = ({ offre, listes, onEnregistre, onRetire, nouvelle }) => {
           {listes.Garanties.map((g) => <option key={g.IdGarantie} value={g.IdGarantie}>{g.Libelle}</option>)}
         </select>
       </label>
+      {listes.TauxReglable && (
+        <label>Commission %
+          <input type="number" min={0} max={100} step="0.01" className="form-control" value={saisie.TauxCommission} placeholder="Compagnie"
+            onChange={(e) => maj('TauxCommission', e.target.value)} />
+        </label>
+      )}
       <label>Ordre
         <input type="number" min={0} max={999} className="form-control" value={saisie.Ordre} onChange={(e) => maj('Ordre', e.target.value)} />
       </label>
@@ -105,7 +113,7 @@ export const SectionVie = () => {
       description="Liste déroulante du devis Vie, dans cet ordre. Le formulaire de saisie décide de l'écran : assurés avec capital, prime et bénéficiaires (AFA, Temporaire décès), ou état des cotisations salarié et employeur (Retraite complémentaire). Périodicité mensuelle : un devis par mois, du 1er au dernier jour.">
       {!donnees ? <div style={{ color: 'var(--text-muted)' }}><Loader2 size={15} className="spin" /> Chargement…</div>
         : !donnees.Reglable ? <p className="vie-message" style={{ margin: 0 }}>{donnees.Message}</p> : (
-          <div className="vie-page vie-offres-admin">
+          <div className={`vie-page vie-offres-admin${donnees.TauxReglable ? '' : ' sans-taux'}`}>
             {donnees.Offres.map((o) => (
               <CarteOffre key={o.IdOffre} offre={o} listes={donnees} onEnregistre={setDonnees} onRetire={setDonnees} />
             ))}
