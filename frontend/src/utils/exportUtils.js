@@ -1186,7 +1186,7 @@ const ID_INDIVIDUELLE_CHAUFFEUR = 16;
 // Prime nette du récapitulatif des CP auto : hors FGA (qui a sa ligne), CEDEAO comprise comme dans
 // le tableau des garanties (pas de ligne CEDEAO au récapitulatif). Un devis à primes imposées
 // (sp_maj_manuelle_primes) enregistre sa prime nette sans la CEDEAO : elle y est alors rajoutée.
-const primeNetteRecapAuto = (q, estNsia) => {
+const primeNetteRecapAuto = (q, estNsia, primeImposee = false) => {
   const pnHorsFgaEnregistree = q.PrimeNetteHorsFga ?? (q.PrimeNette !== undefined && q.PrimeNette !== null
     ? Number(q.PrimeNette) - Number(q.Fga || 0) : null);
   if (pnHorsFgaEnregistree === null) return null;
@@ -1196,6 +1196,7 @@ const primeNetteRecapAuto = (q, estNsia) => {
     taxe: q.TaxeEnregistrement,
     cedeao: q.Cedeao,
     primettc: q.PrimeTtc,
+    primeImposee,
     arrondiNsia: estNsia,
   });
   return Number(pnHorsFgaEnregistree) + (cedeaoAbsente ? Number(q.Cedeao || 0) : 0);
@@ -1229,7 +1230,7 @@ const buildConditionsParticulieresMono = (quote, cp, { contrat = false } = {}) =
   const docCie = documentsCompagnie(compagnie);
   const piedCie = String(docCie?.PiedPage || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
   const telephone = [q.TelephoneClient, q.MobileClient].find((t) => t && String(t).trim() && String(t).trim() !== '-');
-  const primeNetteHorsFga = primeNetteRecapAuto(q, estNsia);
+  const primeNetteHorsFga = primeNetteRecapAuto(q, estNsia, primeImposeeImpression(quote));
   // « Véhicule Particulier (Voiture, …) » : le type sans sa description entre parenthèses
   const typeVehicule = txt(String(v.libelletypevehicule || '').replace(/\s*\(.*$/, ''));
 
@@ -1607,7 +1608,7 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
   const noteIncorpores = avecFlotte ? `<div class="cpf-incorpores">* Véhicule${incorpores.length > 1 ? 's' : ''} incorporé${incorpores.length > 1 ? 's' : ''} par ${contrat ? 'le présent avenant' : 'ce devis d’incorporation'}, à effet du ${date(q.DateEffet)} : ${incorpores.map((v) => t(v.immatriculation)).join(', ')} (prime nette : ${montant(incorpores.reduce((s, v) => s + primeVehicule(v), 0))}). Les autres véhicules sont ceux de la flotte à cette date.</div>` : '';
 
   // Primes imposées sur le récapitulatif : les garanties des véhicules n'y retombent plus
-  const primeNetteRecap = primeNetteRecapAuto(q, estNsia);
+  const primeNetteRecap = primeNetteRecapAuto(q, estNsia, primeImposeeImpression(quote));
   const totalGeneral = (avecFlotte ? incorpores : (vehicules || [])).reduce((s, v) => s + primeVehicule(v), 0);
   const alerteEcart = primeNetteRecap !== null && vehicules?.length && Math.abs(primeNetteRecap - totalGeneral) > 1 ? `
     <div class="alerte-ecart no-print">
@@ -2694,8 +2695,7 @@ export const buildFacturePrimeDommages = (p) => {
       <tr><th>PRIME NETTE</th><th>ACCESSOIRE</th><th colspan="2">TAXES</th><th colspan="2">PRIME TTC</th></tr>
       <tr><td class="v">${f(c.PrimeNette)}</td><td class="v">${f(c.Accessoire)}</td><td class="v" colspan="2">${f(c.Taxe)}</td><td class="v" colspan="2">${f(ttc)}</td></tr>
     </table>
-    <div class="fp-texte">En votre aimable règlement par chèque à l'ordre de <b>${e(p.OrdreCheque || d.Compagnie || '')}</b> ou par tout règlement la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
-    <div class="fp-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
+    ${phraseReglementFacture(ttc, p.OrdreCheque || d.Compagnie || '')}
     <div class="fp-fait">Fait à ${e(villeSignature())}, le ${e(fait)}</div>
     <div class="fp-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>
     ${marque ? `<div class="fp-marque">${e(marque)}</div>` : ''}
@@ -2792,8 +2792,22 @@ export const printPieceDommages = async (idContrat, piece = 'facture') => {
    prime d'un contrat) ; la MRP garde la sienne (buildSimpleFacture). Restent à part : l'attestation Voyage (seul
    document Voyage), la facture Dommages (même modèle, buildFacturePrimeDommages) et les factures MINENE et Oreole Santé.
    Montants : prime nette, accessoire, taxes, prime TTC ; Automobile : FGA et CEDEAO en plus, prime nette hors FGA et
-   CEDEAO (comme l'ancienne facture Auto) ; frais de gestion (MINENE) s'ils ne sont pas un simple écart d'arrondi.
+   CEDEAO (comme l'ancienne facture Auto) ; frais de gestion enregistrés (IA et RC MINENE). Acte à prime négative ou nulle :
+   ristourne en faveur du client ou aucune prime à régler, au lieu de la demande de règlement (contrôle du 2026-12-03).
    ========================================================================= */
+// Phrase de règlement de la facture (modèle OREOLE) ; acte à prime négative (ristourne) ou nulle : pas de règlement demandé
+const phraseReglementFacture = (ttc, ordreCheque) => {
+  const e = echapperHtml;
+  if (ttc > 0) {
+    return `<div class="fp-texte">En votre aimable règlement par chèque à l'ordre de <b>${e(ordreCheque)}</b> ou par tout règlement la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
+    <div class="fp-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>`;
+  }
+  return `<div class="fp-texte">${ttc < 0
+    ? `Le présent acte donne lieu en votre faveur à une ristourne de prime de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b>`
+    : 'Le présent acte ne donne lieu à aucune prime à régler.'}</div>
+    <div class="fp-texte">Nous vous prions d'agréer, nos distinguées salutations.</div>`;
+};
+
 const STYLES_FACTURE_RC = `
   .fp { overflow: hidden; }
   .fp > :not(.fp-filigrane):not(.fp-marque) { position: relative; z-index: 1; }
@@ -2828,39 +2842,66 @@ const objetFacture = (q, { idProduit, flotte }) => {
   return categorie && idProduit !== 10 && !sansPluriel(base).includes(sansPluriel(categorie)) ? `${base} - ${categorie}` : base;
 };
 
-// Colonnes de montants de la facture et somme à comparer à la prime TTC enregistrée
-const montantsFacture = (q, { idProduit, nsia }) => {
-  const entier = (v) => Math.round(Number(v) || 0);
+// Devis ou contrat à primes imposées (sa prime nette enregistrée est alors sans la CEDEAO)
+const primeImposeeImpression = (quote) => Boolean(quote?.raw?.prime_imposee ?? quote?.raw?.primeimposee);
+
+// Frais de gestion enregistrés (stdcontrat / stddevis.accessoiregestionnaire : IA et RC MINENE), null si inconnus
+const fraisGestionImpression = (quote) => {
+  const v = quote?.raw?.accessoiregestionnaire;
+  return v === undefined || v === null || v === '' ? null : Number(v) || 0;
+};
+
+// Colonnes de montants de la facture et somme à comparer à la prime TTC enregistrée. primeImposee : devis à primes
+// imposées (CEDEAO hors prime nette quand aucun des deux modèles ne retombe sur la TTC) ; fraisGestion : frais de
+// gestion enregistrés (null : déduits de la quittance)
+const montantsFacture = (q, { idProduit, nsia, primeImposee = false, fraisGestion = null }) => {
+  const nombre = (v) => Number(v) || 0;
+  const entier = (v) => Math.round(nombre(v));
   const [accessoire, taxe, ttc] = [q.Accessoire, q.TaxeEnregistrement, q.PrimeTtc].map(entier);
+  // Montants enregistrés avec centimes (prime nette Santé après ajustement…) qui retombent exactement sur la TTC : la prime
+  // nette imprimée absorbe l'arrondi au franc des colonnes, pour que leur somme soit la TTC
+  const pnAuFranc = (pn, sommeEntiere, sommeExacte) => (
+    Math.abs(sommeExacte - nombre(q.PrimeTtc)) < 1 ? pn + ttc - sommeEntiere : pn);
   if (idProduit === 1) {
-    // Prime nette stockée = garanties + FGA (+ CEDEAO pour un devis tarifé, sans elle pour un devis à primes imposées)
-    const [fga, cedeao] = [q.Fga, q.Cedeao].map(entier);
-    const pnHorsFga = entier(q.PrimeNetteHorsFga ?? (Number(q.PrimeNette) || 0) - (Number(q.Fga) || 0));
+    // Prime nette stockée = garanties + FGA (+ CEDEAO pour un devis tarifé, sans elle pour un devis à primes imposées).
+    // En-tête vide (devis de renouvellement de flotte pas encore finalisé) : ni FGA ni CEDEAO des véhicules
+    const vide = entier(q.PrimeNette) === 0 && ttc === 0;
+    const [fga, cedeao] = vide ? [0, 0] : [q.Fga, q.Cedeao].map(entier);
+    const pnHorsFga = vide ? 0 : entier(q.PrimeNetteHorsFga ?? (Number(q.PrimeNette) || 0) - (Number(q.Fga) || 0));
     const cedeaoIncluse = cedeaoDansPrimeNette({
-      primenette: q.PrimeNette, accessoire: q.Accessoire, taxe: q.TaxeEnregistrement, cedeao: q.Cedeao, primettc: q.PrimeTtc, arrondiNsia: nsia,
+      primenette: q.PrimeNette, accessoire: q.Accessoire, taxe: q.TaxeEnregistrement, cedeao: q.Cedeao, primettc: q.PrimeTtc,
+      primeImposee, arrondiNsia: nsia,
     });
-    const pn = pnHorsFga - (cedeaoIncluse ? cedeao : 0);
+    const pnBrute = pnHorsFga - (cedeaoIncluse ? cedeao : 0);
+    const pn = vide ? 0 : pnAuFranc(pnBrute, pnBrute + accessoire + taxe + fga + cedeao,
+      nombre(q.PrimeNette) + nombre(q.Accessoire) + nombre(q.TaxeEnregistrement) + (cedeaoIncluse ? 0 : nombre(q.Cedeao)));
     return {
       colonnes: [['PRIME NETTE', pn], ['ACCESSOIRE', accessoire], ['TAXES', taxe], ...(fga ? [['FGA', fga]] : []), ...(cedeao ? [['CEDEAO', cedeao]] : [])],
       ttc,
       somme: pn + accessoire + taxe + fga + cedeao,
     };
   }
-  const pn = entier(q.PrimeNetteHorsFga ?? q.PrimeNette);
-  const base = pn + accessoire + taxe;
-  // FraisGestion de la quittance = TTC - (PN + accessoire + taxe) : vrais frais de gestion (MINENE), ou simple écart
-  // d'arrondi de la TTC, qui n'est pas imprimé
-  const frais = ttcRetombe(ttc, base, { idProduit, nsia }) ? 0 : entier(q.FraisGestion);
+  const pnExacte = nombre(q.PrimeNetteHorsFga ?? q.PrimeNette);
+  const base = entier(pnExacte) + accessoire + taxe;
+  // Frais de gestion : ceux enregistrés (IA et RC MINENE). Le champ FraisGestion de la quittance n'est que le reste
+  // TTC - (PN + accessoire + taxe), qui n'est pris que si les frais enregistrés sont inconnus et hors écart d'arrondi
+  const fraisExacts = fraisGestion !== null ? nombre(fraisGestion)
+    : (ttcRetombe(ttc, base, { idProduit, nsia }) ? 0 : nombre(q.FraisGestion));
+  const frais = entier(fraisExacts);
+  const pn = pnAuFranc(entier(pnExacte), base + frais,
+    pnExacte + nombre(q.Accessoire) + nombre(q.TaxeEnregistrement) + fraisExacts);
   return {
     colonnes: [['PRIME NETTE', pn], ['ACCESSOIRE', accessoire], ['TAXES', taxe], ...(frais ? [['FRAIS DE GESTION', frais]] : [])],
     ttc,
-    somme: base + frais,
+    somme: pn + accessoire + taxe + frais,
   };
 };
 
-// objet : objet imposé (Facture Oréole MINENE) ; effetPolice : début de la période quand la facture est celle d'un avenant
+// objet : objet imposé (Facture Oréole MINENE) ; effetPolice : début de la période quand la facture est celle d'un avenant ;
+// primeImposee, fraisGestion : voir montantsFacture
 export const buildFacturePrime = (q, {
   contrat = true, idProduit = null, flotte = false, nsia = false, dateFait = null, objet: objetImpose = null, effetPolice = null,
+  primeImposee = false, fraisGestion = null,
 } = {}) => {
   const e = echapperHtml;
   const f = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/ /g, ' ');
@@ -2878,12 +2919,14 @@ export const buildFacturePrime = (q, {
   const acte = String(q.NumeroAvenant || '').trim().replace(/^0+(?=\d)/, '');
   // Contrat : Id. Police en première colonne ; devis : pas d'identifiant, une colonne de moins
   const colonnes = contrat ? 6 : 5;
-  const { colonnes: montants, ttc, somme } = montantsFacture(q, { idProduit, nsia });
+  const { colonnes: montants, ttc, somme } = montantsFacture(q, { idProduit, nsia, primeImposee, fraisGestion });
   const lignesMontants = [...montants, ['PRIME TTC', ttc]];
   // Largeurs : prime TTC et frais de gestion plus larges
   const poids = lignesMontants.map(([libelle]) => ({ 'PRIME TTC': 1.4, 'FRAIS DE GESTION': 1.45 }[libelle] || 1));
   const totalPoids = poids.reduce((a, b) => a + b, 0);
-  const alerte = ttcRetombe(ttc, somme, { idProduit, nsia }) ? '' : `
+  // Écart de quelques francs (jusqu'à 10 F) : arrondi de la TTC enregistrée (primes imposées avant le 2026-11-17,
+  // contrats repris d'URANUS), sans bandeau
+  const alerte = ttcRetombe(ttc, somme, { idProduit, nsia }) || Math.abs(ttc - somme) <= 10 ? '' : `
     <div class="alerte-ecart no-print"><strong>Écart sur la prime TTC.</strong> Prime TTC enregistrée : ${f(ttc)} FCFA,
       somme des primes imprimées : ${f(somme)} FCFA. Vérifiez la quittance avant de transmettre la facture.
       <em>(Ce bandeau n'apparaît pas à l'impression.)</em></div>`;
@@ -2916,8 +2959,7 @@ export const buildFacturePrime = (q, {
       <tr>${lignesMontants.map(([libelle]) => `<th>${libelle}</th>`).join('')}</tr>
       <tr>${lignesMontants.map(([, montant]) => `<td class="v">${f(montant)}</td>`).join('')}</tr>
     </table>
-    <div class="fp-texte">En votre aimable règlement par chèque à l'ordre de <b>${e(compagnie)}</b> ou par tout règlement la somme de <b>${e(numberToFrenchWords(ttc))} FRANCS CFA.</b></div>
-    <div class="fp-texte">Dans cette attente, nous vous prions d'agréer, nos distinguées salutations.</div>
+    ${phraseReglementFacture(ttc, compagnie)}
     <div class="fp-fait">Fait à ${e(villeSignature())}, le ${e(fait)}</div>
     <div class="fp-signe">Pour la société${imageSignatureCabinet({ position: 'droite' })}</div>
   </div>`;
@@ -2944,6 +2986,8 @@ export const printFacturePrime = async (quote) => {
       nsia: /NSIA/i.test(q.RaisonSociale || ''),
       // Avenant d'incorporation : « Fait à » porte la date d'incorporation (demande du 2026-11-03)
       dateFait: estAvenantIncorporation(quote) ? q.DateEffet : null,
+      primeImposee: primeImposeeImpression(quote),
+      fraisGestion: fraisGestionImpression(quote),
     }), fenetre);
   } catch (err) {
     console.error('Erreur facture :', err);
@@ -2989,10 +3033,11 @@ export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
     const sante = Math.abs(ttcSante - Math.round(Number(recap.PrimeTtc) || 0)) <= 1
       ? { pn: Number(recap.PrimeNette) || 0, acc: Number(recap.Accessoire) || 0, taxe: Number(recap.Taxe) || 0, frais: Number(recap.FraisGestion) || 0 }
       : { pn: somme('PrimeNette'), acc: somme('Accessoire'), taxe: ttcSante - somme('PrimeNette') - somme('Accessoire'), frais: 0 };
-    const primeNette = Math.round(sante.pn + forfaits('PrimeNette'));
-    const accessoire = Math.round(sante.acc + forfaits('Accessoire'));
-    const taxe = Math.round(sante.taxe + forfaits('Taxe'));
-    const frais = Math.round(sante.frais + forfaits('FraisGestion'));
+    // Sans arrondi ici : la facture arrondit chaque colonne au franc, prime nette ajustée pour retomber sur la TTC
+    const primeNette = sante.pn + forfaits('PrimeNette');
+    const accessoire = sante.acc + forfaits('Accessoire');
+    const taxe = sante.taxe + forfaits('Taxe');
+    const frais = sante.frais + forfaits('FraisGestion');
     // Avenant de la période (incorporation, modification) : effet de la police, effet de l'acte et « Fait à » à sa date
     const jour = (v) => String(v || '').slice(0, 10);
     const avenant = contrat && jour(etat.DateEffet) && jour(q.DateEffet) && jour(q.DateEffet) !== jour(etat.DateEffet);
@@ -3012,6 +3057,7 @@ export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
       objet: 'ASSURANCE MINENE SANTE - SANTE, IA ET RC CHEF DE FAMILLE',
       effetPolice: etat.DateEffet,
       dateFait: avenant ? q.DateEffet : null,
+      fraisGestion: frais,
     }), fenetre);
   } catch (err) {
     console.error('Erreur Facture Oréole MINENE :', err);

@@ -976,7 +976,8 @@ def coefficients_reductions(donnees):
 
     Chaque coefficient est le rapport des primes nettes du barème (fn_garantie_offre) calculées pour ce véhicule avec et
     sans ces taux : la grille ne détaille pas ses garanties, le barème les réduit chacune selon les règles de la
-    compagnie (NSIA : réduction commerciale jamais sur la RC, BNS jamais sur la CEDEAO ni la sécurité routière, etc.).
+    compagnie (toutes : aucune réduction sur la RC depuis le 2026-12-03, donc coefficient de la RC à 1 et FGA intact ;
+    NSIA : BNS jamais sur la CEDEAO ni la sécurité routière, etc.).
     (1, 1) sans taux. Lève DatabaseError si le moteur refuse le véhicule."""
     reduction = _nombre(donnees.get("TauxReduction")) or Decimal(0)
     bns = _nombre(donnees.get("Bns")) or Decimal(0)
@@ -985,7 +986,7 @@ def coefficients_reductions(donnees):
     pn_avec, rc_avec = _primes_nettes_bareme(_lignes_bareme(donnees, reduction, bns))
     pn_sans, rc_sans = _primes_nettes_bareme(_lignes_bareme(donnees, 0, 0))
     coefficient_pn = pn_avec / pn_sans if pn_sans else (Decimal(100) - bns) / 100
-    coefficient_rc = rc_avec / rc_sans if rc_sans else (Decimal(100) - bns) / 100
+    coefficient_rc = rc_avec / rc_sans if rc_sans else Decimal(1)
     return coefficient_pn, coefficient_rc
 
 
