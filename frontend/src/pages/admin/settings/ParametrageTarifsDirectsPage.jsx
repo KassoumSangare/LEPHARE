@@ -393,8 +393,8 @@ const CarteGrille = ({ grille, compagnies, offres, energies, onEnregistree, onSu
 // Règles constatées dans les documents NSIA (tarifs à lecture directe du 16/10/2026, conditions particulières,
 // tableaux d'OREOLE) et ce que LE PHARE en fait
 const REGLES = [
-  ['Responsabilité civile', 'RC du barème CIMA − 35 % (ex. 7 à 9 CV essence : 73 415 × 0,65 = 47 720 F par an)', 'Comprise dans la prime nette de la grille'],
-  ['FGA', '2 % de la RC après réduction', 'Grille ; barème : même règle'],
+  ['Responsabilité civile', 'RC du barème CIMA − 35 % (ex. 7 à 9 CV essence : 73 415 × 0,65 = 47 720 F par an)', 'RC du barème sans réduction à la place de celle de la grille (ex. 7 à 9 CV essence : 73 415 F par an)'],
+  ['FGA', '2 % de la RC après réduction', '2 % de la RC sans réduction'],
   ['CEDEAO', '1 000 F par véhicule, quelle que soit la durée, sans réduction ni taxe', 'Grille ; barème : même règle'],
   ['Taxe', '14,5 % de (prime nette + accessoires), CEDEAO non taxée', 'Grille ; barème : même règle'],
   ['Accessoires', 'Tranche de la prime nette seule, hors FGA et CEDEAO : jusqu\'à 100 000 F → 6 000 F, de 100 001 à 500 000 F → 9 000 F (ex. TPC 6 mois, 9 à 11 T : 98 292 F → 6 000 F)', 'Grille. Le barème compte encore FGA et CEDEAO dans la tranche (écart possible près d\'un seuil)'],

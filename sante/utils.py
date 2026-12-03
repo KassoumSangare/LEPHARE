@@ -658,7 +658,10 @@ def bordereau_primes_sante(id_devis, periode=None):
                           prime_affilie, prime_globale, montant_surprime, accessoire_manuel, taux, None, None, None, None, None,
                           id_devis, None)
             familles = {f["IdAdherent"]: f for f in _familles_minene(cursor, parametres, par_operateur=False)}
-    facteur = 1 - _decimal(taux) / 100 if minene else Decimal(1)
+    # Réduction (taux positif) ou majoration (négatif) de l'année ; hors MINENE, appliquée aux primes saisies depuis
+    # sp_creation_devis_sante v14 (prime globale : au récapitulatif seulement)
+    facteur = 1 - _decimal(taux) / 100
+    global_saisi = not minene and _decimal(prime_globale) > 0
     lignes, deja = [], set()
     for (idaffilie, idadherent, lien, nom, prenom, naissance, sexe, carte, cmu, entree, surprime_personne, offre, libelle,
          option) in personnes:
@@ -683,7 +686,7 @@ def bordereau_primes_sante(id_devis, periode=None):
             "Lien": lien, "Formule": option or libelle or "", "LibelleOffre": libelle or "", "Nom": nom or "", "Prenoms": prenom or "",
             "DateNaissance": naissance.isoformat() if naissance else None, "Sexe": sexe or "", "NumeroCmu": cmu or "",
             "DateEntree": entree.isoformat() if entree else None, "PrimeBase": round(float(base)), "SurprimeAge": round(float(age)),
-            "SurprimeAffection": round(float(affection)), "Ajustement": round(float(brut * facteur - brut)),
+            "SurprimeAffection": round(float(affection)), "Ajustement": 0 if global_saisi else round(float(brut * facteur - brut)),
             "PrimeNette": 0,
         })
     # Ajustement de chaque famille réparti sur ses personnes, l'écart d'arrondi sur l'assuré principal
@@ -691,11 +694,6 @@ def bordereau_primes_sante(id_devis, periode=None):
         membres = [l for l in lignes if l["IdAdherent"] == id_adherent]
         if membres:
             membres[0]["Ajustement"] += f["Ajustement"] - sum(l["Ajustement"] for l in membres)
-    for l in lignes:
-        l["PrimeNette"] = l["PrimeBase"] + l["SurprimeAge"] + l["SurprimeAffection"] + l["Ajustement"]
-    ajustement = sum(l["Ajustement"] for l in lignes)
-    total_lignes = sum(l["PrimeNette"] for l in lignes)
-    global_saisi = not minene and _decimal(prime_globale) > 0
     # Détail recalculé avec les règles en vigueur ; écart avec la prime enregistrée (devis tarifé avec d'anciennes
     # règles, contrat émis) signalé au lieu d'être réparti
     # Avenant de modification : les lignes sont la nouvelle composition, comparée à sa prime annuelle ; les montants de
@@ -703,6 +701,25 @@ def bordereau_primes_sante(id_devis, periode=None):
     with connection.cursor() as cursor:
         avenant = None if periode else detail_avenant_modification(cursor, id_devis)
     reference = avenant["PrimeAnnuelle"] if avenant else float(pn or 0)
+    # Hors MINENE : ajustement de la prime enregistrée (prime globale), ou écart d'arrondi des lignes sur la première ; rien
+    # pour un devis enregistré avant sp_creation_devis_sante v14, dont la prime ne porte pas le taux
+    ajustement_global = 0
+    if not minene and facteur != 1 and lignes:
+        bruts = sum(l["PrimeBase"] + l["SurprimeAge"] + l["SurprimeAffection"] for l in lignes)
+        if global_saisi:
+            ajustement_global = round(reference) - round(_decimal(prime_globale) + _decimal(montant_surprime))
+        elif round(reference) == bruts:
+            for l in lignes:
+                l["Ajustement"] = 0
+        else:
+            reste = round(reference) - bruts - sum(l["Ajustement"] for l in lignes)
+            if abs(reste) <= len(lignes):
+                lignes[0]["Ajustement"] += reste
+    for l in lignes:
+        l["PrimeNette"] = l["PrimeBase"] + l["SurprimeAge"] + l["SurprimeAffection"] + l["Ajustement"]
+    ajustement = ajustement_global if global_saisi else sum(l["Ajustement"] for l in lignes)
+    total_lignes = sum(l["PrimeNette"] for l in lignes)
+    avant_ajustement = round(reference) - ajustement if global_saisi else total_lignes - ajustement
     ecart = round(reference) - total_lignes if (minene or not global_saisi) and lignes else 0
     if avenant:
         avenant.update({"PrimeNette": float(pn or 0), "Accessoire": float(acc or 0), "Taxe": float(taxe or 0),
@@ -715,11 +732,11 @@ def bordereau_primes_sante(id_devis, periode=None):
                                      conforme=abs(ecart) <= len(lignes), periode=periode)
     return {
         "NumeroDevis": numero or "", "Minene": minene, "PrimeGlobale": global_saisi,
-        "TauxAjustement": float(-_decimal(taux)) if minene else 0.0, "Lignes": lignes,
+        "TauxAjustement": float(-_decimal(taux)) if minene or ajustement else 0.0, "Lignes": lignes,
         "Recap": {
             "Effectif": len(lignes), "AssuresPrincipaux": sum(1 for l in lignes if l["Lien"] == "A"),
             "Conjoints": sum(1 for l in lignes if l["Lien"] == "C"), "Enfants": sum(1 for l in lignes if l["Lien"] == "E"),
-            "PrimeNetteAvantAjustement": float(total_lignes - ajustement), "Ajustement": ajustement, "TotalLignes": total_lignes,
+            "PrimeNetteAvantAjustement": float(avant_ajustement), "Ajustement": ajustement, "TotalLignes": total_lignes,
             "PrimeNette": reference, "Ecart": ecart if abs(ecart) > len(lignes) else 0,
             "Accessoire": 0.0 if avenant else float(acc or 0), "Taxe": 0.0 if avenant else float(taxe or 0),
             "FraisGestion": 0.0 if avenant else float(frais or 0), "PrimeTtc": 0.0 if avenant else float(ttc or 0),
@@ -840,6 +857,21 @@ def _etat_cotisations(cursor, id_devis, familles, lignes, effet, expiration, ttc
     return resultat
 
 
+def _primes_saisies_avant_ajustement(cursor, parametres):
+    """Hors MINENE : prime nette des primes saisies avant la réduction ou la majoration, comme sp_creation_devis_sante v14
+    la compose (prime par famille x adhérents, par affilié x personnes assurées, ou globale ; plus la surprime saisie),
+    adhérents et affiliés saisis par l'opérateur."""
+    prime_famille, prime_affilie, prime_globale, surprime = (_decimal(parametres[i]) for i in (13, 14, 15, 16))
+    user_id, id_devis = parametres[23], parametres[24]
+    if prime_famille > 0 or prime_affilie > 0:
+        table = "stdadherent" if prime_famille > 0 else "stdaffilie"
+        cursor.execute(f"SELECT COUNT(*) FROM {table} WHERE iddevis = %s AND idoperateur = %s", [id_devis, user_id])
+        base = (prime_famille if prime_famille > 0 else prime_affilie) * (cursor.fetchone()[0] or 0)
+    else:
+        base = prime_globale
+    return base + surprime
+
+
 def apercu_devis_sante(user_id, input_data):
     from .formules_minene import ErreurFormule, ranger_familles, texte as texte_rangement
 
@@ -871,6 +903,10 @@ def apercu_devis_sante(user_id, input_data):
                 familles = _familles_minene(cursor, parametres) if int(parametres[3]) in OFFRES_MINENE else []
                 # Avenant de modification : primes annuelles (nouvelle et précédente composition) et prorata appliqué
                 avenant = detail_avenant_modification(cursor, id_devis)
+                # Hors MINENE : réduction ou majoration des primes saisies (sp_creation_devis_sante v14)
+                ajustement_saisi = 0
+                if not familles and not avenant and _decimal(parametres[18]):
+                    ajustement_saisi = round(float(pn or 0)) - round(_primes_saisies_avant_ajustement(cursor, parametres))
         except DatabaseError as error:
             transaction.savepoint_rollback(point)
             return message_erreur_base(error), None
@@ -878,12 +914,12 @@ def apercu_devis_sante(user_id, input_data):
             transaction.savepoint_rollback(point)
             return str(error), None
         transaction.savepoint_rollback(point)
-    ajustement = sum(f["Ajustement"] for f in familles)
+    ajustement = sum(f["Ajustement"] for f in familles) if familles else ajustement_saisi
     return "", {
         "Totaux": {"PrimeNette": float(pn or 0), "Accessoire": float(acc or 0), "Taxe": float(taxe or 0),
                    "FraisGestion": float(frais or 0), "PrimeTtc": float(ttc or 0), "Commission": float(commission or 0),
                    "PrimeImposee": bool(imposee), "Ajustement": float(ajustement),
-                   "TauxAjustement": familles[0]["TauxAjustement"] if familles else 0.0,
+                   "TauxAjustement": familles[0]["TauxAjustement"] if familles else (float(-_decimal(parametres[18])) if ajustement else 0.0),
                    "PrimeNetteAvantAjustement": float(pn or 0) - float(ajustement)},
         "Garanties": garanties,
         "Familles": familles,

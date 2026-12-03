@@ -947,6 +947,8 @@ def chercher_tarif_direct(id_compagnie, id_offre, id_tarif, id_energie, puissanc
 
 
 ID_SOUS_GARANTIE_RC, ID_SOUS_GARANTIE_FGA, ID_SOUS_GARANTIE_CEDEAO = 1, 2, 3
+# FGA : 2 % de la prime nette de la RC, arrondi au franc (sp_enregistrement_vehicule)
+TAUX_FGA = Decimal("0.02")
 
 
 def _lignes_bareme(donnees, taux_reduction, taux_bns):
@@ -959,35 +961,73 @@ def _lignes_bareme(donnees, taux_reduction, taux_bns):
 
 
 def _primes_nettes_bareme(lignes):
-    """(prime nette hors CEDEAO et FGA, prime nette de la RC) des garanties de l'offre (acquises, toutes à défaut) ;
-    la ligne cumul (idsousgarantie 0) est écartée."""
+    """{HorsCedeao, Rc, RcAnnuelle} des garanties de l'offre (acquises, toutes à défaut) : prime nette hors CEDEAO et
+    FGA, prime nette et prime annuelle de la RC ; la ligne cumul (idsousgarantie 0) est écartée."""
     garanties = [l for l in lignes if l["idsousgarantie"]]
     garanties = [l for l in garanties if l.get("acquise")] or garanties
-    montant = lambda l: Decimal(str(l["primenette"] or 0))  # noqa: E731
-    hors_cedeao = sum((montant(l) for l in garanties
-                       if l["idsousgarantie"] not in (ID_SOUS_GARANTIE_FGA, ID_SOUS_GARANTIE_CEDEAO)), Decimal(0))
-    rc = sum((montant(l) for l in garanties if l["idsousgarantie"] == ID_SOUS_GARANTIE_RC), Decimal(0))
-    return hors_cedeao, rc
+    montant = lambda l, cle="primenette": Decimal(str(l.get(cle) or 0))  # noqa: E731
+    rc = [l for l in garanties if l["idsousgarantie"] == ID_SOUS_GARANTIE_RC]
+    return {
+        "HorsCedeao": sum((montant(l) for l in garanties
+                           if l["idsousgarantie"] not in (ID_SOUS_GARANTIE_FGA, ID_SOUS_GARANTIE_CEDEAO)), Decimal(0)),
+        "Rc": sum((montant(l) for l in rc), Decimal(0)),
+        "RcAnnuelle": sum((montant(l, "primeannuelle") for l in rc), Decimal(0)),
+    }
 
 
-def coefficients_reductions(donnees):
-    """Effet de la réduction commerciale et du BNS du véhicule sur une grille à lecture directe, dont les montants sont
-    publiés sans eux : (coefficient de la prime nette hors CEDEAO et FGA, coefficient de la RC, qui porte le FGA).
+def primes_bareme_vehicule(donnees):
+    """Ce que le barème (fn_garantie_offre) donne au véhicule de la demande pour corriger une grille à lecture directe :
+    {Rc, RcAnnuelle, CoefficientAutres}.
 
-    Chaque coefficient est le rapport des primes nettes du barème (fn_garantie_offre) calculées pour ce véhicule avec et
-    sans ces taux : la grille ne détaille pas ses garanties, le barème les réduit chacune selon les règles de la
-    compagnie (toutes : aucune réduction sur la RC depuis le 2026-12-03, donc coefficient de la RC à 1 et FGA intact ;
-    NSIA : BNS jamais sur la CEDEAO ni la sécurité routière, etc.).
-    (1, 1) sans taux. Lève DatabaseError si le moteur refuse le véhicule."""
+    Rc, RcAnnuelle : primes nette (période, prorata compris) et annuelle de la RC, sans réduction (aucune réduction sur
+    la RC, toutes compagnies, depuis le 2026-12-03). CoefficientAutres : effet de la réduction commerciale et du BNS sur
+    les autres garanties (hors RC, CEDEAO et FGA), rapport de leurs primes au barème avec et sans ces taux (la grille ne
+    détaille pas ses garanties, le barème les réduit chacune selon les règles de la compagnie ; NSIA : BNS jamais sur la
+    sécurité routière, etc.) ; 1 sans taux. Lève DatabaseError si le moteur refuse le véhicule."""
     reduction = _nombre(donnees.get("TauxReduction")) or Decimal(0)
     bns = _nombre(donnees.get("Bns")) or Decimal(0)
-    if not reduction and not bns:
-        return Decimal(1), Decimal(1)
-    pn_avec, rc_avec = _primes_nettes_bareme(_lignes_bareme(donnees, reduction, bns))
-    pn_sans, rc_sans = _primes_nettes_bareme(_lignes_bareme(donnees, 0, 0))
-    coefficient_pn = pn_avec / pn_sans if pn_sans else (Decimal(100) - bns) / 100
-    coefficient_rc = rc_avec / rc_sans if rc_sans else Decimal(1)
-    return coefficient_pn, coefficient_rc
+    sans = _primes_nettes_bareme(_lignes_bareme(donnees, 0, 0))
+    coefficient = Decimal(1)
+    if reduction or bns:
+        avec = _primes_nettes_bareme(_lignes_bareme(donnees, reduction, bns))
+        autres_sans, autres_avec = sans["HorsCedeao"] - sans["Rc"], avec["HorsCedeao"] - avec["Rc"]
+        coefficient = autres_avec / autres_sans if autres_sans > 0 else (Decimal(100) - bns) / 100
+    return {"Rc": sans["Rc"], "RcAnnuelle": sans["RcAnnuelle"], "CoefficientAutres": coefficient}
+
+
+def _rc_de_la_grille(fga, rc_bareme):
+    """(RC comprise dans la prime nette d'une ligne de grille, RC pleine à facturer).
+
+    Le FGA de la ligne vaut 2 % de la RC qu'elle contient : rapportée à la RC du barème, cette RC en donne la part,
+    arrondie au pourcent (65 % : les grilles NSIA sont publiées avec 35 % de réduction sur la RC). Sans FGA ou sans RC
+    au barème, la RC de la ligne est gardée telle quelle."""
+    rc_publiee = Decimal(str(fga or 0)) / TAUX_FGA
+    if rc_bareme <= 0 or rc_publiee <= 0:
+        return rc_publiee, rc_publiee
+    part = min((rc_publiee / rc_bareme).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP), Decimal(1))
+    return rc_bareme * part, rc_bareme
+
+
+def montants_grille_rc_pleine(ligne, bareme):
+    """Prime nette et FGA d'une ligne de grille, RC pleine (consigne du 2026-12-03 : aucune réduction sur la RC, la
+    prime annuelle de la RC est sa prime nette, sauf prorata) : la RC du barème remplace la RC réduite que contient la
+    ligne ; les autres garanties gardent le montant de la grille, réduit par la réduction commerciale et le BNS ;
+    FGA = 2 % de la RC. Accessoire et CEDEAO de la ligne inchangés."""
+    rc_contenue, rc = _rc_de_la_grille(ligne.Fga, bareme["Rc"])
+    autres = Decimal(str(ligne.PrimeNette)) - rc_contenue
+    return {
+        "PrimeNette": (rc + autres * bareme["CoefficientAutres"]).quantize(Decimal("1"), rounding=ROUND_HALF_UP),
+        "Accessoire": Decimal(str(ligne.Accessoire)),
+        "Fga": (rc * TAUX_FGA).quantize(Decimal("1"), rounding=ROUND_HALF_UP),
+        "Cedeao": Decimal(str(ligne.Cedeao)),
+    }
+
+
+def prime_annuelle_rc_pleine(ligne, bareme):
+    """Prime annuelle d'une ligne de grille de 12 mois, RC pleine, avant réductions (comme la prime annuelle du
+    barème)."""
+    rc_contenue, rc = _rc_de_la_grille(ligne.Fga, bareme["RcAnnuelle"])
+    return (Decimal(str(ligne.PrimeNette)) - rc_contenue + rc).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
 
 
 def _taux_texte(taux):
@@ -1010,9 +1050,11 @@ def tarif_direct(request):
     """POST /api/auto/tarif-direct/ {demande de /api/offregarantie} : primes du tarif à lecture directe applicable au
     véhicule (n'écrit rien). {Trouve: false, Motif} si l'offre, la durée ou le véhicule ne relèvent d'aucune grille.
 
-    La grille est publiée sans réduction : la réduction commerciale (TauxReduction) et le BNS (Bns) de la demande sont
-    déduits de sa prime nette et de son FGA comme le barème les déduit (coefficients_reductions). La prime annuelle reste
-    celle de la grille (avant réductions, comme la prime annuelle du barème) ; accessoires et CEDEAO ne changent pas."""
+    La grille est publiée sans BNS ni réduction commerciale, mais avec une RC réduite de 35 % : la RC du barème
+    remplace cette RC (aucune réduction sur la RC depuis le 2026-12-03, FGA à 2 % de la RC), et la réduction commerciale
+    (TauxReduction) et le BNS (Bns) de la demande sont déduits des autres garanties comme le barème les déduit
+    (primes_bareme_vehicule, montants_grille_rc_pleine). La prime annuelle est celle de la grille de 12 mois, RC pleine,
+    avant réductions (comme la prime annuelle du barème) ; accessoires et CEDEAO ne changent pas."""
     d = request.data
     entier = lambda cle: int(_nombre(d.get(cle)) or 0)  # noqa: E731
     resultat, motif = chercher_tarif_direct(
@@ -1028,17 +1070,15 @@ def tarif_direct(request):
     reduction = _nombre(d.get("TauxReduction")) or Decimal(0)
     bns = _nombre(d.get("Bns")) or Decimal(0)
     try:
-        coefficient_pn, coefficient_rc = coefficients_reductions(d)
+        bareme = primes_bareme_vehicule(d)
     except (DatabaseError, KeyError, TypeError, ValueError, InvalidOperation) as erreur:
-        return Response({"Trouve": False, "Motif": f"Réduction commerciale et BNS non calculables : {str(erreur).splitlines()[0]}"})
-    montants = {m: Decimal(str(getattr(ligne, m))) for m in MONTANTS_SAISIS}
-    montants["PrimeNette"] = (montants["PrimeNette"] * coefficient_pn).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
-    montants["Fga"] = (montants["Fga"] * coefficient_rc).quantize(Decimal("1"), rounding=ROUND_HALF_UP)
+        return Response({"Trouve": False, "Motif": f"RC, réduction commerciale et BNS non calculables : {str(erreur).splitlines()[0]}"})
+    montants = montants_grille_rc_pleine(ligne, bareme)
     reductions = _reductions_texte(bns, reduction)
     return Response({
         "Trouve": True, "IdGrille": grille.id, "Grille": grille.Libelle, "IdLigne": ligne.id, "Tranche": ligne.Libelle,
         "DureeMois": resultat["duree"], "Compagnie": nom_compagnie, "Source": grille.Source,
-        "PrimeAnnuelle": float(annuelle.PrimeNette if annuelle else ligne.PrimeNette),
+        "PrimeAnnuelle": float(prime_annuelle_rc_pleine(annuelle or ligne, bareme)),
         # Montants de la grille, avant réductions
         "PrimeNetteGrille": float(ligne.PrimeNette), "FgaGrille": float(ligne.Fga),
         "TauxReduction": float(reduction), "Bns": float(bns),

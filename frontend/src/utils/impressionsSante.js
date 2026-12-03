@@ -365,7 +365,8 @@ const pageBordereau = (d) => {
   const b = d.bordereau || { Lignes: [], Recap: {} };
   const r = b.Recap || {};
   const avecAge = b.Minene;
-  const avecAjustement = b.Minene && (Number(b.TauxAjustement) !== 0 || Number(r.Ajustement) !== 0);
+  // Hors MINENE, primes saisies ajustées depuis sp_creation_devis_sante v14 ; prime globale : au récapitulatif seulement
+  const avecAjustement = !b.PrimeGlobale && (Number(b.TauxAjustement) !== 0 || Number(r.Ajustement) !== 0);
   const somme = (cle) => b.Lignes.reduce((t, l) => t + Number(l[cle] || 0), 0);
   const m = (x, vide = '-') => (Number(x) ? montant(x) : vide);
   const lignes = b.Lignes.map((l) => `<tr class="${l.Lien === 'A' ? 'principal' : ''}">
@@ -389,7 +390,7 @@ const pageBordereau = (d) => {
     </tr></table>
     <table class="bordereau" style="margin-top:8px">
       <tr><th>N°</th><th>N° carte</th><th>Filiation</th><th>Formule</th><th>Nom</th><th>Prénoms</th><th>Date de naissance</th><th>Sexe</th>
-        <th>Date d'entrée</th><th>${b.Minene ? 'Prime de base' : 'Prime nette'}</th>${avecAge ? "<th>Surprime d'âge</th>" : ''}
+        <th>Date d'entrée</th><th>${b.Minene || avecAjustement ? 'Prime de base' : 'Prime nette'}</th>${avecAge ? "<th>Surprime d'âge</th>" : ''}
         <th>${b.Minene ? 'Surprime affection' : 'Surprime'}</th>${avecAjustement ? `<th>${libelleAjustement(b.TauxAjustement)}</th>` : ''}<th>Prime nette totale</th></tr>
       ${lignes || `<tr><td colspan="${colonnesIdentite + 3 + (avecAge ? 1 : 0) + (avecAjustement ? 1 : 0)}">Aucun assuré enregistré.</td></tr>`}
       <tr class="total"><td colspan="${colonnesIdentite}" style="text-align:center">TOTAL</td><td class="m">${montant(somme('PrimeBase'))}</td>

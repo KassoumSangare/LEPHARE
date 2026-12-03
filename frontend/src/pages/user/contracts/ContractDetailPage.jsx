@@ -143,7 +143,7 @@ export const ContractDetailPage = () => {
     if (contratSante && idDevisContrat) {
       impressionSanteApi.bordereau(idDevisContrat)
         .then((b) => {
-          if (actif && b?.Minene && Number(b.Recap?.Ajustement) && !Number(b.Recap?.Ecart)) {
+          if (actif && b && Number(b.Recap?.Ajustement) && !Number(b.Recap?.Ecart)) {
             setAjustementSante({ taux: Number(b.TauxAjustement) || 0, montant: Number(b.Recap.Ajustement), avant: Number(b.Recap.PrimeNetteAvantAjustement) });
           }
         })

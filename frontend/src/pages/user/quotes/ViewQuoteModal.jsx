@@ -148,8 +148,9 @@ export const ViewQuoteModal = ({
     return () => { actif = false; };
   }, [isOpen, idDevisBase, brancheDevis]);
 
-  // Devis Santé MINENE : réduction ou majoration de l'année (clause d'ajustement S/P), recalculée famille par famille
-  // comme sur le bordereau des primes ; rien si le devis a été enregistré avec un autre calcul (écart)
+  // Devis Santé : réduction ou majoration de l'année (MINENE : clause d'ajustement S/P, recalculée famille par famille ;
+  // autres offres : taux appliqué aux primes saisies) comme sur le bordereau des primes ; rien si le devis a été
+  // enregistré avec un autre calcul (écart)
   const [ajustementSante, setAjustementSante] = useState(null);
   useEffect(() => {
     let actif = true;
@@ -157,7 +158,7 @@ export const ViewQuoteModal = ({
     if (!isOpen || !idDevisBase || brancheDevis !== 'Santé') return undefined;
     impressionSanteApi.bordereau(idDevisBase)
       .then((b) => {
-        if (actif && b?.Minene && Number(b.Recap?.Ajustement) && !Number(b.Recap?.Ecart)) {
+        if (actif && b && Number(b.Recap?.Ajustement) && !Number(b.Recap?.Ecart)) {
           setAjustementSante({ taux: Number(b.TauxAjustement) || 0, montant: Number(b.Recap.Ajustement), avant: Number(b.Recap.PrimeNetteAvantAjustement) });
         }
       })

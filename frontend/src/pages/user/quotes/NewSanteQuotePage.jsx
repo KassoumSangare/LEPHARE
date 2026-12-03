@@ -1138,7 +1138,7 @@ export const NewSanteQuotePage = () => {
                 ? `${tauxPrecedent !== null && tauxPrecedent !== 0
                   ? `Renouvellement : ${tauxPrecedent > 0 ? 'réduction' : 'majoration'} de ${Math.abs(tauxPrecedent)} % de l'an dernier déjà appliquée à la prime de base ; saisissez l'ajustement de cette année (0 : même tarif). `
                   : ''}Clause d'ajustement : ${(ajustementsMinene[ajustement] || []).map(([t, sp]) => `${t} % (${sp})`).join(', ') || 'aucun taux'}.`
-                : 'Hors MINENE, la base enregistre le taux sans l\'appliquer aux primes.')}
+                : undefined)}
             {estMinene && ajustement !== 'aucun' && (
               <datalist id="ajustements-minene">
                 {(ajustementsMinene[ajustement] || []).map(([t, sp]) => <option key={t} value={t}>{sp}</option>)}
