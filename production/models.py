@@ -4491,6 +4491,36 @@ class AvenantSanteOption(models.Model):
         verbose_name_plural = "Options d'avenants Santé"
 
 
+class MineneFamille(models.Model):
+    """MINENE : réglages d'une famille d'un devis (demande du 2026-12-04), sante/formules_minene.py. Formule choisie à la main et
+    taille de la famille à ce choix (respectée par le rangement des familles tant que la famille ne franchit pas une borne de la
+    formule) ; prime Santé annuelle imposée (prime nette) et formule à laquelle elle s'applique (sp_creation_devis_sante v15).
+    Supprimée avec l'adhérent (clé étrangère en cascade posée par la migration 0240).
+    Migration 0241 (sp_creation_devis_sante v16) : chaque montant du tableau des primes imposable, vide = calculé ; ajustement
+    signé (négatif = réduction), accessoire 0 = sans accessoire ; primeimposee = prime Santé imposée."""
+
+    idadherent = models.IntegerField(primary_key=True, db_column="idadherent")
+    iddevis = models.IntegerField(db_column="iddevis", db_index=True)
+    idoffrechoisie = models.IntegerField(null=True, blank=True, db_column="idoffrechoisie")
+    taillechoisie = models.IntegerField(null=True, blank=True, db_column="taillechoisie")
+    idoffreimposee = models.IntegerField(null=True, blank=True, db_column="idoffreimposee")
+    primeimposee = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True, db_column="primeimposee")
+    baseimposee = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True, db_column="baseimposee")
+    surprimeageimposee = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True, db_column="surprimeageimposee")
+    surprimeaffectionimposee = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True,
+                                                   db_column="surprimeaffectionimposee")
+    ajustementimpose = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True, db_column="ajustementimpose")
+    accessoireimpose = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True, db_column="accessoireimpose")
+    primettcimposee = models.DecimalField(max_digits=18, decimal_places=4, null=True, blank=True, db_column="primettcimposee")
+    idoperateur = models.IntegerField(null=True, blank=True, db_column="idoperateur")
+    datemodification = models.DateTimeField(auto_now=True, db_column="datemodification")
+
+    class Meta:
+        db_table = "lephare_minene_famille"
+        verbose_name = "Réglage de famille MINENE"
+        verbose_name_plural = "Réglages des familles MINENE"
+
+
 class CorrectionContrat(models.Model):
     """Correction d'un contrat par un fichier réimporté (Administration > Corrections, production/correction_fichier.py, demande
     du 2026-11-30) : devis du contrat rouvert dans l'écran de sa branche, puis reporté sur le contrat à la confirmation

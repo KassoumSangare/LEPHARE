@@ -146,7 +146,12 @@ const EtatDetaille = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onE
             {lignes.map((l, i) => (
               <tr key={l.Cle} className={l.HorsContrat ? 'cs-st-ligne-hors' : l.Sortie ? 'cs-st-ligne-sortie' : ''}>
                 <td className="cs-st-num">{i + 1}</td>
-                <td className="cs-st-nom">{l.Assure}{l.Matricule && !l.HorsContrat && <span className="cs-sous-texte">{`matricule ${l.Matricule}`}</span>}</td>
+                <td className="cs-st-nom">
+                  {l.Assure}
+                  {l.MatriculeGestionnaire
+                    ? <span className="cs-sous-texte" title="Matricule du contrat à corriger">{`matricule ${l.Matricule || '-'}, gestionnaire ${l.MatriculeGestionnaire}`}</span>
+                    : l.Matricule && !(l.HorsContrat && l.Assure.startsWith('MATRICULE ')) && <span className="cs-sous-texte">{`matricule ${l.Matricule}`}</span>}
+                </td>
                 <td className="cs-nombre">{entier(l.Beneficiaires)}</td>
                 <td>{l.Option || '-'}</td>
                 {societe && <><td className="cs-nombre">{francs(l.PrimeBase)}</td><td className="cs-nombre">{francs(l.Majoration)}</td></>}

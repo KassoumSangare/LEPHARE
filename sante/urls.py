@@ -47,6 +47,8 @@ from .views_devis_sante import (
     lire_devis_sante,
     continuer_saisie,
     changer_offre_commerciale_vue,
+    formule_famille_minene,
+    prime_famille_minene,
     supprimer_objet_saisie,
 )
 
@@ -140,6 +142,8 @@ urlpatterns = [
     path(r"devissante/<int:iddevis>/", lire_devis_sante, name="lecture_devis_sante"),
     path(r"devissante/<int:iddevis>/continuer/", continuer_saisie, name="continuer_saisie_sante"),
     path(r"devissante/<int:iddevis>/offre-commerciale/", changer_offre_commerciale_vue, name="offre_commerciale_sante"),
+    path(r"devissante/<int:iddevis>/famille/<int:idadherent>/formule/", formule_famille_minene, name="formule_famille_minene"),
+    path(r"devissante/<int:iddevis>/famille/<int:idadherent>/prime/", prime_famille_minene, name="prime_famille_minene"),
     path(r"devissante/<int:iddevis>/bordereau/", bordereau_primes, name="bordereau_primes_sante"),
     # Contrat : familles et primes de sa période, incorporations comprises (documents du contrat)
     path(r"devissante/contrat/<int:idcontrat>/bordereau/", bordereau_primes_contrat, name="bordereau_primes_contrat_sante"),

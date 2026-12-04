@@ -1151,6 +1151,14 @@ export const santeApi = {
   continuerSaisie: async (idDevis) => (await apiClient.post(`/devissante/${idDevis}/continuer/`)).data,
   // Renouvellement MINENE : couvertures du devis passées à la formule de même option d'une autre offre commerciale
   changerOffreCommerciale: async (idDevis, idTarif) => (await apiClient.post(`/devissante/${idDevis}/offre-commerciale/`, { IdTarif: idTarif })).data,
+  // MINENE : famille passée à la main dans une autre formule de son offre commerciale, gardée tant qu'elle reste dans ses bornes
+  choisirFormuleFamille: async (idDevis, idAdherent, idOffre) => (
+    await apiClient.post(`/devissante/${idDevis}/famille/${idAdherent}/formule/`, { IdOffre: idOffre })
+  ).data,
+  // MINENE : prime Santé annuelle imposée à une famille { Montant, Base: TTC | PN, AccessoireManuel } ; Montant 0 : retour au barème
+  imposerPrimeFamille: async (idDevis, idAdherent, donnees) => (
+    await apiClient.post(`/devissante/${idDevis}/famille/${idAdherent}/prime/`, donnees)
+  ).data,
   // GET /api/tarifparproduit/5 : « Offre commerciale » d'URANUS (catégories Santé)
   getTarifs: async () => extractData(await apiClient.get('/tarifparproduit/5')),
   // GET /api/typecontratsante/ : CONTRAT PARTICULIER, CONTRAT SOCIETE

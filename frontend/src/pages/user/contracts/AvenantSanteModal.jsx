@@ -356,7 +356,9 @@ export const AvenantSanteModal = ({ isOpen, onClose, idContrat }) => {
                   </select>)}
                 {mode === 'formule' && famille && champ('Nouvelle formule',
                   <select className="form-control" value={idOffre} onChange={(e) => setIdOffre(Number(e.target.value))}>
-                    {famille.Formules.map((o) => (
+                    {/* Formules qui accueillent la famille : jamais plus petites qu'elle (plus grandes : gardées à l'enregistrement) */}
+                    {famille.Formules.filter((o) => o.IdOffre === famille.IdOffre || !o.PersonnesMax
+                      || Number(o.PersonnesMax) >= Number(famille.Personnes || 0)).map((o) => (
                       <option key={o.IdOffre} value={o.IdOffre}>
                         {libelleFormule(o)}{o.IdOffre === famille.IdOffre ? ' - actuelle' : ''}
                       </option>

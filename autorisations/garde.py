@@ -322,6 +322,11 @@ REGLES = [
     # Renouvellement MINENE : changement d'offre commerciale des couvertures du devis (sante/offre_commerciale.py)
     R("POST", r"devissante/(?P<iddevis>\d+)/offre-commerciale/?$", "devis.update", objet="devis", cles=("iddevis",),
       instantane=instantane_devis),
+    # MINENE : formule d'une famille choisie à la main, prime d'une famille imposée (sante/formules_minene.py)
+    R("POST", r"devissante/(?P<iddevis>\d+)/famille/\d+/formule/?$", "devis.update", objet="devis", cles=("iddevis",),
+      instantane=instantane_devis),
+    R("POST", r"devissante/(?P<iddevis>\d+)/famille/\d+/prime/?$", "devis.primes", objet="devis", cles=("iddevis",),
+      instantane=instantane_devis),
     R("POST", r"(devisia/enregistrement/|devisvoyage/enregistrement/|dommages/devis/$|devissante/|garantiesvehiculeflotte/|"
               r"creer-devis-ia-minene/|transformer-sante-en-ia/|consolidationdevis/)",
       _devis_creer_ou_modifier, objet="devis", cles=CLES_DEVIS, instantane=instantane_devis),

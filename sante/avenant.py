@@ -34,6 +34,8 @@ from rest_framework.response import Response
 from autorisations.rbac import a_le_droit
 from production.renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _contrat_base, _date, _iso, _lignes
 
+from .formules_minene import noter_choix, reporter_reglages
+
 ID_PRODUIT_SANTE = 5
 CODES_PERIODE = ("AFN", "REN", "RPP", "TRP", "MOD")
 # Droit des utilisateurs habilités à admettre un assuré au-delà des limites d'âge des conditions
@@ -686,6 +688,12 @@ def avenant_sante(request, idcontrat):
             id_devis, message = cursor.fetchone()
             if not id_devis:
                 raise ErreurRenouvellement(message or "Devis d'avenant refusé par la base.")
+            # MINENE : formules choisies à la main et primes imposées des familles recopiées avec la composition (même ordre), avant
+            # la référence, pour que l'écart ne porte que sur la modification
+            cursor.execute("SELECT idadherent FROM stdadherent WHERE iddevis = %s ORDER BY idadherent", [id_devis])
+            nouvelles = [l[0] for l in cursor.fetchall()]
+            correspondance = dict(zip([f["IdAdherent"] for f in anciennes], nouvelles)) if len(nouvelles) == len(anciennes) else {}
+            reporter_reglages(cursor, correspondance, id_devis)
             # Référence : composition recopiée tarifée avant toute modification (même calcul, mêmes conditions), avec puis sans la
             # réduction ou la majoration de la police, pour que l'option de l'incorporation se règle aussi après la création
             option_disponible = _option_disponible(cursor)
@@ -700,11 +708,9 @@ def avenant_sante(request, idcontrat):
             nouvelle = None
             if choisie:
                 # Famille recopiée de même rang dans le devis d'avenant
-                cursor.execute("SELECT idadherent FROM stdadherent WHERE iddevis = %s ORDER BY idadherent", [id_devis])
-                nouvelles = [l[0] for l in cursor.fetchall()]
-                if len(nouvelles) != len(anciennes):
+                if not correspondance:
                     raise ErreurRenouvellement("Familles de l'avenant différentes de celles du contrat : modification impossible.")
-                nouvelle = dict(zip([f["IdAdherent"] for f in anciennes], nouvelles))[id_adherent]
+                nouvelle = correspondance[id_adherent]
             if choisie and id_offre and id_offre != choisie["IdOffre"]:
                 # Couverture de la nouvelle formule (même collège et zone) créée au besoin
                 cursor.execute(
@@ -721,6 +727,10 @@ def avenant_sante(request, idcontrat):
                          request.user.id, id_devis])
                     id_filiale = cursor.fetchone()[0]
                 cursor.execute("UPDATE stdadherent SET idfiliale = %s WHERE idadherent = %s", [id_filiale, nouvelle])
+                # Formule choisie à la main (MINENE, migration 0240) : gardée à l'enregistrement de l'avenant même si elle dépasse la
+                # taille de la famille ; une prime imposée pour l'ancienne formule ne vaut plus
+                if correspondance:
+                    noter_choix(cursor, request.user.id, id_devis, nouvelle, id_offre)
             # Incorporation : le membre rejoint sa famille, qui change de formule si elle était complète
             message_membre = _incorporer(cursor, request.user, id_devis, nouvelle, membre, effet) if membre else ""
             # Retrait : le membre ou la famille sort de la composition à la date d'effet ; tarification de l'avenant sans

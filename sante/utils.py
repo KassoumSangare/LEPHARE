@@ -492,6 +492,20 @@ def _decimal(valeur):
     return Decimal(str(valeur or 0))
 
 
+def _repartir_surprime(personnes, cle, total):
+    """Surprime imposée à une famille répartie sur ses personnes au prorata de leur surprime calculée (sur l'assuré principal
+    si aucune n'en porte), pour le détail par personne (écran, bordereau)."""
+    somme = sum(p[cle] for p in personnes)
+    if somme > 0:
+        for p in personnes:
+            p[cle] = p[cle] * total / somme
+        return
+    principal = next((p for p in personnes if p["Lien"] == "A"), personnes[0])
+    for p in personnes:
+        p[cle] = Decimal(0)
+    principal[cle] = Decimal(total)
+
+
 def _familles_minene(cursor, parametres, par_operateur=True):
     """Détail par famille d'un devis MINENE, avec les fonctions de la base et les règles de sp_creation_devis_sante (v8) :
     formule de la couverture de la famille, prime de base du barème (ou prime saisie), surprime d'âge (adhérent et
@@ -499,7 +513,13 @@ def _familles_minene(cursor, parametres, par_operateur=True):
     d'ajustement de l'an dernier (renouvellement) puis de l'année, accessoire du barème de la famille.
     Montants « Avant » : avant l'ajustement de l'année ; Ajustement : réduction (négative) ou majoration (positive)
     de la famille, différence entre sa prime Santé et sa prime Santé avant ajustement. par_operateur : seulement les
-    adhérents saisis par l'utilisateur (écran en saisie) ; False pour relire un devis enregistré (bordereau)."""
+    adhérents saisis par l'utilisateur (écran en saisie) ; False pour relire un devis enregistré (bordereau).
+    Montants imposés d'une famille pour sa formule (v16, formules_minene.imposer_montants) : chacun à la place du montant
+    calculé (prime de base, surprimes avant ajustement, accessoire) ; prime Santé visée (TTC, prime Santé, réduction ou
+    majoration imposées, sinon taux de l'année), composantes ramenées à elle au prorata. Imposee et Impose (montants imposés)
+    l'annoncent ; PrimeBareme : prime de base du barème. PrimeTtc : prime Santé, accessoire et taxes de la famille ;
+    TauxTaxe et TauxTaxeAccessoire (%) : calcul en direct de l'écran."""
+    from .formules_minene import impositions_familles, prime_visee
     (_, _, _, id_offre, id_avenant, _, _, _, _, date_effet, _, _, _, prime_famille, prime_affilie, prime_globale,
      montant_surprime, accessoire_manuel, taux, _, _, _, _, user_id, id_devis, _) = parametres
     prime_famille, prime_affilie, prime_globale = _decimal(prime_famille), _decimal(prime_affilie), _decimal(prime_globale)
@@ -548,20 +568,44 @@ def _familles_minene(cursor, parametres, par_operateur=True):
         f["Personnes"].append({"IdAffilie": idaffilie, "Lien": lien, "Nom": personne, "Age": age, "Pathologies": pathologies,
                                "Imposee": _decimal(imposee)})
     nombre = len(familles)
+    imposees = impositions_familles(cursor, id_devis) if prime_globale == 0 else {}
+    cursor.execute(
+        """SELECT t.tauxtaxe FROM stdtauxtaxegarantieproduit t
+           WHERE t.idgarantie = 98 AND t.idproduit = 5 AND %s BETWEEN t.debutvalidite AND t.finvalidite
+           ORDER BY t.debutvalidite DESC LIMIT 1""", [date_effet])
+    taux_taxe = _decimal((cursor.fetchone() or [0])[0]) / 100
     sans_prime = prime_famille == 0 and prime_affilie == 0 and prime_globale == 0
     facteur_prev = (1 - prev / 100) if applique_prev else Decimal(1)
     # Taux de l'année : positif = réduction, négatif = majoration (convention URANUS)
     facteur = 1 - taux / 100
+    taux_taxe_accessoire = {}
+
+    def accessoire_de(offre, prime, impose):
+        """(accessoire compagnie, taxe, accessoire intermédiaire) de la famille : accessoire imposé (0 : aucun), sinon saisi,
+        sinon barème (sp_creation_devis_sante v16)."""
+        if impose is not None and impose == 0:
+            return Decimal(0), Decimal(0), Decimal(0)
+        cursor.execute("SELECT accessoire_compagnie, taxe_sur_accessoire, accessoire_intermediaire "
+                       "FROM fn_get_accessoire_sante_minene(%s, %s, %s, 1)",
+                       [offre, prime, impose if impose else accessoire_manuel])
+        a, t, i = cursor.fetchone() or (0, 0, 0)
+        return _decimal(a), _decimal(t), _decimal(i)
+
     resultat = []
     for f in familles.values():
         cursor.execute("SELECT o.libelleoffre, fn_get_prime_base_minene_sante(o.idoffre) FROM stdoffre o WHERE o.idoffre = %s", [f["IdOffre"]])
         libelle, base_bareme = cursor.fetchone() or ("", 0)
+        if f["IdOffre"] not in taux_taxe_accessoire:
+            cursor.execute("SELECT COALESCE(fn_get_taux_taxe(1, 5, %s, CURRENT_DATE), 8.0)", [f["IdOffre"]])
+            taux_taxe_accessoire[f["IdOffre"]] = float((cursor.fetchone() or [8])[0])
+        imp = imposees.get(f["IdAdherent"])
+        imp = imp if imp and imp["IdOffre"] == f["IdOffre"] else None
         if prime_globale > 0:
             base_avant = prime_globale / nombre
         else:
             base_avant = _decimal(base_bareme) * facteur_prev if sans_prime else (prime_famille if prime_famille > 0 else prime_affilie)
-        base = base_avant * facteur
-        age_avant = affection_avant = Decimal(0)
+        if imp and imp["PrimeBase"] is not None:
+            base_avant = imp["PrimeBase"]
         for p in f["Personnes"]:
             s_age = s_affection = Decimal(0)
             # Surprime imposée (case cochée et montant) : remplace la surprime calculée de la personne, sans le taux de l'an dernier
@@ -578,33 +622,71 @@ def _familles_minene(cursor, parametres, par_operateur=True):
                 brut_age, brut_affection = cursor.fetchone()
                 s_age = _decimal(brut_age) * facteur_prev
                 s_affection = _decimal(brut_affection) * facteur_prev
-            s_affection += s_affection_imposee
-            p.update({"SurprimeAge": round(float(s_age * facteur)), "SurprimeAffection": round(float(s_affection * facteur)),
-                      "SurprimeAgeAvant": round(float(s_age)), "SurprimeAffectionAvant": round(float(s_affection)),
-                      "SurprimeImposee": bool(s_affection_imposee)})
-            age_avant += s_age
-            affection_avant += s_affection
+            p["_age"], p["_affection"] = s_age, s_affection + s_affection_imposee
+            p["SurprimeImposee"] = bool(s_affection_imposee)
+        # Surprimes imposées à la famille : à la place des surprimes calculées et imposées par personne
+        if imp and imp["SurprimeAge"] is not None:
+            _repartir_surprime(f["Personnes"], "_age", imp["SurprimeAge"])
+        if imp and imp["SurprimeAffection"] is not None:
+            _repartir_surprime(f["Personnes"], "_affection", imp["SurprimeAffection"])
+            for p in f["Personnes"]:
+                p["SurprimeImposee"] = False
+        age_avant = sum((p["_age"] for p in f["Personnes"]), Decimal(0))
+        affection_avant = sum((p["_affection"] for p in f["Personnes"]), Decimal(0))
         saisie_avant = montant_surprime / nombre
         prime_sante_avant = base_avant + age_avant + affection_avant + saisie_avant
-        prime_sante = prime_sante_avant * facteur
-        cursor.execute("SELECT accessoire_compagnie, taxe_sur_accessoire FROM fn_get_accessoire_sante_minene(%s, %s, %s, 1)",
-                       [f["IdOffre"], round(prime_sante), accessoire_manuel])
-        accessoire, taxe_accessoire = cursor.fetchone() or (0, 0)
+        if imp:
+            # Prime Santé visée, puis composantes ramenées à elle au prorata (la part de la surprime saisie garde le taux)
+            ttc_en_prime = None
+            if imp["PrimeTtc"] is not None:
+                acc, taxe_acc, inter = accessoire_de(f["IdOffre"], 0, imp["Accessoire"])
+                ttc_en_prime = (imp["PrimeTtc"] - acc - inter - taxe_acc) / (1 + taux_taxe)
+            part = saisie_avant * facteur
+            composantes = max(prime_visee(prime_sante_avant, imp, taux, ttc_en_prime) - part, Decimal(0))
+            brut = base_avant + age_avant + affection_avant
+            k = composantes / brut if brut > 0 else None
+            base = base_avant * k if k is not None else composantes
+            k_surprimes = k if k is not None else Decimal(0)
+            prime_sante = composantes + part
+        else:
+            base = base_avant * facteur
+            k_surprimes = facteur
+            prime_sante = prime_sante_avant * facteur
+        for p in f["Personnes"]:
+            s_age, s_affection = p.pop("_age"), p.pop("_affection")
+            p.update({"SurprimeAge": round(float(s_age * k_surprimes)), "SurprimeAffection": round(float(s_affection * k_surprimes)),
+                      "SurprimeAgeAvant": round(float(s_age)), "SurprimeAffectionAvant": round(float(s_affection))})
+        accessoire, taxe_accessoire, accessoire_intermediaire = accessoire_de(f["IdOffre"], round(prime_sante),
+                                                                              imp["Accessoire"] if imp else None)
+        prime_ttc = prime_sante * (1 + taux_taxe) + accessoire + accessoire_intermediaire + taxe_accessoire
         resultat.append({
             "IdAdherent": f["IdAdherent"], "Adherent": f["Adherent"], "IdOffre": f["IdOffre"], "Formule": libelle,
-            "NombrePersonnes": len(f["Personnes"]), "PrimeBase": round(float(base)), "SurprimeAge": round(float(age_avant * facteur)),
-            "SurprimeAffection": round(float(affection_avant * facteur)), "SurprimeSaisie": round(float(saisie_avant * facteur)),
-            "PrimeSante": round(float(prime_sante)), "Accessoire": float(accessoire or 0), "TaxeAccessoire": float(taxe_accessoire or 0),
+            "NombrePersonnes": len(f["Personnes"]), "PrimeBase": round(float(base)), "SurprimeAge": round(float(age_avant * k_surprimes)),
+            "SurprimeAffection": round(float(affection_avant * k_surprimes)), "SurprimeSaisie": round(float(saisie_avant * facteur)),
+            "PrimeSante": round(float(prime_sante)), "Accessoire": float(accessoire + accessoire_intermediaire),
+            "TaxeAccessoire": float(taxe_accessoire),
             "PrimeBaseAvant": round(float(base_avant)), "SurprimeAgeAvant": round(float(age_avant)),
             "SurprimeAffectionAvant": round(float(affection_avant)), "SurprimeSaisieAvant": round(float(saisie_avant)),
             "PrimeSanteAvant": round(float(prime_sante_avant)),
             "Ajustement": round(float(prime_sante)) - round(float(prime_sante_avant)), "TauxAjustement": float(-taux),
+            "Imposee": imp is not None,
+            "Impose": {cle: imp is not None and imp[cle] is not None
+                       for cle in ("PrimeBase", "SurprimeAge", "SurprimeAffection", "Ajustement", "PrimeSante", "Accessoire", "PrimeTtc")},
+            "PrimeBareme": float(base_bareme or 0), "PrimeTtc": round(float(prime_ttc)),
+            "TauxTaxe": float(taux_taxe * 100), "TauxTaxeAccessoire": taux_taxe_accessoire[f["IdOffre"]],
             "Personnes": f["Personnes"],
         })
     return resultat
 
-
 FILIATIONS = {"A": "ASSURÉ PRINCIPAL", "C": "CONJOINT", "E": "ENFANT"}
+
+
+def _facteur_famille(famille, facteur):
+    """Facteur d'ajustement des personnes d'une famille MINENE : celui de la famille si ses montants sont imposés (sa réduction
+    ou sa majoration n'est pas le taux du devis), sinon le taux du devis."""
+    if famille and famille.get("Imposee") and famille.get("PrimeSanteAvant"):
+        return 1 + Decimal(famille["Ajustement"]) / Decimal(famille["PrimeSanteAvant"])
+    return facteur
 
 
 def bordereau_primes_sante(id_devis, periode=None):
@@ -686,7 +768,8 @@ def bordereau_primes_sante(id_devis, periode=None):
             "Lien": lien, "Formule": option or libelle or "", "LibelleOffre": libelle or "", "Nom": nom or "", "Prenoms": prenom or "",
             "DateNaissance": naissance.isoformat() if naissance else None, "Sexe": sexe or "", "NumeroCmu": cmu or "",
             "DateEntree": entree.isoformat() if entree else None, "PrimeBase": round(float(base)), "SurprimeAge": round(float(age)),
-            "SurprimeAffection": round(float(affection)), "Ajustement": 0 if global_saisi else round(float(brut * facteur - brut)),
+            "SurprimeAffection": round(float(affection)),
+            "Ajustement": 0 if global_saisi else round(float(brut * _facteur_famille(familles.get(idadherent), facteur) - brut)),
             "PrimeNette": 0,
         })
     # Ajustement de chaque famille réparti sur ses personnes, l'écart d'arrondi sur l'assuré principal

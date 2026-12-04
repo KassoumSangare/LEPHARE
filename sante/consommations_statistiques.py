@@ -21,7 +21,10 @@ Sources :
   (PRIME 2027 / PRIME 2026 - 1), modifiable à l'écran et repris dans l'export ;
 - nature : CGA (garant OREOLE CGA des relevés ou « CGA » dans le nom), particulier (personne physique, police OREOLE SANTE ou FAMILLE du
   gestionnaire, ou devis d'une seule famille au nom du souscripteur), sinon entreprise ;
-- bénéficiaires : effectif du gestionnaire, sinon personnes et ayants droit du devis, sinon bénéficiaires présents dans les relevés.
+- bénéficiaires : effectif du gestionnaire, sinon personnes et ayants droit du devis, sinon bénéficiaires présents dans les relevés ;
+- matricule (2026-12-04) : une famille du contrat dont le matricule n'est connu ni des relevés ni de l'effectif du gestionnaire prend les
+  dépenses de l'assuré principal de l'effectif au nom le plus proche, s'il est seul de ce nom et rattaché à aucune autre famille
+  (MatriculeGestionnaire, à corriger dans le contrat) ; une famille absente du contrat porte le nom de l'effectif.
 GET  /api/consommations/statistiques/?arrete=AAAA-MM-JJ   états de tous les souscripteurs (droit consommations.view)
 POST /api/consommations/statistiques/export/             classeur Excel au modèle OREOLE : Arrete, Nature, Cles, Taux (droit consommations.view)
 """
@@ -30,6 +33,7 @@ import datetime as dt
 import io
 import re
 from collections import Counter, defaultdict
+from difflib import SequenceMatcher
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import DatabaseError, connection
@@ -44,7 +48,7 @@ from rest_framework.response import Response
 from autorisations.journal import journaliser
 from production.renouvellement import AUTHENTIFICATION, _lignes
 
-from .consommations import OREOLE, ErreurConsommation, _iso, _nombre, _reponse, lire_date, normaliser, sql_programme
+from .consommations import OREOLE, SOURCE_SOUSCRIPTIONS, ErreurConsommation, _iso, _nombre, _reponse, lire_date, normaliser, sql_programme
 from .oreole import CODE_PAR_OPTION, _sens_disponible
 
 ZERO = Decimal(0)
@@ -133,6 +137,59 @@ def prime_famille(f, sans_volets):
 
 def _cle_famille(f):
     return matricule_gestionnaire(f["matricule"]) or normaliser(f["assure"])
+
+
+SEUIL_NOM = 0.75
+
+
+def _jetons(texte):
+    return [m for m in re.split(r"[^A-Z0-9]+", normaliser(texte)) if len(m) > 1 and m not in MOTS_SANS_SENS]
+
+
+def _jeton_proche(a, b):
+    return a == b or (len(a) >= 4 and len(b) >= 4 and SequenceMatcher(None, a, b).ratio() >= 0.85)
+
+
+def ressemblance(nom_a, nom_b):
+    """Part des mots du nom le plus court retrouvés dans l'autre (orthographe voisine admise : DJETTI / DJETI), 0 sous deux mots communs."""
+    a, b = _jetons(nom_a), _jetons(nom_b)
+    if not a or not b:
+        return 0
+    courts, longs = (a, b) if len(a) <= len(b) else (b, a)
+    communs = sum(1 for x in courts if any(_jeton_proche(x, y) for y in longs))
+    return communs / len(courts) if communs >= 2 else 0
+
+
+def rapprocher(etats, familles, prestations, principaux, connus):
+    """(clé d'état, clé de famille) -> matricule du gestionnaire, pour les familles dont le matricule enregistré n'apparaît ni dans les
+    relevés ni dans l'effectif du gestionnaire (saisie erronée, matricule d'un ayant droit, vide) : assuré principal de l'effectif au nom le
+    plus proche (SEUIL_NOM), seul à ce score, que ne porte aucune autre famille de LE PHARE. principaux : matricule -> nom de l'effectif."""
+    if not principaux:
+        return {}
+    avec_depenses = {p["matricule_assure"] for p in prestations if p["matricule_assure"]}
+    utilises, a_rapprocher = set(), []
+    for e in etats:
+        for pkg in e["Packages"]:
+            for f in familles.get(pkg["iddevis"], []):
+                m = matricule_gestionnaire(f["matricule"])
+                if m:
+                    utilises.add(m)
+                if not m or (m not in avec_depenses and m not in connus):
+                    a_rapprocher.append((e["Cle"], f))
+    index = defaultdict(set)
+    for m, nom in principaux.items():
+        if m not in utilises:
+            for jeton in _jetons(nom):
+                index[jeton].add(m)
+    choix, noms_par_matricule = {}, defaultdict(set)
+    for cle_etat, f in a_rapprocher:
+        candidats = set().union(*(index.get(j, set()) for j in _jetons(f["assure"]))) if _jetons(f["assure"]) else set()
+        notes = sorted(((ressemblance(f["assure"], principaux[m]), m) for m in candidats), reverse=True)
+        if notes and notes[0][0] >= SEUIL_NOM and (len(notes) == 1 or notes[1][0] < notes[0][0]):
+            choix[(cle_etat, _cle_famille(f))] = notes[0][1]
+            noms_par_matricule[notes[0][1]].add(normaliser(f["assure"]))
+    # Un même matricule du gestionnaire proposé à deux familles de noms différents : aucune des deux
+    return {cle: m for cle, m in choix.items() if len(noms_par_matricule[m]) == 1}
 
 
 # ------------------------------------------------------------------ lecture
@@ -240,12 +297,23 @@ def _charger(cursor, arrete):
                        WHERE {sql_programme(OREOLE, 'e.garant')} AND matricule_assure IS NOT NULL AND (date_sortie IS NULL OR date_sortie >= %s)
                              AND (date_effet IS NULL OR date_effet <= %s) GROUP BY 1""", [debut, arrete])
     effectif = dict(cursor.fetchall())
-    return etats, familles, prestations, effectif
+    # Effectif nominatif du gestionnaire (hors personnes ajoutées depuis les souscriptions de LE PHARE) : rapprochement des matricules
+    principaux, connus = {}, set()
+    cursor.execute(f"""SELECT e.matricule_beneficiaire, e.matricule_assure, TRIM(COALESCE(e.nom, '') || ' ' || COALESCE(e.prenoms, '')), e.statut
+                       FROM lephare_sante_effectif e LEFT JOIN lephare_sante_releve r ON r.idreleve = e.idreleve
+                       WHERE {sql_programme(OREOLE, 'e.garant')} AND COALESCE(r.fichier, '') <> %s""", [SOURCE_SOUSCRIPTIONS])
+    for beneficiaire, assure, nom, statut in cursor.fetchall():
+        connus.update(m for m in (beneficiaire, assure) if m)
+        if assure and nom and (beneficiaire == assure or statut == "A"):
+            principaux[assure] = nom
+    return etats, familles, prestations, effectif, principaux, connus
 
 
 # ------------------------------------------------------------------ calcul
-def construire(etats, familles, prestations, effectif, arrete):
-    """États détaillés (lignes par famille, taux commercial par défaut) et dépenses que rien ne rattache à un contrat."""
+def construire(etats, familles, prestations, effectif, arrete, rapprochements=None, principaux=None):
+    """États détaillés (lignes par famille, taux commercial par défaut) et dépenses que rien ne rattache à un contrat.
+    rapprochements : voir rapprocher ; principaux : noms de l'effectif du gestionnaire, pour les familles absentes du contrat."""
+    rapprochements, principaux = rapprochements or {}, principaux or {}
     par_matricule = defaultdict(list)
     for p in prestations:
         if p["matricule_assure"]:
@@ -269,7 +337,8 @@ def construire(etats, familles, prestations, effectif, arrete):
                 if cle in vues:
                     continue
                 vues.add(cle)
-                matricule = matricule_gestionnaire(f["matricule"])
+                rapproche = rapprochements.get((e["Cle"], cle))
+                matricule = rapproche or matricule_gestionnaire(f["matricule"])
                 ps = [p for p in par_matricule.get(matricule, []) if not debut or p["date_cloture"] >= debut] if matricule else []
                 if matricule:
                     matricules_etat.add(matricule)
@@ -286,6 +355,7 @@ def construire(etats, familles, prestations, effectif, arrete):
                     "PrimeBase": prime["base"], "Majoration": prime["majoration"], "Prime": prime["prime"], "PartIA": prime["ia"], "PartAFA": prime["afa"],
                     "PrimeSante": prime["sante"], "Mois": mois, "PrimeSantePeriode": (prime["sante"] * mois / DOUZE).quantize(CENTIME, ROUND_HALF_UP),
                     "Depenses": depenses, "HorsContrat": False, "Sortie": False, "PrimeSuivante": None, "TauxCommercial": ZERO,
+                    "MatriculeGestionnaire": str(rapproche) if rapproche else None,
                 }
                 if e["Renouvellement"]:
                     suivante = suivantes.get(cle, suivantes.get(normaliser(f["assure"])))
@@ -339,11 +409,12 @@ def construire(etats, familles, prestations, effectif, arrete):
             continue
         rattaches.add(matricule)
         etat["Lignes"].append({
-            "Cle": f"{etat['Cle']}-M{matricule}", "Assure": f"MATRICULE {matricule}", "Matricule": str(matricule),
+            "Cle": f"{etat['Cle']}-M{matricule}", "Assure": principaux.get(matricule) or f"MATRICULE {matricule}", "Matricule": str(matricule),
             "Beneficiaires": effectif.get(matricule) or len({p["matricule_beneficiaire"] for p in ps}),
             "Option": option_famille(Counter(p["college"] for p in ps), None, ""), "PrimeBase": None, "Majoration": None, "Prime": None,
             "PartIA": None, "PartAFA": None, "PrimeSante": None, "Mois": None, "PrimeSantePeriode": None,
             "Depenses": sum((p["mt_rembourse"] for p in ps), ZERO), "HorsContrat": True, "Sortie": False, "PrimeSuivante": None, "TauxCommercial": None,
+            "MatriculeGestionnaire": None,
         })
 
     non_rattachees = defaultdict(lambda: {"Familles": set(), "Depenses": ZERO})
@@ -409,8 +480,9 @@ def releves_par_mois(prestations):
 def calculer(params):
     with connection.cursor() as cursor:
         arrete = _arrete(cursor, params)
-        etats, familles, prestations, effectif = _charger(cursor, arrete)
-    resultat, non_rattachees = construire(etats, familles, prestations, effectif, arrete)
+        etats, familles, prestations, effectif, principaux, connus = _charger(cursor, arrete)
+    rapprochements = rapprocher(etats, familles, prestations, principaux, connus)
+    resultat, non_rattachees = construire(etats, familles, prestations, effectif, arrete, rapprochements, principaux)
     return arrete, resultat, non_rattachees, releves_par_mois(prestations)
 
 

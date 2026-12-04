@@ -46,7 +46,8 @@ from production.periode_contrat import periode_contrat
 
 from . import import_classique
 from .avenant import DROIT_DEROGATION_AGE, detail_avenant_modification
-from .formules_minene import ErreurFormule, ranger_familles, texte as texte_rangement
+from .formules_minene import (IMPOSABLES, LIBELLES, ErreurFormule, choisir_formule, imposer_montants, ranger_familles,
+                             reglages_familles, texte as texte_rangement)
 from .models import Adherent, Affilie, FilialeSante
 from .offre_commerciale import ErreurOffreCommerciale, changer_offre_commerciale
 from .serializers import EnregistrementDevisSanteSerializer
@@ -886,6 +887,95 @@ def changer_offre_commerciale_vue(request, iddevis):
     return Response(resultat)
 
 
+def _fcfa(montant):
+    return f"{round(float(montant)):,}".replace(",", " ")
+
+
+def _saisie_de_l_operateur(cursor, iddevis, user_id):
+    """Refus d'un devis Oreole Santé ou d'une saisie ouverte par un autre opérateur (la base ne tarife que ses familles)."""
+    if est_oreole(cursor, iddevis):
+        raise ErreurFormule("Devis Oreole Santé : il se modifie depuis la branche Oreole Santé.")
+    cursor.execute("SELECT 1 FROM stdnumerosaisiesante WHERE iddevis = %s AND idoperateur = %s AND saisieencours", [iddevis, user_id])
+    if not cursor.fetchone():
+        raise ErreurFormule("Saisie ouverte par un autre opérateur : continuez-la avant de modifier ses familles.")
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def formule_famille_minene(request, iddevis, idadherent):
+    """
+    POST /api/devissante/<iddevis>/famille/<idadherent>/formule/ {IdOffre}
+
+    MINENE (demande du 2026-12-04 : « permettre de changer de formule pour un adhérent dans un groupe ») : la famille passe à la
+    main dans une autre formule de son offre commerciale, jamais plus petite qu'elle ; elle la garde à l'enregistrement tant
+    qu'elle ne grandit pas au-delà de son maximum ni ne diminue sous son minimum (sante/formules_minene.py). Droit devis.update.
+    """
+    id_offre = _entier(request.data.get("IdOffre"))
+    if not id_offre:
+        return Response({"error": "Choisissez la formule."}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            _saisie_de_l_operateur(cursor, iddevis, request.user.id)
+            passage = choisir_formule(cursor, request.user.id, iddevis, idadherent, id_offre)
+    except ErreurFormule as erreur:
+        return Response({"error": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
+    except DatabaseError as erreur:
+        return Response({"error": str(erreur).splitlines()[0][:300]}, status=status.HTTP_400_BAD_REQUEST)
+    message = (texte_rangement(passage) if passage["Avant"] != passage["Apres"]
+               else f"Famille {passage['Famille'] or idadherent} : formule {passage['Apres']}.")
+    return Response({**passage, "Message": message})
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def prime_famille_minene(request, iddevis, idadherent):
+    """
+    POST /api/devissante/<iddevis>/famille/<idadherent>/prime/
+    {PrimeBase, SurprimeAge, SurprimeAffection, Ajustement, PrimeSante, Accessoire, PrimeTtc, AccessoireManuel}
+
+    MINENE (demandes du 2026-12-04 : « permettre d'imposer la prime d'un barème comme en auto » ; « l'imposition doit pouvoir
+    se faire sur toutes ces lignes : prime de base, surprime d'âge, surprime affection, réduction, prime santé, accessoire,
+    prime TTC ») : montants imposés à une famille pour sa formule, chacun vide ou absent = calculé ; Ajustement signé
+    (négatif = réduction) ; Accessoire 0 = sans accessoire ; une seule prime visée gardée (TTC, sinon prime Santé, sinon
+    réduction ou majoration). Tout vide : retour au barème. Ancienne forme {Montant, Base: TTC | PN} acceptée.
+    sp_creation_devis_sante v16. Droit devis.primes.
+    """
+    donnees = {cle: request.data.get(cle) for cle, _ in IMPOSABLES}
+    if all(_texte(v) == "" for v in donnees.values()) and _texte(request.data.get("Montant")):
+        base = (_texte(request.data.get("Base")) or "TTC").upper()
+        if base not in ("TTC", "PN"):
+            return Response({"error": "Base de la prime imposée : TTC ou PN."}, status=status.HTTP_400_BAD_REQUEST)
+        if _montant(request.data.get("Montant")):
+            donnees["PrimeTtc" if base == "TTC" else "PrimeSante"] = request.data.get("Montant")
+    accessoire = request.data.get("AccessoireManuel")
+    accessoire_manuel = _montant(accessoire) if _texte(accessoire) else None
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            _saisie_de_l_operateur(cursor, iddevis, request.user.id)
+            resultat = imposer_montants(cursor, request.user.id, iddevis, idadherent, donnees, accessoire_manuel)
+    except ErreurFormule as erreur:
+        return Response({"error": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
+    except DatabaseError as erreur:
+        return Response({"error": str(erreur).splitlines()[0][:300]}, status=status.HTTP_400_BAD_REQUEST)
+    famille = resultat["Famille"] or idadherent
+    imposes = resultat["Imposes"]
+    if not imposes:
+        resultat["Message"] = f"Famille {famille} : primes du barème {resultat['Formule']}."
+    else:
+        def montant(cle):
+            valeur = imposes[cle]
+            if cle == "Ajustement":
+                return f"{'réduction' if valeur < 0 else 'majoration'} {_fcfa(abs(valeur))} F"
+            if cle == "Accessoire" and not valeur:
+                return "sans accessoire"
+            return f"{LIBELLES[cle]} {_fcfa(valeur)} F"
+        resultat["Message"] = (f"Famille {famille} ({resultat['Formule']}) : "
+                               + ", ".join(montant(cle) for cle, _ in IMPOSABLES if cle in imposes) + ".")
+    return Response(resultat)
+
+
 @api_view(["GET"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
@@ -1011,6 +1101,8 @@ def lire_devis_sante(request, iddevis):
         )
         # Avenant de modification (changement de formule, incorporation) : police, période, jours restants
         avenant = detail_avenant_modification(cursor, iddevis)
+        # MINENE : formules choisies à la main, primes imposées et formules des offres commerciales du devis
+        familles_minene = reglages_familles(cursor, iddevis)
     for personne in adherents + affilies:
         personne["fichierpiece"] = _url_fichier(personne.get("fichierpiece"))
     for cle in ("primenette", "taxe", "accessoire", "primettc"):
@@ -1026,5 +1118,6 @@ def lire_devis_sante(request, iddevis):
             "affilies": affilies,
             "garanties": garanties,
             "avenant": avenant,
+            "familles_minene": familles_minene,
         }
     )

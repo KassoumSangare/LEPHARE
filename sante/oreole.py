@@ -171,11 +171,13 @@ def reglages():
         "Carte": nombre("oreole.carte_montant", 3000),
         "SurprimeAffection": nombre("oreole.surprime_affection", 30),
         "AffectionsMax": int(nombre("oreole.affections_max", 3)),
+        # Surprimes d'âge de la convention OREOLE « TYM MEDICAL 2026 » (décision du 2026-12-04, migration production 0242) :
+        # 25 % de 60 à 65 ans, 50 % de 66 à 70 ans
         "Age1Debut": int(nombre("oreole.surprime_age_1_debut", 60)),
-        "Age1Taux": nombre("oreole.surprime_age_1_taux", 30),
-        "Age2Debut": int(nombre("oreole.surprime_age_2_debut", 65)),
+        "Age1Taux": nombre("oreole.surprime_age_1_taux", 25),
+        "Age2Debut": int(nombre("oreole.surprime_age_2_debut", 66)),
         "Age2Taux": nombre("oreole.surprime_age_2_taux", 50),
-        "AgeMax": int(nombre("oreole.age_max_adulte", 69)),
+        "AgeMax": int(nombre("oreole.age_max_adulte", 70)),
         "Carences": {
             "Maladie": int(nombre("oreole.carence_maladie", 3)), "Maternite": int(nombre("oreole.carence_maternite", 9)),
             "Protheses": int(nombre("oreole.carence_protheses", 10)), "Optique": int(nombre("oreole.carence_optique", 10)),
@@ -190,7 +192,158 @@ def reglages():
         # Courrier de renouvellement joint aux devis REN (modèles OREOLE du 2026-12-01), réglable dans l'admin
         # (configuration_api 0114 et 0115) ; textes d'origine : production/courrier_renouvellement.TEXTES
         "Courrier": textes_courrier("oreole"),
+        # Convention d'assurances au modèle OREOLE « TYM MEDICAL 2026 » (2026-12-04), clauses réglables (configuration_api 0116)
+        "Convention": [{"Cle": cle, "Titre": titre, "Texte": str(valeur_parametre(f"oreole.convention_{cle}", texte))}
+                       for cle, titre, texte in CLAUSES_CONVENTION],
+        "BaremeAjustement": bareme_ajustement(),
     }
+
+
+def bareme_ajustement():
+    """Clause d'ajustement S/P des contrats micro-assurance (annexe II de la convention), même barème que les statistiques de
+    renouvellement (consommations_statistiques.BAREME) : tranches en pourcentage entier et taux de majoration."""
+    from .consommations_statistiques import BAREME, TAUX_AU_DELA
+
+    tranches, bas = [], 0
+    for seuil, taux in BAREME:
+        haut = int(seuil * 100) - 1
+        tranches.append({"De": bas, "A": haut, "Taux": _nombre(taux * 100)})
+        bas = haut + 1
+    tranches.append({"De": bas - 1, "A": None, "Taux": _nombre(TAUX_AU_DELA * 100)})
+    return tranches
+
+
+# Clauses de la convention d'assurances Oreole Santé, reprises du modèle OREOLE « TYM MEDICAL 2026 » (Bureau, _OREOLE ASSURANCE\SANTE\
+# OREOLE SANTE\RENOUVELLEMENT OREOLE SANTE). Une ligne par paragraphe, « - » en tête de ligne : puce. Champs remplacés à l'impression :
+# {cabinet}, {gestionnaire}, {compagnie_ia}, {compagnie_afa}. Calculés à l'impression, hors de ces textes : période, carences, effectif,
+# surprimes d'âge, prime annuelle, barème de soins, clause d'ajustement et liste des assurés.
+CLAUSES_CONVENTION = [
+    ("objet", "Objet du contrat",
+     "Le présent contrat a pour objet de garantir :\n"
+     "- le remboursement des frais et soins médicaux exposés par les bénéficiaires nommément désignés, à la suite d'une maladie, d'un "
+     "accident et d'un autre événement prévu au contrat, dans les limites des clauses et conditions ci-après ;\n"
+     "- le paiement du capital prévu au contrat aux bénéficiaires désignés, à défaut aux ayants droit de l'assuré, en cas de décès de "
+     "l'assuré des suites d'un accident garanti ;\n"
+     "- le paiement à l'assuré d'une indemnité en cas d'infirmité permanente totale ou partielle des suites d'un accident garanti ;\n"
+     "- le paiement d'une indemnité funéraire prévue au contrat aux bénéficiaires désignés en cas de décès de l'assuré des suites "
+     "d'une maladie ou d'un accident garanti."),
+    ("duree", "Effet et durée du contrat",
+     "À cette date, il ne pourra se renouveler que si, trois (3) mois avant, le souscripteur manifeste de façon formelle et par écrit "
+     "sa volonté de renouvellement."),
+    ("gestion", "Gestion du contrat",
+     "{cabinet} confie la gestion des contrats à ses partenaires techniques que sont :\n"
+     "- {compagnie_ia} pour l'assurance Individuelle Accidents ;\n"
+     "- {compagnie_afa} pour l'assurance assistance funérailles ;\n"
+     "- {gestionnaire} pour l'assurance maladie.\n"
+     "{gestionnaire} assumera notamment la gestion des effectifs assurés, du système de « tiers payant » et des demandes de "
+     "remboursement qui seront présentées par les bénéficiaires assurés. {cabinet} lui en donne acte."),
+    ("carence", "Délais de carence",
+     "Par ailleurs, après la date d'effet mentionnée ci-dessus, pour chaque nouvel adhérent, lorsqu'une maladie a été médicalement "
+     "constatée ou que des manifestations initiales de cette maladie se sont produites avant la date de demande d'adhésion, cette "
+     "maladie ainsi que ses suites sont exclues du champ d'application de la couverture et n'ouvrent droit à aucun remboursement des "
+     "frais qui ont été ou seront exposés. Néanmoins, toutes affections ou états antérieurs à la souscription du contrat sont exclus.\n"
+     "De façon exceptionnelle, le cas des maladies chroniques sera analysé et une suite sera donnée selon les résultats communiqués "
+     "par les médecins de {cabinet}. En fonction des données du médecin, une surprime sera appliquée pour l'acceptation du dossier."),
+    ("etendue", "Étendue territoriale de la couverture",
+     "Les garanties du présent contrat s'exercent exclusivement sur le territoire de la République de Côte d'Ivoire."),
+    ("effectif", "Effectif assuré",
+     "Ne bénéficient plus des garanties du contrat au 31 décembre de l'année d'assurance au cours de laquelle les événements "
+     "ci-dessous se réalisent :\n"
+     "- pour les adultes : les bénéficiaires qui ont atteint l'âge de 60 ans ;\n"
+     "- pour les enfants : les bénéficiaires qui ont atteint l'âge de 21 ans.\n"
+     "Sur demande expresse du souscripteur du contrat et sur présentation d'un certificat de fréquentation, la couverture pourra être "
+     "prorogée jusqu'à l'âge de 25 ans pour l'enfant qui reste à la charge du parent assuré lorsqu'il poursuit des études."),
+    ("tiers_payant", "Tiers payant et ticket modérateur",
+     "Les bénéficiaires du présent contrat sont pris en charge en tiers payant pour tous les actes prescrits et/ou exécutés dans les "
+     "centres de santé exclusivement désignés par l'assureur. Le réseau de soins a été établi sur la base des centres pratiquant le "
+     "tarif mutualiste. Par conséquent, {cabinet} se réserve le droit de retirer de la liste des centres conventionnés tout "
+     "établissement qui ne pratiquerait pas ce tarif.\n"
+     "Sur présentation de leur « carte d'accès au réseau de soins », personnelle et individuelle, ils n'auront à s'acquitter, comptant "
+     "et en espèces, que de la part laissée à leur charge : le ticket modérateur. Il en sera de même pour les frais et produits "
+     "pharmaceutiques dès lors qu'ils auront été prescrits dans un centre de santé adhérent au réseau de soins.\n"
+     "Le patient non pris en tiers payant sera remboursé sur justificatifs.\n"
+     "Pour les hospitalisations, {gestionnaire} délivrera systématiquement et obligatoirement des bons de prise en charge à "
+     "l'établissement choisi par le médecin qui prescrit l'hospitalisation en accord avec son patient, selon des critères qui leur "
+     "sont propres, tels que la situation géographique de l'établissement hospitalier, ses compétences ou son degré d'équipement, "
+     "dans le respect de la liste des centres de santé exclusivement désignés par l'assureur.\n"
+     "À cet effet, le bénéficiaire est tenu, sous peine de déchéance, d'adresser à l'assureur ou à son mandataire dûment habilité à "
+     "cet effet un avis d'hospitalisation :\n"
+     "- au minimum 24 heures avant l'admission pour les hospitalisations programmées ;\n"
+     "- au maximum dans les 12 heures après l'admission pour les hospitalisations spontanées.\n"
+     "Pour les hospitalisations, toute demande de remboursement qui n'aura pas fait l'objet d'un avis d'hospitalisation et/ou d'une "
+     "demande de prise en charge, privant ainsi l'assureur du contrôle de son conseil médical et de l'application des tarifs "
+     "préférentiels qui lui sont accordés par les établissements hospitaliers publics et privés, sera rejetée."),
+    ("mouvements", "Incorporations et retraits de bénéficiaires en cours de période d'assurance",
+     "Les demandes d'incorporation et de retrait prendront effet le lendemain du jour de la réception par {gestionnaire} de la "
+     "demande écrite de mouvement.\n"
+     "Toutefois, les incorporations des nouveau-nés et les retraits par suite de décès seront effectifs à compter de la date de "
+     "naissance ou de décès, sur présentation des actes appropriés.\n"
+     "Il est bien entendu que, compte tenu du caractère forfaitaire de la prime, elle est due dans sa totalité pour une affaire "
+     "nouvelle, une incorporation ou un retrait."),
+    ("accouchement", "Disposition particulière concernant la garantie « accouchement »",
+     "Lorsqu'il est prévu au barème de prise en charge le versement d'une indemnité forfaitaire en cas d'accouchement, la demande de "
+     "règlement du forfait devra être obligatoirement accompagnée des documents originaux suivants :\n"
+     "- le certificat de naissance extrait du registre des actes de l'état civil ;\n"
+     "- le certificat d'accouchement délivré par l'établissement médical (public ou privé : clinique, hôpital, dispensaire, PMI, etc.).\n"
+     "La présentation de photocopies ne sera pas admise."),
+    ("entente", "Entente préalable",
+     "Sont soumis à un accord préalable de {gestionnaire}, ou de son mandataire dûment habilité à cet effet, les actes médicaux "
+     "énumérés dans la liste jointe."),
+    ("exclusion", "Exclusion",
+     "Sont exclus les événements, affections, actes médicaux et produits pharmaceutiques énumérés dans la liste jointe."),
+    ("presentation", "Délais de présentation des dossiers de demande de remboursement de frais",
+     "Les demandes de remboursement, accompagnées de tous les justificatifs, doivent parvenir à l'assureur, ou à son mandataire "
+     "dûment habilité à les recevoir, dans un délai maximum de TROIS MOIS à compter de la date du début de la maladie ou de "
+     "l'accident.\n"
+     "En cas de dépassement de ce délai, {gestionnaire} se réserve le droit de rejeter le dossier de remboursement présenté "
+     "tardivement."),
+    ("contestation", "Délais de contestation",
+     "Toute contestation afférente au règlement d'un sinistre doit être présentée par le souscripteur ou l'assuré, par écrit, à "
+     "l'assureur ou à son mandataire dûment habilité à la recevoir, au plus tard TRENTE JOURS après la réception du montant des "
+     "prestations qui font l'objet de la contestation."),
+    ("renouvellement", "Convention de renouvellement",
+     "D'un commun accord entre les parties, il est convenu qu'à chaque échéance annuelle du contrat, {cabinet} établira un avis "
+     "d'échéance de prime provisionnelle calculé sur la base de 100 % de la dernière prime nette annuelle connue, additionnée des frais "
+     "et taxes en vigueur, d'une part sur la base de l'effectif réel à prendre en compte à l'échéance et d'autre part par application "
+     "de la clause d'ajustement (annexe II).\n"
+     "D'accord parties, la prime de renouvellement sera réglée en une fois au moment de la souscription, vu les dispositions de "
+     "l'article 13 du Code CIMA."),
+    ("suspension", "Suspension de la gestion en « tiers payant »",
+     "Le système du « tiers payant » est un service donné par {cabinet} aux bénéficiaires des prestations médicales. Il ne peut être "
+     "rendu que si les primes dues sont payées dans leur intégralité et dans les délais.\n"
+     "Il est entendu que le non-respect de l'échéancier (si, de façon exceptionnelle, il en a été admis un) entraîne la suspension "
+     "automatique et sans préavis des prestations médicales fournies aux bénéficiaires selon le système du tiers payant. Le système "
+     "de « tiers payant » sera rétabli dans les 48 heures qui suivront le règlement intégral de la prime.\n"
+     "Les dispositions ci-dessus sont indépendantes de celles qui sont prévues aux conditions générales concernant le défaut de "
+     "paiement d'une prime."),
+    ("suppression", "Suppression du bénéfice du « tiers payant »",
+     "Dans le cadre de la surveillance du portefeuille, s'il est constaté un abus du tiers payant entraînant la non-maîtrise des "
+     "dépenses de santé, {cabinet} se réserve, en accord avec le souscripteur, de procéder à la suppression du tiers payant. Dans ce "
+     "cas, le client est mis en remboursement direct."),
+    ("desistement", "Désistement",
+     "Lorsque la prime est réglée et que les différents bulletins de souscription ont été renseignés, les pénalités suivantes seront "
+     "appliquées :\n"
+     "- le désistement intervient alors que les bulletins ont été renseignés : 20 % de pénalité ;\n"
+     "- le désistement intervient alors que les bulletins ont été renseignés, que le dossier a été traité et que les cartes ont été "
+     "établies : 35 % de pénalité."),
+    ("reglement", "Conditions de règlement de la prime",
+     "Vu les dispositions de l'article 13 du Code CIMA, la prise d'effet de tout contrat est subordonnée au paiement intégral de la "
+     "prime à la souscription."),
+    ("ajustement", "Clause d'ajustement applicable aux contrats micro-assurance",
+     "Les primes feront l'objet, dans les conditions fixées ci-après, d'un ajustement calculé selon le rapport sinistres / primes (S/P) "
+     "définitif au 30 septembre de l'exercice, majoré de la simulation rapportée au 4e trimestre, déterminé au plus tard dans un délai "
+     "de 2 mois après cette échéance, dans lequel :\n"
+     "- les sinistres (S) représentent le montant total des sinistres payés pendant la période du 1er janvier au 30 septembre de "
+     "l'année n, plus une extrapolation sur le dernier trimestre de l'année n tenant compte de la tendance ;\n"
+     "- les primes (P) représentent le montant total des primes nettes de taxes et de frais émises pendant la période du 1er janvier "
+     "au 31 décembre de l'année de l'exercice n."),
+    ("ajustement_suite", "Clause d'ajustement : notification",
+     "L'ajustement est calculé à la fin de chaque exercice d'assurance, fixée au 31 décembre.\n"
+     "La modification des primes résultant de l'application de la présente clause d'ajustement est notifiée par l'assureur au "
+     "souscripteur au plus tard le 30 novembre de l'année d'exercice et doit s'appliquer dès le 1er janvier de l'exercice suivant.\n"
+     "Si le souscripteur refuse le nouveau montant de primes ainsi ajusté, le contrat sera résilié de plein droit et sans autre avis à "
+     "la date d'échéance fixée aux conditions particulières."),
+]
 
 
 # Clauses d'origine des conditions particulières (configuration_api 0113 les reprend comme valeurs d'origine)
@@ -1282,11 +1435,12 @@ def lire(cursor, id_devis):
                s.reductiontype, s.reductionvaleur, s.montantreduction, {"s.ajustementsens" if avec_sens else "'R'"} AS ajustementsens, o.libelle AS offre
         FROM stdadherent a JOIN lephare_oreole_adherent s ON s.idadherent = a.idadherent LEFT JOIN lephare_oreole_offre o ON o.idoffre = s.idoffre
         WHERE a.iddevis = %s ORDER BY a.idadherent""", [id_devis])
-    ayants = _lignes(cursor, """SELECT idadherent, lien, nom, prenom, datenaissance, sexe FROM stdaffilie WHERE iddevis = %s AND lien <> 'A' ORDER BY idaffilie""", [id_devis])
+    ayants = _lignes(cursor, """SELECT idadherent, lien, nom, prenom, datenaissance, sexe, matricule FROM stdaffilie WHERE iddevis = %s AND lien <> 'A' ORDER BY idaffilie""", [id_devis])
     par_adherent = {}
     for ayant in ayants:
         par_adherent.setdefault(ayant["idadherent"], []).append({
             "Lien": ayant["lien"], "Nom": ayant["nom"], "Prenoms": ayant["prenom"], "DateNaissance": _iso(ayant["datenaissance"]), "Sexe": ayant["sexe"],
+            "Matricule": (ayant["matricule"] or "").strip(),
         })
     lignes = [{
         "IdAdherent": a["idadherent"], "Matricule": a["matricule"] or "", "Nom": a["nom"], "Prenoms": a["prenom"], "Sexe": a["sexe"], "DateNaissance": _iso(a["datenaissance"]),

@@ -1,7 +1,7 @@
 /* =========================================================================
-   ORÉOLE SANTÉ : documents du package (sante/oreole.py). Aucun modèle OREOLE propre à cette branche n'a été fourni :
-   mise en page des imprimés MINENE, chiffres et barème des fichiers tarifs, tous réglés dans l'administration.
-   Conditions particulières, barème de soins, liste des adhérents, quittance et facture du package, état des cotisations.
+   ORÉOLE SANTÉ : documents du package (sante/oreole.py). Mise en page des imprimés MINENE, chiffres et barème des fichiers
+   tarifs, tous réglés dans l'administration ; convention d'assurances au modèle OREOLE « TYM MEDICAL 2026 ».
+   Conditions particulières, convention, barème de soins, liste des adhérents, quittance et facture du package, état des cotisations.
    ========================================================================= */
 import { oreoleApi } from '../api/endpoints';
 import { espaceSignatureManuscrite, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
@@ -278,8 +278,124 @@ const documentCourrier = (d, offres, r) => {
   return courrierHtml({ titre: `Courrier de renouvellement Oreole Santé ${champs.annee}`, textes, champs, souscripteur, nomRepli: d.Client, pourCompte });
 };
 
+// Convention d'assurances au modèle OREOLE « TYM MEDICAL 2026 » (déposé le 2026-12-03) : contrat de base, clauses (réglables :
+// Réglages Oreole Santé, onglet « Convention d'assurances »), prime annuelle, annexe I barème de soins, annexe II clause
+// d'ajustement S/P (barème des statistiques de renouvellement), annexe III liste des assurés. Période, carences, effectif,
+// surprimes d'âge et prime sont calculés ; la décomposition de la prime reprend les montants enregistrés des trois polices
+// (Santé : cotisation sans taxe ; IA et AFA : accessoires et taxes de leur devis).
+const STYLES_CONVENTION = `
+  h1.convention { font-size: 13pt; letter-spacing: 0.04em; }
+  .produits { text-align: center; font-weight: 700; font-size: 9.5pt; margin: -4px 0 12px; color: #1e3a5f; }
+  h2.clause { text-decoration: none; text-transform: uppercase; color: #1e3a5f; border-bottom: 1px solid #1e3a5f; padding-bottom: 2px; }
+  ul { margin: 3px 0 6px 18px; padding: 0; } li { margin: 2px 0; text-align: justify; line-height: 1.35; }
+  .base td { width: auto; }
+  td.c, th.c { text-align: center; }
+  .annexe { page-break-before: always; }
+`;
+const LIENS = { A: 'Assuré', C: 'Conjoint(e)', E: 'Enfant' };
+const remplirChamps = (texte, champs) => String(texte || '').replace(/\{(\w+)\}/g, (m, cle) => (cle in champs ? champs[cle] : m));
+const texteClause = (texte, champs) => {
+  const lignes = String(texte || '').split(/\r?\n/).map((l) => l.trim()).filter(Boolean)
+    // Ligne citant une police absente du package (IA ou AFA non souscrite) : retirée
+    .filter((l) => !(l.match(/\{compagnie_(ia|afa)\}/g) || []).some((c) => !champs[c.slice(1, -1)]));
+  let html = '';
+  let puces = [];
+  const fermer = () => { if (puces.length) { html += `<ul>${puces.join('')}</ul>`; puces = []; } };
+  lignes.forEach((l) => {
+    const t = echapper(remplirChamps(l, champs));
+    if (/^- /.test(l)) puces.push(`<li>${t.replace(/^- /, '')}</li>`);
+    else { fermer(); html += `<p>${t}</p>`; }
+  });
+  fermer();
+  return html;
+};
+const moisEntre = (debut, fin) => {
+  if (!debut || !fin) return 12;
+  const a = new Date(`${String(debut).slice(0, 10)}T00:00:00`);
+  const b = new Date(`${String(fin).slice(0, 10)}T00:00:00`);
+  b.setDate(b.getDate() + 1);
+  return Math.max(1, Math.round((b.getFullYear() - a.getFullYear()) * 12 + b.getMonth() - a.getMonth() + (b.getDate() - a.getDate()) / 30));
+};
+
+const documentConvention = (d, offres, r) => {
+  const { Sante: sante, IA: ia, AFA: afa } = d.Produits;
+  const clauses = Object.fromEntries((r.Convention || []).map((c) => [c.Cle, c]));
+  const champs = { cabinet: nomCabinet(), gestionnaire: r.Gestionnaire || sante.Compagnie, compagnie_ia: ia?.Compagnie || '', compagnie_afa: afa?.Compagnie || '' };
+  const section = (cle, titre, avant = '', apres = '') => {
+    const c = clauses[cle];
+    return `<h2 class="clause">${echapper(titre || c?.Titre || '')}</h2>${avant}${c ? texteClause(c.Texte, champs) : ''}${apres}`;
+  };
+  const annee = String(d.DateEffet || '').slice(0, 4) || new Date().getFullYear();
+  const personnes = d.Adherents.reduce((s, a) => s + (Number(a.Personnes) || 1 + (a.Ayants || []).length), 0);
+  const formules = offresDu(d, offres);
+  const souscripteur = d.Facture?.Souscripteur || {};
+  // Décomposition de la prime : accessoires et taxes des polices IA et AFA, le reste en prime nette
+  const accessoires = [ia, afa].reduce((s, p) => s + (Number(p?.Accessoire) || 0), 0);
+  const taxe = [ia, afa].reduce((s, p) => s + (Number(p?.Taxe) || 0), 0);
+  const ttc = Number(d.Totaux.Cotisation) || 0;
+  const tablePrime = `<table style="margin-top:6px"><tr><th class="c">PRIME NETTE</th><th class="c">ACCESSOIRES</th><th class="c">TAXES</th><th class="c">PRIME TTC</th></tr>
+    <tr><td class="c">${montant(ttc - accessoires - taxe)}</td><td class="c">${montant(accessoires)}</td><td class="c">${montant(taxe)}</td><td class="c"><b>${montant(ttc)}</b></td></tr></table>`;
+  const carences = `<ul>
+    <li>${r.Carences.Maladie} mois pour la maladie et les soins dentaires ;</li>
+    <li>${r.Carences.Maternite} mois pour les frais de grossesse et d'accouchement ;</li>
+    <li>${r.Carences.Protheses} mois pour les frais de prothèses dentaires ;</li>
+    <li>${r.Carences.Optique} mois pour les frais de lunetterie et d'optique médicale ;</li>
+    <li>${r.Carences.Chronique} mois pour toute maladie chronique, si elle survient pour la première fois pendant la période de garantie.</li></ul>`;
+  const surprimesAge = `<p>À titre exceptionnel, et sous réserve des informations fournies dans le bulletin d'adhésion, les personnes âgées de ${r.Age1Debut} ans et plus pourraient bénéficier d'une couverture maladie moyennant une surprime d'âge définie comme suit :</p>
+    <ul><li>de ${r.Age1Debut} à ${Number(r.Age2Debut) - 1} ans : ${r.Age1Taux} % de surprime d'âge ;</li><li>de ${r.Age2Debut} à ${r.AgeMax} ans : ${r.Age2Taux} % de surprime d'âge.</li></ul>`;
+  const tranchesSP = (r.BaremeAjustement || []).map((t) => `<tr><td>${t.A === null ? `au-delà de ${t.De} %` : `de ${t.De} à ${t.A} %`}</td><td>${Number(t.Taux) ? `${t.Taux} % de majoration` : 'Maintien de la prime'}</td></tr>`).join('');
+  const cotisationFormule = (id) => { const o = offres.find((x) => x.IdOffre === id); return o ? montant(o.Cotisation) : ''; };
+  const assures = d.Adherents.flatMap((a) => [
+    { code: a.Matricule, matricule: a.Matricule, nom: a.Nom, prenoms: a.Prenoms, sexe: a.Sexe, lien: 'A', naissance: a.DateNaissance, formule: cotisationFormule(a.IdOffre) },
+    ...(a.Ayants || []).map((x) => ({ code: a.Matricule, matricule: x.Matricule, nom: x.Nom, prenoms: x.Prenoms, sexe: x.Sexe, lien: x.Lien, naissance: x.DateNaissance, formule: cotisationFormule(a.IdOffre) })),
+  ]);
+
+  return documentHtml(`Convention d'assurances Oreole Santé ${annee}`, `
+  <h1 class="convention">CONVENTION D'ASSURANCES ${echapper(annee)}</h1>
+  <div class="produits">${['SANTÉ', ia && 'INDIVIDUELLE ACCIDENTS GROUPE', afa && 'ASSISTANCE FUNÉRAIRES'].filter(Boolean).join(' · ')}</div>
+  <h2 class="clause">Contrat de base</h2>
+  <table class="base">
+    <tr><th>Souscripteur</th><td>${echapper(d.Client)}</td><th>Période de couverture</th><td>du ${dateFr(d.DateEffet)} au ${dateFr(d.DateExpiration)}</td></tr>
+    <tr><th>Adresse postale</th><td>${echapper(valeurRenseignee(souscripteur.Adresse) || '')}</td><th>Intermédiaire</th><td>${d.IdApporteur ? "Apporteur d'affaires" : 'Direct'}</td></tr>
+    <tr><th>N° client</th><td>${echapper(d.IdClient)}</td><th>Formule${formules.length > 1 ? 's' : ''}</th><td>${formules.map((o) => `Cotisation de ${montant(o.Cotisation)} F`).join('<br/>')}</td></tr>
+    <tr><th>Nature du risque</th><td>Micro-assurance</td><th>Taux de couverture</th><td>${formules.map((o) => `${o.SoinsExternes} % soins externes et ${o.Hospitalisation} % hospitalisation`).join('<br/>')}</td></tr>
+    <tr><th>Numéro de police</th><td colspan="3">${echapper(sante.NumeroPolice || `Devis ${d.NumeroDevis}`)}${ia?.NumeroPolice ? ` · IA ${echapper(ia.NumeroPolice)}` : ''}${afa?.NumeroPolice ? ` · AFA ${echapper(afa.NumeroPolice)}` : ''}</td></tr>
+  </table>
+  ${tablePrime}
+  ${section('objet')}
+  ${section('duree', '', `<p>Le présent contrat est souscrit pour une période de ${moisEntre(d.DateEffet, d.DateExpiration)} mois allant du ${dateFr(d.DateEffet)} au ${dateFr(d.DateExpiration)} à minuit (heure GMT).</p>`)}
+  ${section('gestion')}
+  ${section('carence', '', `<p>À la souscription du contrat, dans le cadre de la surveillance du portefeuille, il sera appliqué un délai de carence selon les informations ci-après :</p>${carences}`)}
+  ${section('etendue')}
+  <h2 class="clause">Taux, plafond et base de remboursement</h2><p>Voir annexe I.</p>
+  ${section('effectif', '', `<p>Les bénéficiaires des garanties du contrat sont nommément désignés sur les états exhaustifs joints (annexe III). À la date de souscription du contrat, l'effectif assuré est de ${d.Adherents.length} famille${d.Adherents.length > 1 ? 's' : ''}${personnes > d.Adherents.length ? ` et ${personnes} personnes` : ''}.</p>`, surprimesAge)}
+  ${['tiers_payant', 'mouvements', 'accouchement', 'entente', 'exclusion', 'presentation', 'contestation', 'renouvellement', 'suspension', 'suppression', 'desistement'].map((cle) => section(cle)).join('')}
+  <h2 class="clause">Prime annuelle F CFA TTC</h2>
+  <p>Les garanties du présent contrat sont accordées moyennant le paiement de la prime annuelle forfaitaire totale de <b>${montant(ttc)} F CFA TTC</b> (${echapper(numberToFrenchWords(Math.round(ttc)))} francs CFA), selon le détail ci-après :</p>
+  ${tablePrime}
+  ${section('reglement')}
+  <p style="margin-top:12px">Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission) || new Date().toLocaleDateString('fr-FR')}</p>
+  <div class="signatures"><span>Le Souscripteur</span><span>Pour ${echapper(nomCabinet())}${espaceSignatureManuscrite()}</span></div>
+
+  <div class="annexe"><h1>ANNEXE I : TAUX, PLAFOND ET BASE DE REMBOURSEMENT</h1>
+  ${formules.map((o) => bareme(o, r, d)).join('')}
+  <h2>Délais de carence</h2>${CARENCES(r)}</div>
+
+  <div class="annexe"><h1>ANNEXE II : CLAUSE D'AJUSTEMENT APPLICABLE AUX CONTRATS MICRO-ASSURANCE</h1>
+  ${clauses.ajustement ? texteClause(clauses.ajustement.Texte, champs) : ''}
+  <p>Cet ajustement est effectué sur les bases suivantes :</p>
+  <table style="margin:6px 0 8px"><tr><th>Rapport S/P</th><th>Pourcentage d'ajustement</th></tr>${tranchesSP}</table>
+  ${clauses.ajustement_suite ? texteClause(clauses.ajustement_suite.Texte, champs) : ''}</div>
+
+  <div class="annexe"><h1>ANNEXE III : LISTE DES ASSURÉS</h1>
+  <table><tr><th>Code famille</th><th>Matricule</th><th>Noms</th><th>Prénoms</th><th class="c">Sexe</th><th>Parenté</th><th>Date de naissance</th><th class="m">Formule</th></tr>
+  ${assures.map((x) => `<tr><td>${echapper(x.code)}</td><td>${echapper(x.matricule)}</td><td>${echapper(x.nom)}</td><td>${echapper(x.prenoms)}</td><td class="c">${echapper(x.sexe || '')}</td><td>${LIENS[x.lien] || echapper(x.lien)}</td><td>${dateFr(x.naissance)}</td><td class="m">${x.formule}</td></tr>`).join('')}
+  <tr class="total"><td colspan="8">Total : ${d.Adherents.length} famille${d.Adherents.length > 1 ? 's' : ''}, ${assures.length} assuré${assures.length > 1 ? 's' : ''}</td></tr></table></div>
+`, STYLES_CONVENTION);
+};
+
 const GENERATEURS = {
-  cp: documentCP, bareme: documentBareme, liste: documentListe, facture: documentFacture, quittance: documentQuittance, cotisations: documentCotisations, courrier: documentCourrier,
+  cp: documentCP, convention: documentConvention, bareme: documentBareme, liste: documentListe, facture: documentFacture, quittance: documentQuittance, cotisations: documentCotisations, courrier: documentCourrier,
 };
 
 export const imprimerOreole = async (type, idDevis, fenetre = ouvrirApercuImpression()) => {

@@ -24,6 +24,7 @@ import {
   Download,
   Search,
   Users,
+  Lock,
 } from 'lucide-react';
 import { ViewQuoteModal } from './ViewQuoteModal';
 import { QuickAddClientModal } from '../clients/QuickAddClientModal';
@@ -276,6 +277,10 @@ export const NewSanteQuotePage = () => {
   const [apercu, setApercu] = useState(null);
   const [apercuErreur, setApercuErreur] = useState('');
   const [apercuChargement, setApercuChargement] = useState(false);
+  // MINENE : formules choisies à la main, primes imposées par famille et formules des offres commerciales du devis
+  const [famillesMinene, setFamillesMinene] = useState(null);
+  // Montants d'une famille en cours d'imposition { IdAdherent, Valeurs, Imposes, Initial, TauxTaxe, TauxTaxeAccessoire, Taux, Saisie, Sens }
+  const [imposition, setImposition] = useState(null);
   const [fichierImport, setFichierImport] = useState(null);
   const [filialeImport, setFilialeImport] = useState(0);
   // Santé classique : collège des couvertures dont le fichier ne cite pas le collège, compte rendu de l'analyse
@@ -451,6 +456,7 @@ export const NewSanteQuotePage = () => {
     setAdherents(donnees.adherents || []);
     setAffilies(donnees.affilies || []);
     setGaranties(donnees.garanties || []);
+    setFamillesMinene(donnees.familles_minene || null);
   };
 
   const recharger = async (id = idDevis) => {
@@ -832,7 +838,7 @@ export const NewSanteQuotePage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   // estMinene : la liste des offres peut arriver après le devis rouvert (sinon « Saisissez une prime » resterait affiché)
   }, [idDevis, adherents, affilies, filiales, dateEffet, dateExpiration, idTarif, idOffre, compagnieId, typeContrat, ajustement, taux,
-    primeFamille, primeAffilie, primeGlobale, montantSurprime, accessoireManuel, lectureSeule, estMinene]);
+    primeFamille, primeAffilie, primeGlobale, montantSurprime, accessoireManuel, lectureSeule, estMinene, famillesMinene]);
 
   const continuerSaisie = async () => {
     setRepriseEnCours(true);
@@ -909,6 +915,86 @@ export const NewSanteQuotePage = () => {
   const libelleFiliale = (id) => filiales.find((f) => Number(f.idfiliale) === Number(id))?.nom_filiale || '';
   const libelleLien = (code) => liens.find((l) => l.codelien === code)?.libellelien || code;
   const affiliesDe = (idAdherent) => affilies.filter((f) => Number(f.idadherent) === Number(idAdherent));
+
+  // MINENE : formules de l'offre commerciale d'une famille qui l'accueillent (jamais plus petites qu'elle) ; une formule choisie
+  // à la main est gardée tant que la famille ne dépasse pas son maximum ni ne passe sous son minimum (sante/formules_minene.py)
+  const reglageFamille = (idAdherent) => (famillesMinene?.Familles || []).find((r) => Number(r.IdAdherent) === Number(idAdherent));
+  const couvertureDe = (a) => filiales.find((f) => Number(f.idfiliale) === Number(a.idfiliale));
+  const formulesFamille = (a) => {
+    if (!estMinene || !famillesMinene?.Disponible) return [];
+    const taille = affiliesDe(a.idadherent).length;
+    return (famillesMinene.Formules || []).filter((o) => Number(o.IdTarif) === Number(couvertureDe(a)?.idtarif)
+      && taille <= Number(o.PersonnesMax));
+  };
+  const changerFormuleFamille = (a, idOffreChoisie) => executer(async () => {
+    const res = await santeApi.choisirFormuleFamille(idDevis, a.idadherent, idOffreChoisie);
+    await recharger();
+    success(res.Message || 'Formule changée.');
+  }, 'Formule non changée');
+  // MINENE : montants imposés d'une famille (sp_creation_devis_sante v16), chacun à la place du montant calculé ; une seule prime
+  // visée (TTC, prime Santé ou réduction / majoration), les autres montants suivent comme en Auto
+  const peutImposer = estMinene && Boolean(famillesMinene?.Disponible) && Boolean(famillesMinene?.Imposition)
+    && aLeDroit('devis.primes') && !lectureSeule;
+  const connu = (x) => x !== null && x !== undefined && x !== '';
+  const deriverImposition = (imp) => {
+    const v = { ...imp.Valeurs };
+    const I = imp.Imposes;
+    const tTaxe = (Number(imp.TauxTaxe) || 0) / 100;
+    const tAcc = (Number(imp.TauxTaxeAccessoire) || 0) / 100;
+    const brut = ['PrimeBase', 'SurprimeAge', 'SurprimeAffection'].every((c) => connu(v[c]))
+      ? Number(v.PrimeBase) + Number(v.SurprimeAge) + Number(v.SurprimeAffection) + (Number(imp.Saisie) || 0) : null;
+    const accessoire = connu(v.Accessoire) ? Number(v.Accessoire) + Math.round(Number(v.Accessoire) * tAcc) : null;
+    let ps = null;
+    if (I.PrimeTtc) ps = connu(v.PrimeTtc) && accessoire !== null ? (Number(v.PrimeTtc) - accessoire) / (1 + tTaxe) : null;
+    else if (I.PrimeSante) ps = connu(v.PrimeSante) ? Number(v.PrimeSante) : null;
+    else if (I.Ajustement) ps = connu(v.Ajustement) && brut !== null ? brut + Number(v.Ajustement) : null;
+    else ps = brut !== null ? brut * (1 + (Number(imp.Taux) || 0) / 100) : null;
+    if (!I.PrimeSante) v.PrimeSante = ps === null ? null : Math.round(ps);
+    if (!I.Ajustement) v.Ajustement = ps === null || brut === null ? null : Math.round(ps) - Math.round(brut);
+    if (!I.PrimeTtc) v.PrimeTtc = ps === null || accessoire === null ? null : Math.round(ps * (1 + tTaxe) + accessoire);
+    const Sens = Number(v.Ajustement) < 0 ? -1 : Number(v.Ajustement) > 0 ? 1 : imp.Sens;
+    return { ...imp, Valeurs: v, Sens };
+  };
+  const ouvrirImposition = (f) => {
+    const Valeurs = {
+      PrimeBase: f.PrimeBaseAvant, SurprimeAge: f.SurprimeAgeAvant, SurprimeAffection: f.SurprimeAffectionAvant,
+      Ajustement: f.Ajustement, PrimeSante: f.PrimeSante, Accessoire: f.Accessoire, PrimeTtc: f.PrimeTtc,
+    };
+    const Imposes = { ...(f.Impose || {}) };
+    setImposition({
+      IdAdherent: f.IdAdherent, Valeurs, Imposes, Initial: { Valeurs, Imposes },
+      TauxTaxe: f.TauxTaxe, TauxTaxeAccessoire: f.TauxTaxeAccessoire, Taux: f.TauxAjustement, Saisie: f.SurprimeSaisieAvant,
+      Sens: Number(f.Ajustement) > 0 || (!Number(f.Ajustement) && Number(f.TauxAjustement) > 0) ? 1 : -1,
+    });
+  };
+  const changerImposition = (cle, valeur) => setImposition((imp) => {
+    const Imposes = { ...imp.Imposes, [cle]: true };
+    if (cle === 'PrimeTtc') { Imposes.PrimeSante = false; Imposes.Ajustement = false; }
+    if (cle === 'PrimeSante') { Imposes.PrimeTtc = false; Imposes.Ajustement = false; }
+    if (cle === 'Ajustement') { Imposes.PrimeTtc = false; Imposes.PrimeSante = false; }
+    return deriverImposition({ ...imp, Imposes, Valeurs: { ...imp.Valeurs, [cle]: valeur } });
+  });
+  const retablirCalcul = (cle) => setImposition((imp) => deriverImposition({
+    ...imp, Imposes: { ...imp.Imposes, [cle]: false },
+    Valeurs: { ...imp.Valeurs, [cle]: imp.Initial.Imposes[cle] ? null : imp.Initial.Valeurs[cle] },
+  }));
+  const imposerMontantsFamille = (idAdherent, montants) => executer(async () => {
+    const res = await santeApi.imposerPrimeFamille(idDevis, idAdherent, { ...montants, AccessoireManuel: Number(accessoireManuel) || 0 });
+    await recharger();
+    setImposition(null);
+    success(res.Message || 'Primes enregistrées.');
+  }, 'Montants non imposés');
+  const envoyerImposition = () => {
+    const { Valeurs: v, Imposes: I } = imposition;
+    const montants = {};
+    ['PrimeBase', 'SurprimeAge', 'SurprimeAffection', 'Accessoire', 'PrimeTtc', 'PrimeSante', 'Ajustement'].forEach((c) => {
+      if (I[c] && connu(v[c])) montants[c] = Number(v[c]) || 0;
+    });
+    imposerMontantsFamille(imposition.IdAdherent, montants);
+  };
+  const impositionInvalide = (imp) => (imp.Imposes.PrimeTtc && !(Number(imp.Valeurs.PrimeTtc) > 0))
+    || (imp.Imposes.PrimeSante && !(Number(imp.Valeurs.PrimeSante) > 0))
+    || (connu(imp.Valeurs.PrimeSante) && Number(imp.Valeurs.PrimeSante) <= 0);
 
   const champ = (libelle, contenu, aide) => (
     <div className="form-group" style={{ margin: 0 }}>
@@ -1503,7 +1589,19 @@ export const NewSanteQuotePage = () => {
                           </td>
                           <td style={{ ...cellule, fontWeight: 600 }}>{a.nom} {a.prenom}</td>
                           <td style={cellule}>{dateFr(a.datenaissance)}</td>
-                          <td style={cellule}>{libelleFiliale(a.idfiliale)}</td>
+                          <td style={cellule}>
+                            {formulesFamille(a).length > 1 ? (
+                              <select className="form-control" style={{ width: 'auto', padding: '0.25rem 0.45rem', fontSize: '0.8rem' }}
+                                value={Number(couvertureDe(a)?.idoffresante) || ''} disabled={desactive} title={libelleFiliale(a.idfiliale)}
+                                aria-label={`Formule de la famille ${a.nom} ${a.prenom || ''}`.trim()}
+                                onChange={(e) => changerFormuleFamille(a, Number(e.target.value))}>
+                                {formulesFamille(a).map((o) => <option key={o.IdOffre} value={o.IdOffre}>{o.Option}</option>)}
+                              </select>
+                            ) : libelleFiliale(a.idfiliale)}
+                            {reglageFamille(a.idadherent)?.IdOffreChoisie && (
+                              <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', marginTop: 2 }}>formule choisie</div>
+                            )}
+                          </td>
                           <td style={{ ...cellule, textAlign: 'center' }} title={`${membres.length} personne${membres.length > 1 ? 's' : ''} avec l'adhérent`}>
                             {membres.filter((f) => String(f.lien || '').trim().toUpperCase() !== 'A').length}
                           </td>
@@ -1649,10 +1747,18 @@ export const NewSanteQuotePage = () => {
                   // l'ajustement, puis l'ajustement de chaque famille et sa prime Santé ajustée
                   const ajustement = Number(apercu.Totaux.Ajustement) || 0;
                   const tauxAjustement = Number(apercu.Totaux.TauxAjustement) || 0;
-                  const libelleAjustement = tauxAjustement < 0 || ajustement < 0
-                    ? `Réduction ${Math.abs(tauxAjustement).toLocaleString('fr-FR')} %` : `Majoration ${Math.abs(tauxAjustement).toLocaleString('fr-FR')} %`;
+                  // MINENE : une famille aux montants imposés porte sa propre réduction ou majoration
+                  const famillesImposees = (apercu.Familles || []).some((f) => f.Imposee);
+                  const avecAjustement = ajustement !== 0 || (apercu.Familles || []).some((f) => Number(f.Ajustement) !== 0);
+                  const libelleAjustement = tauxAjustement !== 0 && !famillesImposees
+                    ? (tauxAjustement < 0 || ajustement < 0
+                      ? `Réduction ${Math.abs(tauxAjustement).toLocaleString('fr-FR')} %` : `Majoration ${Math.abs(tauxAjustement).toLocaleString('fr-FR')} %`)
+                    : (ajustement < 0 ? 'Réduction' : ajustement > 0 ? 'Majoration' : 'Réduction / majoration');
                   const signe = (x) => (Number(x) < 0 ? `− ${fcfa(Math.abs(x))}` : Number(x) > 0 ? `+ ${fcfa(x)}` : fcfa(0));
-                  const avant = (f, cle) => (ajustement ? f[`${cle}Avant`] : f[cle]);
+                  const avant = (f, cle) => (avecAjustement ? f[`${cle}Avant`] : f[cle]);
+                  const montantImpose = (f, cle) => (f.Impose?.[cle]
+                    ? { background: 'color-mix(in srgb, var(--accent-amber) 14%, transparent)', fontWeight: 700 } : {});
+                  const colonnes = 8 + (avecAjustement ? 1 : 0) + (peutImposer ? 1 : 0);
                   // Avenant de modification : primes annuelles d'avant et d'après la modification, puis montants de l'avenant
                   const av = apercu.Avenant;
                   const tuiles = av ? [
@@ -1684,16 +1790,38 @@ export const NewSanteQuotePage = () => {
                               <th style={{ ...cellule, textAlign: 'right' }}>PRIME DE BASE</th>
                               <th style={{ ...cellule, textAlign: 'right' }}>SURPRIME D'ÂGE</th>
                               <th style={{ ...cellule, textAlign: 'right' }}>SURPRIME AFFECTION</th>
-                              {ajustement !== 0 && <th style={{ ...cellule, textAlign: 'right' }}>{libelleAjustement.toUpperCase()}</th>}
+                              {avecAjustement && <th style={{ ...cellule, textAlign: 'right' }}>{libelleAjustement.toUpperCase()}</th>}
                               <th style={{ ...cellule, textAlign: 'right' }}>PRIME SANTÉ</th>
                               <th style={{ ...cellule, textAlign: 'right' }}>ACCESSOIRE</th>
+                              <th style={{ ...cellule, textAlign: 'right' }}>PRIME TTC</th>
+                              {peutImposer && <th />}
                             </tr>
                           </thead>
                           <tbody>
                             {apercu.Familles.map((f) => {
                               const surprimes = f.Personnes.filter((p) => avant(p, 'SurprimeAge') || avant(p, 'SurprimeAffection'));
+                              const enImposition = Number(imposition?.IdAdherent) === Number(f.IdAdherent);
+                              const champImpose = (cle, libelle, contenu) => (
+                                <div className="form-group" style={{ margin: 0 }}>
+                                  <label className="form-label" style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '0.3rem' }}>
+                                    <span style={{ color: imposition.Imposes[cle] ? 'var(--accent-amber)' : undefined }}>{libelle}</span>
+                                    {imposition.Imposes[cle] && (
+                                      <button type="button" className="btn btn-secondary" title="Montant calculé" aria-label={`${libelle} : montant calculé`}
+                                        disabled={occupe} style={{ padding: '0.05rem 0.3rem' }} onClick={() => retablirCalcul(cle)}>
+                                        <X size={12} />
+                                      </button>
+                                    )}
+                                  </label>
+                                  {contenu}
+                                </div>
+                              );
+                              const saisieMontant = (cle, libelle) => champImpose(cle, libelle, (
+                                <AmountInput value={connu(imposition.Valeurs[cle]) ? imposition.Valeurs[cle] : ''} placeholder="calculé"
+                                  onChange={(v) => changerImposition(cle, v)} disabled={occupe} />
+                              ));
                               return (
-                                <tr key={f.IdAdherent}>
+                                <React.Fragment key={f.IdAdherent}>
+                                <tr>
                                   <td style={cellule}>
                                     <div style={{ fontWeight: 700 }}>{f.Adherent}</div>
                                     <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{f.NombrePersonnes} personne{f.NombrePersonnes > 1 ? 's' : ''}</div>
@@ -1705,15 +1833,63 @@ export const NewSanteQuotePage = () => {
                                     ))}
                                   </td>
                                   <td style={cellule}>{f.Formule}</td>
-                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{fcfa(avant(f, 'PrimeBase'))}</td>
-                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', color: avant(f, 'SurprimeAge') ? 'var(--accent-amber)' : undefined }}>{fcfa(avant(f, 'SurprimeAge'))}</td>
-                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{fcfa(avant(f, 'SurprimeAffection') + avant(f, 'SurprimeSaisie'))}</td>
-                                  {ajustement !== 0 && (
-                                    <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', color: f.Ajustement < 0 ? 'var(--accent-emerald, #10b981)' : f.Ajustement > 0 ? 'var(--accent-amber)' : undefined }}>{signe(f.Ajustement)}</td>
+                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', ...montantImpose(f, 'PrimeBase') }}>{fcfa(avant(f, 'PrimeBase'))}</td>
+                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', color: avant(f, 'SurprimeAge') ? 'var(--accent-amber)' : undefined, ...montantImpose(f, 'SurprimeAge') }}>{fcfa(avant(f, 'SurprimeAge'))}</td>
+                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', ...montantImpose(f, 'SurprimeAffection') }}>{fcfa(avant(f, 'SurprimeAffection') + avant(f, 'SurprimeSaisie'))}</td>
+                                  {avecAjustement && (
+                                    <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', color: f.Ajustement < 0 ? 'var(--accent-emerald, #10b981)' : f.Ajustement > 0 ? 'var(--accent-amber)' : undefined, ...montantImpose(f, 'Ajustement') }}>{signe(f.Ajustement)}</td>
                                   )}
-                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{fcfa(f.PrimeSante)}</td>
-                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{fcfa(f.Accessoire)}</td>
+                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', fontWeight: 700, ...montantImpose(f, 'PrimeSante') }}>{fcfa(f.PrimeSante)}</td>
+                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', ...montantImpose(f, 'Accessoire') }}>{fcfa(f.Accessoire)}</td>
+                                  <td style={{ ...cellule, textAlign: 'right', fontFamily: 'var(--font-mono)', ...montantImpose(f, 'PrimeTtc') }}>{fcfa(f.PrimeTtc)}</td>
+                                  {peutImposer && (
+                                    <td style={{ ...cellule, textAlign: 'right' }}>
+                                      <button type="button" className="btn btn-secondary" title="Imposer les primes de la famille" disabled={desactive || enImposition}
+                                        style={{ padding: '0.3rem 0.5rem', color: f.Imposee ? 'var(--accent-amber)' : undefined }} onClick={() => ouvrirImposition(f)}>
+                                        <Lock size={14} />
+                                      </button>
+                                    </td>
+                                  )}
                                 </tr>
+                                {enImposition && (
+                                  <tr>
+                                    <td colSpan={colonnes} style={{ ...cellule, background: 'rgba(236, 72, 153, 0.05)' }}>
+                                      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(150px, 1fr))', gap: '0.6rem', alignItems: 'end' }}>
+                                        {saisieMontant('PrimeBase', 'Prime de base')}
+                                        {saisieMontant('SurprimeAge', "Surprime d'âge")}
+                                        {saisieMontant('SurprimeAffection', 'Surprime affection')}
+                                        {champImpose('Ajustement', imposition.Sens < 0 ? 'Réduction' : 'Majoration', (
+                                          <div style={{ display: 'flex', gap: '0.3rem' }}>
+                                            <select className="form-control" style={{ width: 'auto', paddingRight: '1.6rem' }} aria-label="Réduction ou majoration"
+                                              value={imposition.Sens < 0 ? '-1' : '1'} disabled={occupe}
+                                              onChange={(e) => changerImposition('Ajustement', Number(e.target.value) * Math.abs(Number(imposition.Valeurs.Ajustement) || 0))}>
+                                              <option value="-1">−</option>
+                                              <option value="1">+</option>
+                                            </select>
+                                            <AmountInput value={connu(imposition.Valeurs.Ajustement) ? Math.abs(Number(imposition.Valeurs.Ajustement)) : ''} placeholder="calculé"
+                                              onChange={(v) => changerImposition('Ajustement', (imposition.Sens < 0 ? -1 : 1) * v)} disabled={occupe} />
+                                          </div>
+                                        ))}
+                                        {saisieMontant('PrimeSante', 'Prime Santé')}
+                                        {saisieMontant('Accessoire', 'Accessoire')}
+                                        {saisieMontant('PrimeTtc', 'Prime TTC')}
+                                      </div>
+                                      <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center', justifyContent: 'flex-end', flexWrap: 'wrap', marginTop: '0.6rem' }}>
+                                        <button type="button" className="btn btn-primary" disabled={occupe || impositionInvalide(imposition)}
+                                          style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }} onClick={envoyerImposition}>
+                                          <Check size={14} /> Imposer
+                                        </button>
+                                        {f.Imposee && (
+                                          <button type="button" className="btn btn-secondary" disabled={occupe} onClick={() => imposerMontantsFamille(f.IdAdherent, {})}>
+                                            Primes du barème
+                                          </button>
+                                        )}
+                                        <button type="button" className="btn btn-secondary" title="Annuler" disabled={occupe} onClick={() => setImposition(null)}><X size={14} /></button>
+                                      </div>
+                                    </td>
+                                  </tr>
+                                )}
+                                </React.Fragment>
                               );
                             })}
                           </tbody>

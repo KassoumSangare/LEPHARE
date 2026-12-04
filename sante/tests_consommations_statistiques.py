@@ -10,7 +10,7 @@ from openpyxl import Workbook
 
 from .consommations_statistiques import (
     CGA, ENTREPRISE, PARTICULIER, _feuille_particulier, _feuille_societe, _nom_feuille, appliquer, construire, formule_bareme, mois_couverts,
-    nature_souscripteur, option_famille, prime_famille, retenir, taux_bareme,
+    nature_souscripteur, option_famille, prime_famille, rapprocher, ressemblance, retenir, taux_bareme,
 )
 
 ARRETE = dt.date(2026, 10, 31)
@@ -131,6 +131,41 @@ class Etats(SimpleTestCase):
         self.assertEqual(t["PrimeSuivante"], D(436800 + 648450))
         # Particulier de la police OREOLE SANTE : sans contrat ici
         self.assertEqual(non_rattachees, [{"Garant": "OREOLE", "Police": "OREOLE SANTE", "Familles": 1, "Depenses": D(350264)}])
+
+    def test_ressemblance_des_noms(self):
+        self.assertEqual(ressemblance("DJETTI BI GBAE SEVERIN", "DJETI BI GBAE SEVERIN"), 1)
+        self.assertEqual(ressemblance("KRA KONAN", "KRA KONAN"), 1)
+        self.assertEqual(ressemblance("MME KOFFI EPSE BOSSON MELANIE", "BOSSON MELANIE"), 1)
+        self.assertEqual(ressemblance("YAO KONAN MAXIME", "KRA KONAN"), 0)  # un seul mot commun
+
+    def test_matricule_rapproche_par_l_effectif(self):
+        # 2IST : DJETTI BI GBAE SEVERIN enregistré sous 2400390, inconnu du gestionnaire ; ses dépenses sont sous 2508346 (effectif : DJETI)
+        etats, familles, prestations = self.donnees_2ist()
+        familles[1].append(famille(799, "DJETTI BI GBAE SEVERIN", "2400390"))
+        prestations.append(prestation(2508346, "1019957", cloture=dt.date(2026, 9, 30)))
+        principaux = {2508346: "DJETI BI GBAE SEVERIN", 2400367: "LOUKOU KOUADIO FRANCIS", 2600001: "KOUAME PAUL"}
+        connus = set(principaux) | {2400398, 2400380, 2400396}
+        rapprochements = rapprocher(etats, familles, prestations, principaux, connus)
+        self.assertEqual(rapprochements, {("P2900125261093D", 2400390): 2508346})
+        e = appliquer(construire(etats, familles, prestations, {}, ARRETE, rapprochements, principaux)[0][0])
+        lignes = {l["Assure"]: l for l in e["Lignes"]}
+        djetti = lignes["DJETTI BI GBAE SEVERIN"]
+        self.assertEqual((djetti["Depenses"], djetti["MatriculeGestionnaire"], djetti["Matricule"]), (D(1031957), "2508346", "2400390"))
+        self.assertEqual(taux_bareme(djetti["SP"]), D(1))
+        self.assertFalse(any(l["HorsContrat"] for l in e["Lignes"]))
+        self.assertIsNone(lignes["LOUKOU KOUADIO FRANCIS"]["MatriculeGestionnaire"])
+        # Sans rapprochement : la famille du gestionnaire reste absente du contrat, sous le nom de l'effectif
+        e = appliquer(construire(etats, familles, prestations, {}, ARRETE, {}, principaux)[0][0])
+        self.assertIn("DJETI BI GBAE SEVERIN", {l["Assure"] for l in e["Lignes"] if l["HorsContrat"]})
+
+    def test_rapprochement_ambigu_ou_inutile(self):
+        etats, familles, prestations = self.donnees_2ist()
+        familles[1].append(famille(799, "DJETTI BI GBAE SEVERIN", "2400390"))
+        # Deux assurés principaux de même nom dans l'effectif : aucun choix
+        self.assertEqual(rapprocher(etats, familles, prestations, {2508346: "DJETI BI GBAE SEVERIN", 2508999: "DJETTI BI GBAE SEVERIN"}, set()), {})
+        # Matricule enregistré connu du gestionnaire : rien à rapprocher ; sans effectif nominatif non plus
+        self.assertEqual(rapprocher(etats, familles, prestations, {2508346: "DJETI BI GBAE SEVERIN"}, {2400390}), {})
+        self.assertEqual(rapprocher(etats, familles, prestations, {}, set()), {})
 
     def test_taux_commercial_saisi(self):
         etats, familles, prestations = self.donnees_2ist()

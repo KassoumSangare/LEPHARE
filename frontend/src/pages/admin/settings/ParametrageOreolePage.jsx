@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { Coins, FileText, HeartPulse, Loader2, Mail, Percent, Save, Stethoscope, Wallet } from 'lucide-react';
+import { Coins, FileSignature, FileText, HeartPulse, Loader2, Mail, Percent, Save, Stethoscope, Wallet } from 'lucide-react';
 import { EnTeteParametrage, SectionParametrage } from '../../../components/admin/EnTeteParametrage';
 import { LigneParametre } from '../../../components/admin/LigneParametre';
 import { AmountInput } from '../../../components/common/AmountInput';
@@ -20,6 +20,7 @@ const ONGLETS = [
   { id: 'liens', libelle: 'Honoraires et compagnies', icone: Wallet },
   { id: 'surprimes', libelle: 'Surprimes et carences', icone: Percent },
   { id: 'cp', libelle: 'Conditions particulières', icone: FileText },
+  { id: 'convention', libelle: "Convention d'assurances", icone: FileSignature },
   { id: 'courrier', libelle: 'Courrier de renouvellement', icone: Mail },
 ];
 const COLONNES_OFFRES = [
@@ -121,6 +122,11 @@ export default function ParametrageOreolePage() {
       {donnees && onglet === 'cp' && (
         <SectionParametrage titre="Clauses des conditions particulières" description="Textes de la convention imprimés sur les conditions particulières de chaque contrat Oreole Santé.">
           {parametres((p) => p.Cle.startsWith('oreole.cp_')).map(ligneParametre)}
+        </SectionParametrage>
+      )}
+      {donnees && onglet === 'convention' && (
+        <SectionParametrage titre="Clauses de la convention d'assurances" description="Modèle OREOLE TYM MEDICAL 2026. Période, carences, effectif, surprimes d'âge, prime, barème de soins, clause d'ajustement S/P et liste des assurés sont calculés à l'impression.">
+          {parametres((p) => p.Cle.startsWith('oreole.convention_')).map(ligneParametre)}
         </SectionParametrage>
       )}
       {/* Même réglage que Administration > Courriers de renouvellement (enregistrable avant la migration 0115) */}

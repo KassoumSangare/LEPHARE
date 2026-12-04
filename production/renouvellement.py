@@ -27,6 +27,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
+from sante.formules_minene import reporter_reglages
 
 from .contrats_renouvelables import ID_PRODUIT_TRANSPORT, message_non_renouvelable, se_renouvelle
 
@@ -335,6 +336,14 @@ def renouvellement(request, pk):
             id_devis, message = cursor.fetchone()
             if not id_devis:
                 raise ErreurRenouvellement(message or "Devis de renouvellement refusé par la base.")
+            # Santé MINENE : formules choisies à la main reconduites (pas les primes imposées, comme en Automobile), familles
+            # recopiées dans l'ordre ; une famille retirée ci-dessous emporte la sienne
+            if base["idproduit"] == ID_PRODUIT_SANTE:
+                anciennes_familles = [f["idadherent"] for f in _familles_sante(cursor, _devis_familles(cursor, base), effet)]
+                cursor.execute("SELECT idadherent FROM stdadherent WHERE iddevis = %s ORDER BY idadherent", [id_devis])
+                nouvelles_familles = [l[0] for l in cursor.fetchall()]
+                if anciennes_familles and len(anciennes_familles) == len(nouvelles_familles):
+                    reporter_reglages(cursor, dict(zip(anciennes_familles, nouvelles_familles)), id_devis, avec_primes=False)
             # Objets retirés à la préparation : ôtés du devis de renouvellement (encore jamais tarifé)
             retires = []
             # Santé : familles décochées retirées (adhérent et affiliés) ; les familles sont recopiées dans l'ordre

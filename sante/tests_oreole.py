@@ -5,7 +5,7 @@ from django.test import SimpleTestCase
 
 from sante.oreole import ErreurOreole, taux_age, tarifer_adherent, ventiler_reglement
 
-REGLES = {"SurprimeAffection": D(30), "Age1Debut": 60, "Age1Taux": D(30), "Age2Debut": 65, "Age2Taux": D(50), "Carte": D(3000)}
+REGLES = {"SurprimeAffection": D(30), "Age1Debut": 60, "Age1Taux": D(25), "Age2Debut": 66, "Age2Taux": D(50), "Carte": D(3000)}
 OFFRE_436 = {"cotisation": D(436800), "primeht": D(123333), "accessoires": D(10000), "partia": D(6000), "partafa": D(7500), "enfantsupplementaire": D(35000)}
 OFFRE_400 = {"cotisation": D(400000), "primeht": D(123333), "accessoires": D(10000), "partia": D(0), "partafa": D(0), "enfantsupplementaire": D(35000)}
 OFFRE_575 = {"cotisation": D(575000), "primeht": D(300000), "accessoires": D(5000), "partia": D(17000), "partafa": D(15000), "enfantsupplementaire": D(70000)}
@@ -30,15 +30,18 @@ class TarifOreole(SimpleTestCase):
 
     def test_age_sur_la_part_sante(self):
         t = tarifer_adherent(OFFRE_436, {"Age": 62}, REGLES)
-        self.assertEqual(t["SurprimeAge"], 126990)  # 423 300 x 30 %
-        self.assertEqual(t["Cotisation"], 563790)
+        self.assertEqual(t["SurprimeAge"], 105825)  # 423 300 x 25 %
+        self.assertEqual(t["Cotisation"], 542625)
         t = tarifer_adherent(OFFRE_436, {"Age": 66}, REGLES)
         self.assertEqual(t["SurprimeAge"], 211650)  # 423 300 x 50 %
 
     def test_taux_age_par_tranche(self):
         self.assertEqual(taux_age(59, REGLES), 0)
-        self.assertEqual(taux_age(60, REGLES), 30)
-        self.assertEqual(taux_age(65, REGLES), 50)
+        # Convention OREOLE « TYM MEDICAL 2026 » : 25 % de 60 à 65 ans, 50 % de 66 à 70 ans
+        self.assertEqual(taux_age(60, REGLES), 25)
+        self.assertEqual(taux_age(65, REGLES), 25)
+        self.assertEqual(taux_age(66, REGLES), 50)
+        self.assertEqual(taux_age(70, REGLES), 50)
         self.assertEqual(taux_age(None, REGLES), 0)
 
     def test_taux_saisis_remplacent_les_taux_calcules(self):
