@@ -400,7 +400,7 @@ export const NewTransportQuotePage = () => {
               {fichier ? fichier.name : 'Déposez le fichier GUCE ici ou cliquez pour le choisir'}
             </div>
             <div style={styles.aide}>
-              {fichier ? `${(fichier.size / 1024).toFixed(0)} Ko` : 'Extraction GUCE (« Liste des certificats d\'assurance ») ou « ressortie de prime facultés » : .xls ou .xlsx, 5 Mo au plus'}
+              {fichier ? `${(fichier.size / 1024).toFixed(0)} Ko` : 'Ancien modèle GUCE (« Liste des certificats d\'assurance ») ou modèle récent OREOLE (« ressortie de prime facultés ») : .xls ou .xlsx, 5 Mo au plus'}
             </div>
             <input ref={champFichier} type="file" accept=".xls,.xlsx" hidden onChange={(e) => choisirFichier(e.target.files?.[0])} />
           </div>

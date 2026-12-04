@@ -18,6 +18,13 @@ ENTETE_REPRISE = [
     "Numero Document Transport", "Réf precedente", "Réf subséquent", "Valeur CAF FDI", "Valeur Assurance", None,
     "Prime Nette", "Accessories", "Montant Taxe", "Taux Taxe", "Prime Totale",
 ]
+ENTETE_ANCIEN_GUCE = [
+    "Statut", "No. Requête", "Date Requête", "Référence Certificat", "Date Certificat",
+    "Numéro Police d'Assurance", "Numero FDI", "Date FDI", "Assureur", "Souscripteur", "Assuré",
+    "Intermediaire", "Moyen de Transport", "Date Debut Voyage", "Voyage", "Marque de Colis",
+    "Numero Document Transport", "Valeur CAF FDI", "Valeur Assurance", "Prime Nette", "Accessories",
+    "Montant Taxe", "Taux Taxe", "Prime Totale", "Accessoires AFS-CI",
+]
 DEBUT_VOYAGE = datetime(2026, 8, 2)
 
 
@@ -58,8 +65,44 @@ def classeur_repris(lignes, nombre, totaux=True):
     return SimpleUploadedFile("GUCE CI.xlsx", tampon.getvalue())
 
 
+def classeur_ancien_guce():
+    classeur = Workbook()
+    feuille = classeur.active
+    feuille.title = "LISTE_ASSURANCE"
+    feuille.cell(4, 1, "LISTE DES CERTIFICATS D'ASSURANCE")
+    feuille.cell(6, 1, "Date certificat entre 16/08/2026 et 31/08/2026")
+    feuille.cell(9, 1, "TOTAL GENERAL Nombre de certificats d'Assurance : 1")
+    for colonne, intitule in enumerate(ENTETE_ANCIEN_GUCE, 1):
+        feuille.cell(10, colonne, intitule)
+    feuille.cell(11, 20, 5000)
+    feuille.cell(11, 22, 525)
+    feuille.cell(11, 24, 8025)
+    for colonne, valeur in enumerate([
+        "APPROUVE", "INS1", datetime(2026, 8, 21), "REF1", datetime(2026, 8, 21), "FAX278736",
+        None, None, "SUNU ASSURANCES IARD CI", "DHL GLOBAL FORWARDING CI", "BAKER HUGHES",
+        "OREOLE", "SS984", DEBUT_VOYAGE, "Norvege/Abidjan", "GEANBOX", "923-03998971",
+        100.5, 37968500, 5000, 2500, 525, 7, 8025, -500,
+    ], 1):
+        feuille.cell(12, colonne, valeur)
+    tampon = io.BytesIO()
+    classeur.save(tampon)
+    return SimpleUploadedFile("ancien-modele.xlsx", tampon.getvalue())
+
+
 @mock.patch("production.views_transport_guce.part_afs_ci", return_value=Decimal("500"))
 class ListeRepriseTests(SimpleTestCase):
+    def test_ancien_modele_guce_sans_champs_recents(self, _part):
+        df, titre, periode, controle = lire_bordereau(classeur_ancien_guce())
+        ligne = df.dropna(subset=["numerorequete"]).iloc[0]
+
+        self.assertEqual(titre, "LISTE DES CERTIFICATS D'ASSURANCE")
+        self.assertEqual(periode[0].isoformat(), "2026-08-16")
+        self.assertEqual(controle["Nombre"], 1)
+        self.assertEqual(ligne["numerorequete"], "INS1")
+        self.assertEqual(ligne["primettc"], 8025)
+        self.assertTrue(pd.isna(ligne["adresseassureur"]))
+        self.assertTrue(pd.isna(ligne["descriptioncommerciale"]))
+
     def test_lignes_decalees_lues_comme_les_lignes_alignees(self, _part):
         alignee = ligne_reprise("INS1", 75937, 5490.59, decalee=False)
         decalee = ligne_reprise("INS2", 5000, 525, decalee=True)

@@ -4,7 +4,8 @@ Production Transport (facultés) : import des bordereaux GUCE (« ressortie de p
 Règles d'URANUS reprises sans changement (production/exceltopostgresql.py et procédures en base) :
 - période : début le 1er ou le 16, fin le 15 ou le dernier jour du mois (28, 29, 30 ou 31), même
   mois ; pas de chevauchement avec une période déjà importée (la même période exceptée) ;
-- fichier : 5 Mo au plus, ligne d'en-tête détectée, les 29 colonnes GUCE et aucune colonne inconnue ;
+- fichier : 5 Mo au plus, ligne d'en-tête détectée, colonnes métier requises, champs facultatifs selon le
+  modèle, et aucune colonne inconnue ;
 - dates de requête et de certificat comprises dans la période ; lignes sans n° de requête ignorées ;
 - souscripteur rapproché d'un client par ressemblance de nom : introuvable ou ambigu = refus (LE PHARE
   laisse l'opérateur choisir le client parmi les candidats, ou celui des imports précédents) ;
@@ -25,6 +26,8 @@ Ajouts LE PHARE (la route d'URANUS importationfichierguce reste disponible et in
   map » précède la liste), colonnes de codes, valeur CAF, taux de taxe et colonnes vides d'espacement
   ignorées, « Accessoires AFS-CI » absente recalculée (−500 F par certificat, comme la ressortie),
   période lue dans « Date certificat entre … et … » ;
+- ancienne extraction GUCE acceptée même si elle ne contient pas les colonnes d'adresse, de description
+  commerciale et de références précédentes/subséquentes présentes dans le modèle récent ;
 - même liste reprise à la main (« Réf precedente », cellule « Code Intermediaire » absente d'une partie
   des lignes, le reste de la ligne étant décalé d'une colonne) : lignes réalignées d'après leurs montants ;
 - nombre de certificats et ligne des totaux du fichier comparés aux lignes lues, prime totale de chaque
@@ -90,6 +93,11 @@ COLONNE_AFS_CI = "Accessoires AFS-CI"
 # Colonnes de l'extraction GUCE sans champ dans stdcertificattransport
 COLONNES_GUCE_SANS_USAGE = [
     "Code Assureur", "Code Souscripteur", "Code Assuré", "Code Intermediaire", "Valeur CAF FDI", "Taux Taxe",
+]
+# Champs absents de l'ancien export GUCE : ils restent facultatifs pour conserver le modèle récent.
+COLONNES_OPTIONNELLES = [
+    "Adresse Assureur", "Adresse souscripteur", "Adresse Assuré", "Description Commerciale",
+    "Réf. Précédente", "Réf. Subséquent",
 ]
 # Contrôle des totaux du fichier : colonne, libellé
 TOTAUX_CONTROLES = [
@@ -334,7 +342,10 @@ def lire_bordereau(fichier):
     """
     if fichier.size > max_file_size:
         raise ErreurBordereau(f"La taille du fichier excède {max_file_size / (1024 * 1024):.2f} Mo.")
-    requises = [c for c in excel_expected_columns if c != COLONNE_AFS_CI]
+    requises = [
+        c for c in excel_expected_columns
+        if c != COLONNE_AFS_CI and c not in COLONNES_OPTIONNELLES
+    ]
     try:
         fichier.seek(0)
         classeur = pd.ExcelFile(fichier)
@@ -377,7 +388,10 @@ def lire_bordereau(fichier):
         f"colonne sans titre n° {int(str(c).split(':')[1]) + 1}" if c in sans_titre else str(c).strip()
         for c in df.columns if str(c).strip().lower() not in attendues
     )
-    manquantes = [c for c in excel_expected_columns if c.lower() not in reelles and c != COLONNE_AFS_CI]
+    manquantes = [
+        c for c in excel_expected_columns
+        if c.lower() not in reelles and c != COLONNE_AFS_CI and c not in COLONNES_OPTIONNELLES
+    ]
     if inconnues or manquantes:
         message = "Erreur dans les colonnes du fichier Excel."
         if inconnues:
@@ -385,6 +399,10 @@ def lire_bordereau(fichier):
         if manquantes:
             message += " Colonnes manquantes : " + ", ".join(manquantes) + "."
         raise ErreurBordereau(message)
+
+    for colonne in COLONNES_OPTIONNELLES:
+        if colonne not in df.columns:
+            df[colonne] = None
 
     df = map_columns(df, excel_column_mapping)
     if "accessoireafsci" not in df.columns:
