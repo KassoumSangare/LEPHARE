@@ -51,7 +51,7 @@ const Feuille = ({ f, coche, onCocher, situation, onSituation }) => (
 );
 
 const Depot = ({ id, onModifie, onImporte }) => {
-  const { success, error: toastError } = useToast();
+  const { success, warning, error: toastError } = useToast();
   const entree = useRef(null);
   const [fichier, setFichier] = useState(null);
   const [analyse, setAnalyse] = useState(null);
@@ -84,6 +84,8 @@ const Depot = ({ id, onModifie, onImporte }) => {
       const r = await rafasApi.importer(id, fichier, { feuilles: choisies.map((x) => x.Feuille), situations });
       const morceaux = [r.Prestations && `${entier(r.Prestations)} prestations (${francs(r.Rembourse)})`, r.Beneficiaires && `${entier(r.Beneficiaires)} bénéficiaires`].filter(Boolean);
       success(`Import terminé : ${morceaux.join(' et ')}.${r.Remplacees ? ` ${entier(r.Remplacees)} lignes déjà importées remplacées.` : ''}`);
+      // Consommations qui dépassent la provision reçue : signalées (onglet Fonds, appel de fonds à émettre), jamais refusées
+      (r.AlertesFonds || []).forEach((a) => warning(`Dépassement des fonds reçus${a.Entite ? `, ${a.Entite}` : ''} : provision de ${francs(a.Apres)} après cet import, ${francs(a.Avant)} avant.`));
       setFichier(null);
       setAnalyse(null);
       onModifie(r.Convention);

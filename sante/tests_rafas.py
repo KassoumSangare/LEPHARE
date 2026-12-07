@@ -9,8 +9,9 @@ from decimal import Decimal as D
 from django.test import SimpleTestCase
 from openpyxl import Workbook
 
-from .rafas import (budget, budget_ajuste, code_college, colleges_proposes, familles_ajustees, fraction_restante, montant_mouvement, nom_police,
-                    periode_proposee)
+from .rafas import (MOTIF_FACTURE, alertes_fonds, budget, budget_ajuste, code_college, code_entite_facture, colleges_proposes, entite_college,
+                    entite_connue, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement, mois_entre, nom_police,
+                    numero_facture_appel, periode_proposee)
 from .rafas_analyse import Contexte, analyser, tranche
 from .rafas_lecture import (categorie_depuis_college, lire_classeur, mois_cloture, proposer_college, repartir_sinistres, situation_depuis_nom,
                             zone_depuis_college)
@@ -79,6 +80,14 @@ class LectureDesFichiers(SimpleTestCase):
         self.assertEqual(categorie_depuis_college("COLLEGE CLUB SAINT MICHEL - 80% FAMILLE", "CLUB SAINT MICHEL S/C EXAT AGRICULTURE"), "AM/O")
         self.assertEqual(proposer_college(COLLEGES, "CLUB SAINT MICHEL S/C EXAT AGRICULTURE", "COLLEGE CLUB SAINT MICHEL - 80% FAMILLE"), "CSM-AMO")
         self.assertEqual(proposer_college(COLLEGES, "SOCIETE EXAT AGRICULTURE CADRES", "COLLEGE EXAT (CADRES-ABIDJAN) - 80% CI FAMILL"), "EXAT-CADRES")
+        self.assertEqual(proposer_college(COLLEGES, "SOCIETE EXAT AGRICULTURE AM/O", "EMPLOYES USINE MISSEHI SASSANDRA - AM-O 80% CI FAM"), "EXAT-AMO")
+        # Cadres du CLUB sans collège CADRES du CLUB dans la convention : restent au CLUB, jamais chez EXAT AGRICULTURE
+        self.assertEqual(proposer_college(COLLEGES, "CLUB SAINT MICHEL S/C EXAT AGRICULTURE", "COLLEGE CLUB SAINT MICHEL - 80% CADRES FAMILLE"), "CSM-AMO")
+        self.assertEqual(proposer_college(COLLEGES + [{"code": "CSM-CADRES", "libelle": "CLUB SAINT MICHEL - CADRES", "categorie": "CADRES"}],
+                                          "CLUB SAINT MICHEL S/C EXAT AGRICULTURE", "COLLEGE CLUB SAINT MICHEL - 80% CADRES FAMILLE"), "CSM-CADRES")
+        # Convention d'une seule société, collèges sans entité : la catégorie décide
+        seule = [{"code": "AMO", "libelle": "AM/O", "categorie": "AM/O"}, {"code": "CAD", "libelle": "CADRES", "categorie": "CADRES"}]
+        self.assertEqual(proposer_college(seule, "SOCIETE EXAT AGRICULTURE CADRES", "COLLEGE EXAT (CADRES-ABIDJAN) - 80% CI FAMILL"), "CAD")
 
     def test_feuilles_recopiees(self):
         """Relevé d'origine et feuille de travail qui le recopie : chaque mois et police n'est pris qu'une fois, dans la feuille la plus complète."""
@@ -234,3 +243,89 @@ class NouvelleConvention(SimpleTestCase):
         self.assertEqual([(c["libelle"], c["familles"], c["beneficiaires"]) for c in colleges],
                          [("EXAT AGRICULTURE - CADRES", 1, 1), ("EXAT AGRICULTURE - AM/O", 2, 3), ("CLUB SAINT MICHEL - AM/O", 1, 1)])
         self.assertEqual({l["code_college"]: (l["college_libelle"], l["zone"]) for l in liens}[1437], ("EXAT AGRICULTURE - AM/O", "SASSANDRA"))
+
+
+class EntitesEtHistoriqueDesAppels(SimpleTestCase):
+    """Appels de fonds par entité et historique de la demande (demande du 2026-12-07). Dépenses mensuelles d'EXAT AGRICULTURE (cadres et
+    AM/O) du relevé de compte d'OREOLE, février à septembre 2026 : 99 868 204 F ; 80 000 000 F encaissés ; provision -19 868 204 F."""
+
+    DEPENSES = {2: 13950037, 3: 11360328, 4: 13862459, 5: 13104046, 6: 12623314, 7: 13077807, 8: 9690309, 9: 12199904}
+
+    def test_entites_lues_dans_les_colleges(self):
+        colleges = [{"libelle": "EXAT AGRICULTURE - CADRES"}, {"libelle": "EXAT AGRICULTURE - AM/O"}, {"libelle": "CLUB SAINT MICHEL - AM/O"},
+                    {"libelle": "Exat Agriculture - Cadres expatriés"}]
+        self.assertEqual(entite_college("EXAT AGRICULTURE - CADRES"), "EXAT AGRICULTURE")
+        self.assertEqual(entite_college("SOCIETE A - SITE B - CADRES"), "SOCIETE A - SITE B")
+        self.assertEqual(entite_college("CADRES", "EXAT AGRICULTURE"), "EXAT AGRICULTURE")
+        self.assertEqual(entite_college("AM/O-SAN PEDRO", "EXAT"), "EXAT")  # tiret sans espaces : un seul libellé
+        self.assertEqual(liste_entites(colleges), ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"])
+        self.assertEqual(entite_connue("club saint-michel", ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"]), None)
+        self.assertEqual(entite_connue("Club Saint Michel ", ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"]), "CLUB SAINT MICHEL")
+        self.assertIsNone(entite_connue("", ["EXAT AGRICULTURE"]))
+
+    def test_historique_mois_par_mois(self):
+        mois = mois_entre(dt.date(2026, 2, 1), dt.date(2027, 1, 31))
+        par_mois = {dt.date(2026, m, 1): {"Depenses": d} for m, d in self.DEPENSES.items()}
+        appels = [{"numero": "RAF-AF-2026-001", "date_appel": dt.date(2026, 1, 20), "montant": 40000000, "entite": "EXAT AGRICULTURE"},
+                  {"numero": "RAF-AF-2026-002", "date_appel": dt.date(2026, 6, 2), "montant": 40000000, "entite": "EXAT AGRICULTURE"}]
+        versements = [{"date_versement": dt.date(2026, 2, 10), "montant": 40000000}, {"date_versement": dt.date(2026, 6, 25), "montant": 40000000}]
+        honoraires = [{"date_paiement": None, "montant": 5000000}]
+        h = historique_fonds(mois, par_mois, appels, versements, honoraires, dt.date(2026, 10, 15))
+        self.assertEqual(len(h), 12)
+        fevrier, juin, septembre, octobre, novembre = h[0], h[4], h[7], h[8], h[9]
+        # Un appel daté avant l'exercice compte au premier mois
+        self.assertEqual((fevrier["Appele"], fevrier["Verse"], fevrier["Depenses"], fevrier["Provision"]), (40000000, 40000000, 13950037, 26049963))
+        self.assertEqual([a["Numero"] for a in fevrier["Appels"]], ["RAF-AF-2026-001"])
+        self.assertEqual((juin["Depenses"], juin["Appele"], juin["Verse"], [a["Numero"] for a in juin["Appels"]]), (64900184, 80000000, 80000000, ["RAF-AF-2026-002"]))
+        self.assertEqual((septembre["Depenses"], septembre["Provision"]), (99868204, -19868204))
+        # Mois en cours sans relevé du gestionnaire : dépenses inconnues, provision au dernier cumul ; mois à venir vides
+        self.assertEqual((octobre["DepensesMois"], octobre["Depenses"], octobre["Provision"]), (None, None, -19868204))
+        self.assertIsNone(novembre["Appele"])
+        self.assertEqual(novembre["Appels"], [])
+
+    def test_historique_avant_tout_mouvement(self):
+        mois = mois_entre(dt.date(2027, 2, 1), dt.date(2028, 1, 31))
+        h = historique_fonds(mois, {}, [], [], [], dt.date(2026, 12, 7))
+        self.assertTrue(all(m["Appele"] is None for m in h))
+
+
+class FacturesEtControlesDuFonds(SimpleTestCase):
+    """Évolution des appels de fonds (demande du 2026-12-07, dossier OREOLE ASSURANCE\RAFAS) : numéro de facture au modèle d'OREOLE et contrôles
+    du fonds sur la situation réelle d'EXAT AGRICULTURE au 3e appel : 99 868 204 F de dépenses (février à septembre 2026), 80 000 000 F encaissés,
+    provision -19 868 204 F ; cotisations 259 997 892 F (37 cadres, 1 043 AM/O), honoraires 8,5 % et commission 6,5 %."""
+
+    def test_numero_de_facture(self):
+        self.assertEqual(numero_facture_appel(3, "REM-MUC", 2026), "03-REM-MUC/APPRORAFAS-026")
+        self.assertEqual(numero_facture_appel(2, "raf-csm", 2025), "02-RAF-CSM/APPRORAFAS-025")
+        self.assertEqual(MOTIF_FACTURE.match("03-REM-MUC/APPRORAFAS-026").group(1), "REM-MUC")
+        self.assertEqual(MOTIF_FACTURE.match(" 12 - RAF-CSM / APPRORAFAS - 025").group(1), "RAF-CSM")
+        self.assertIsNone(MOTIF_FACTURE.match("RAF-AF-2026-003"))
+        self.assertEqual(code_entite_facture("CLUB SAINT MICHEL"), "RAF-CSM")
+        self.assertEqual(code_entite_facture("Exat Agriculture"), "RAF-EXA")
+        self.assertEqual(code_entite_facture(""), "RAF")
+
+    def situation(self, **valeurs):
+        b = budget([{"code": "C", "cotisation": 701316, "familles": 37}, {"code": "A", "cotisation": 224400, "familles": 1043}], D("8.5"), D("6.5"))
+        mensuel = [{"Libelle": f"mois {i}", "Depenses": d} for i, d in enumerate(EntitesEtHistoriqueDesAppels.DEPENSES.values())] + \
+                  [{"Libelle": "", "Depenses": None}] * 4
+        r = {"Solde": -19868204, "Depenses": 99868204, "Versements": 80000000, "HonorairesPreleves": {"GESTIONNAIRE": 0, "COURTIER": 0},
+             "Seuil": 2 * 99868204 / 8, "Rythme": 99868204 / 8, "Exercice": {"seuil_alerte_mois": D("2")}, "Budget": b, "Mensuel": mensuel,
+             "Projection": 99868204 / 8 * 12, "Appels": []}
+        r.update(valeurs)
+        return r
+
+    def test_depassement_signale(self):
+        appel = {"numero": "RAF-AF-2026-003", "numero_facture": "03-REM-MUC/APPRORAFAS-026", "reste": 40000000, "date_limite": dt.date(2026, 12, 15)}
+        alertes = alertes_fonds(self.situation(Appels=[appel]), dt.date(2026, 12, 20), "EXAT AGRICULTURE")
+        self.assertEqual([a["Code"] for a in alertes], ["DEPASSEMENT", "APPEL_EN_RETARD"])
+        self.assertEqual(alertes[0]["Niveau"], "critique")
+        self.assertIn("dépassent de 19 868 204 F la provision reçue (80 000 000 F)", alertes[0]["Texte"])
+        self.assertTrue(alertes[1]["Texte"].startswith("EXAT AGRICULTURE : 03-REM-MUC/APPRORAFAS-026 : 40 000 000 F restent à verser"))
+        # Avant la date limite, l'appel n'est pas en retard ; budget mensuel des sinistres (220 998 208 F / 12) non dépassé en septembre
+        self.assertEqual([a["Code"] for a in alertes_fonds(self.situation(Appels=[appel]), dt.date(2026, 12, 1))], ["DEPASSEMENT"])
+
+    def test_seuil_et_consommation_elevee(self):
+        petit = budget([{"code": "A", "cotisation": 100000, "familles": 1000}], D("8.5"), D("6.5"))  # enveloppe 85 000 000, 7 083 333 par mois
+        alertes = alertes_fonds(self.situation(Solde=15000000, Budget=petit), dt.date(2026, 10, 15))
+        self.assertEqual([(a["Code"], a["Niveau"]) for a in alertes], [("SEUIL", "attention"), ("MOIS_ELEVE", "attention"), ("PROJECTION", "attention")])
+        self.assertEqual(alertes_fonds(self.situation(Solde=30000000), dt.date(2026, 10, 15)), [])

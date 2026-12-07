@@ -222,15 +222,27 @@ def _mots(t):
     return {m for m in re.split(r"[^A-Z0-9/]+", normaliser(t)) if len(m) > 1 and m not in _MOTS_VIDES}
 
 
+def _mots_entite(libelle):
+    """Mots de l'entité d'un collège de convention « ENTITÉ - CATÉGORIE » (vide sans tiret : convention d'une seule société)."""
+    morceaux = re.split(r"\s+-\s+", str(libelle or "").strip())
+    return _mots(" ".join(morceaux[:-1])) if len(morceaux) > 1 else set()
+
+
 def proposer_college(colleges, police, libelle):
-    """Collège de la convention d'un collège du gestionnaire : parmi ceux de même catégorie (AM/O ou CADRES), celui dont le libellé a le
-    plus de mots en commun avec la police et le collège du gestionnaire (à égalité, le premier). colleges : [{code, libelle, categorie}]."""
+    """Collège de la convention d'un collège du gestionnaire : d'abord la même entité (société du groupe nommée dans le collège du
+    gestionnaire, à défaut dans sa police), puis la même catégorie (AM/O ou CADRES), puis le plus de mots en commun (à égalité, le premier).
+    Les dépenses d'une entité ne passent ainsi jamais chez une autre faute de collège de sa catégorie. colleges : [{code, libelle, categorie}]."""
     if not colleges:
         return None
     categorie = categorie_depuis_college(libelle, police)
-    candidats = [c for c in colleges if c["categorie"] == categorie] or list(colleges)
-    mots = _mots(f"{police} {libelle}")
-    return max(enumerate(candidats), key=lambda x: (len(_mots(x[1]["libelle"]) & mots), -x[0]))[1]["code"]
+    mots_college, mots_police = _mots(libelle), _mots(police)
+    mots = mots_college | mots_police
+
+    def score(x):
+        rang, c = x
+        entite = _mots_entite(c["libelle"])
+        return (len(entite & mots_college), len(entite & mots_police), c["categorie"] == categorie, len(_mots(c["libelle"]) & mots), -rang)
+    return max(enumerate(colleges), key=score)[1]["code"]
 
 
 # ------------------------------------------------------------------ classeur

@@ -112,16 +112,17 @@ export const parametre = (cle, defaut) => {
 export const villeSignature = () => parametre('documents.ville_signature', 'Abidjan');
 
 /**
- * Prime TTC arrondie à la pièce, comme à l'enregistrement (fn_lephare_arrondi_montant) : multiple de 5 F, reste
- * jusqu'à 2 F ramené à l'inférieur, au-delà porté au supérieur (Administration > Paramètres du cabinet > Règles de
- * gestion > Arrondi des montants ; produit exclu : Administration > Produits). null / vide : rendu tel quel.
+ * Prime TTC arrondie comme à l'enregistrement (fn_lephare_arrondi_montant), seulement si un pas est réglé
+ * (Administration > Paramètres du cabinet > Règles de gestion > Arrondi des montants ; 0, 1 ou aucun réglage : montant
+ * exact, arrondi annulé). Avec un pas de 5 F : reste jusqu'au seuil ramené à l'inférieur, au-delà porté au supérieur.
+ * Produit exclu : Administration > Produits. null / vide : rendu tel quel.
  */
 export const arrondirMontant = (montant, idProduit = null) => {
   if (montant === null || montant === undefined || montant === '') return montant;
   const v = Number(montant);
   if (!Number.isFinite(v)) return montant;
   if (idProduit && etat.Produits.some((p) => Number(p.IdProduit) === Number(idProduit) && p.ArrondiTtc === false)) return v;
-  const pas = Number(parametre('montants.arrondi_pas', 5)) || 0;
+  const pas = Number(parametre('montants.arrondi_pas', 0)) || 0;
   if (pas <= 1) return v;
   const seuil = Number(parametre('montants.arrondi_seuil', 2)) || 0;
   const entier = Math.round(Math.abs(v));
@@ -130,8 +131,8 @@ export const arrondirMontant = (montant, idProduit = null) => {
   return Math.sign(v) * arrondi;
 };
 
-// TTC enregistrées du 2026-10-14 au 2026-11-17 : arrondies à 5 F (reste jusqu'à 2 F à l'inférieur), quel que soit le
-// réglage actuel (arrondi annulé le 2026-11-17) ; sert seulement à reconnaître ces montants, jamais à arrondir
+// TTC enregistrées pendant l'arrondi à 5 F (reste jusqu'à 2 F à l'inférieur) : du 2026-10-14 jusqu'à la migration
+// production 0247 (arrondi annulé) ; sert seulement à reconnaître ces montants, jamais à arrondir
 const arrondiCinqHistorique = (montant) => {
   const entier = Math.round(Math.abs(Number(montant) || 0));
   const reste = entier % 5;
@@ -139,7 +140,7 @@ const arrondiCinqHistorique = (montant) => {
 };
 
 /** La TTC enregistrée retombe-t-elle sur la somme des composantes ? Telle quelle, arrondie selon le réglage, arrondie à
- *  5 F (enregistrements du 2026-10-14 au 2026-11-17) ou (contrats NSIA repris d'URANUS) au multiple de 5 supérieur. */
+ *  5 F (enregistrements faits pendant l'arrondi) ou (contrats NSIA repris d'URANUS) au multiple de 5 supérieur. */
 export const ttcRetombe = (ttcEnregistree, somme, { idProduit = null, nsia = false } = {}) => (
   ttcEnregistree === somme
   || ttcEnregistree === arrondirMontant(somme, idProduit)

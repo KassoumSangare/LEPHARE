@@ -4160,6 +4160,7 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .cs-etiquette-secondaire { fill: var(--text-muted); font-size: 10.5px; }
 .cs-colonne { fill: var(--cs-viz-1); transition: filter var(--mouvement-rapide); }
 .cs-colonne.attenue { fill: var(--cs-attenue); }
+.cs-colonne.negatif { fill: var(--cs-statut-critique); }
 .cs-colonne.active { filter: brightness(1.15); }
 .cs-survol { fill: var(--cs-survol); }
 .cs-cible { fill: transparent; outline: none; }
@@ -4496,6 +4497,7 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .rafas-compteurs span { font-size: 0.72rem; color: var(--text-secondary); }
 
 /* fonds */
+.cs-tuiles.rafas-tuiles-5 { grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); margin-bottom: 0.75rem; }
 .rafas-alerte { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; padding: 0.75rem 0.85rem; border-radius: var(--radius-md); background: color-mix(in srgb, var(--cs-statut-critique) 10%, var(--bg-surface)); border: 1px solid color-mix(in srgb, var(--cs-statut-critique) 35%, var(--border-subtle)); animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
 .rafas-alerte > svg { color: var(--cs-statut-critique); flex: none; }
 .rafas-alerte > div { flex: 1 1 240px; }

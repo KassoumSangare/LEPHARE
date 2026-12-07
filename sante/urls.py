@@ -221,6 +221,12 @@ urlpatterns = [
     path(r"rafas/versements/<int:idversement>/", rafas.vue_versement, name="rafas-versement"),
     path(r"rafas/exercices/<int:idexercice>/honoraires/", rafas.vue_honoraires, name="rafas-honoraires"),
     path(r"rafas/honoraires/<int:idhonoraire>/", rafas.vue_honoraire, name="rafas-honoraire"),
+    path(r"rafas/appels/<int:ident>/entite/", rafas.vue_entite, {"nature": "appel"}, name="rafas-appel-entite"),
+    path(r"rafas/versements/<int:ident>/entite/", rafas.vue_entite, {"nature": "versement"}, name="rafas-versement-entite"),
+    path(r"rafas/honoraires/<int:ident>/entite/", rafas.vue_entite, {"nature": "honoraire"}, name="rafas-honoraire-entite"),
+    # Annulation avec motif, au lieu de la suppression (migration production 0249) : l'appel ou le versement reste dans l'historique
+    path(r"rafas/appels/<int:idappel>/annulation/", rafas.vue_annulation_appel, name="rafas-appel-annulation"),
+    path(r"rafas/versements/<int:idversement>/annulation/", rafas.vue_annulation_versement, name="rafas-versement-annulation"),
     # Incorporations et retraits de familles en cours d'exercice (demande du 2026-11-20)
     path(r"rafas/exercices/<int:idexercice>/mouvements/", rafas.vue_mouvements, name="rafas-mouvements"),
     path(r"rafas/exercices/<int:idexercice>/familles/", rafas.vue_familles_college, name="rafas-familles-college"),

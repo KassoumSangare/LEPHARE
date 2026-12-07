@@ -23,7 +23,7 @@ const ONGLETS = [
 const GROUPES_REGLES = [
   { id: 'devis', titre: 'Devis', description: 'Registre des devis et propositions.' },
   { id: 'finance', titre: 'Encaissements et reversements', description: 'Suivi des primes encaissées et reversées aux compagnies.' },
-  { id: 'montants', titre: 'Arrondi des montants', description: 'Primes TTC des devis, contrats et quittances arrondies à la pièce (5 F en Côte d\'Ivoire). Un produit peut en être exclu dans « Produits ».' },
+  { id: 'montants', titre: 'Arrondi des montants', description: 'Arrondi des primes TTC des devis, contrats et quittances : 0, montants exacts. Un produit peut en être exclu dans « Produits ».' },
 ];
 
 // Aperçu de l'arrondi des primes TTC avec les réglages enregistrés (même règle que fn_lephare_arrondi_montant)
@@ -33,7 +33,7 @@ const ApercuArrondi = ({ parametres }) => {
     const v = Number(String(parametres.find((p) => p.Cle === cle)?.Valeur ?? '').replace(',', '.'));
     return Number.isFinite(v) && String(parametres.find((p) => p.Cle === cle)?.Valeur ?? '').trim() !== '' ? v : defaut;
   };
-  const pas = valeur('montants.arrondi_pas', 5);
+  const pas = valeur('montants.arrondi_pas', 0);
   const seuil = valeur('montants.arrondi_seuil', 2);
   const arrondir = (m) => {
     if (pas <= 1) return m;

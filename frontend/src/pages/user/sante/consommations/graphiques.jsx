@@ -220,10 +220,81 @@ export const Colonnes = ({ points, format = francs, hauteur = 230, titreBulle = 
   );
 };
 
+/* ------------------------------------------------------------------ colonnes de part et d'autre de zéro (solde, provision)
+   points : [{ cle, libelle, libelleCourt, valeur, futur }] ; une valeur négative descend sous l'axe, en teinte critique (dépassement) ;
+   bout arrondi du côté de la valeur, base droite sur l'axe zéro ; valeur nulle ou inconnue : rien. */
+const colonneSignee = (x, y0, y1, l) => {
+  const h = Math.abs(y1 - y0);
+  if (h <= 0.5) return '';
+  const r = Math.min(4, l / 2, h);
+  return y1 < y0
+    ? `M${x},${y0}V${y1 + r}Q${x},${y1} ${x + r},${y1}H${x + l - r}Q${x + l},${y1} ${x + l},${y1 + r}V${y0}Z`
+    : `M${x},${y0}V${y1 - r}Q${x},${y1} ${x + r},${y1}H${x + l - r}Q${x + l},${y1} ${x + l},${y1 - r}V${y0}Z`;
+};
+
+export const ColonnesSignees = ({ points, format = francs, hauteur = 230, titreBulle = (p) => p.libelle, lignesBulle, libelleAria }) => {
+  const [ref, largeur] = useLargeur();
+  const [actif, setActif] = useState(null);
+  const M = { haut: 18, droite: 8, bas: 26, gauche: 56 };
+  const { bas, haut, graduations } = useMemo(() => {
+    const connus = points.filter((p) => !p.futur && !vide(p.valeur)).map((p) => Number(p.valeur));
+    const maxi = Math.max(0, ...connus);
+    const mini = Math.min(0, ...connus);
+    const pas = pasRond(Math.max(maxi - mini, 1), 4);
+    const b = Math.floor(mini / pas) * pas;
+    const h = Math.max(pas, Math.ceil(maxi / pas) * pas);
+    return { bas: b, haut: h, graduations: Array.from({ length: Math.round((h - b) / pas) + 1 }, (_, i) => b + i * pas) };
+  }, [points]);
+  const L = largeur - M.gauche - M.droite;
+  const H = hauteur - M.haut - M.bas;
+  const bande = L / Math.max(points.length, 1);
+  const ep = Math.max(6, Math.min(24, bande * 0.56));
+  const y = (v) => M.haut + ((haut - (Number(v) || 0)) / Math.max(haut - bas, 1)) * H;
+  const cx = (i) => M.gauche + bande * i + bande / 2;
+  const sauter = bande < 38 ? 2 : 1;
+  const dernier = points.reduce((d, p, i) => (!p.futur && !vide(p.valeur) ? i : d), -1);
+  const p = actif === null ? null : points[actif];
+  return (
+    <div ref={ref} className="cs-zone" onMouseLeave={() => setActif(null)}>
+      <svg width={largeur} height={hauteur} role="img" aria-label={libelleAria}>
+        {graduations.map((g) => (
+          <g key={g}>
+            <line x1={M.gauche} x2={largeur - M.droite} y1={y(g)} y2={y(g)} className={g === 0 ? 'cs-axe' : 'cs-grille'} />
+            <text x={M.gauche - 8} y={y(g)} dy="0.32em" textAnchor="end" className="cs-graduation">{compact(g)}</text>
+          </g>
+        ))}
+        {points.map((pt, i) => (
+          <g key={pt.cle}>
+            {actif === i && <rect x={M.gauche + bande * i} y={M.haut} width={bande} height={H} className="cs-survol" />}
+            {!pt.futur && !vide(pt.valeur) && (
+              <path d={colonneSignee(cx(i) - ep / 2, y(0), y(pt.valeur), ep)} className={`cs-colonne${Number(pt.valeur) < 0 ? ' negatif' : ''}${actif === i ? ' active' : ''}`} />
+            )}
+            {i % sauter === 0 && <text x={cx(i)} y={hauteur - 8} textAnchor="middle" className="cs-graduation">{pt.libelleCourt || pt.libelle}</text>}
+          </g>
+        ))}
+        {dernier >= 0 && (
+          <text x={cx(dernier)} y={Number(points[dernier].valeur) < 0 ? y(points[dernier].valeur) + 14 : y(points[dernier].valeur) - 6} textAnchor="middle" className="cs-etiquette">
+            {compact(points[dernier].valeur)}
+          </text>
+        )}
+        {points.map((pt, i) => (
+          <rect key={`z-${pt.cle}`} x={M.gauche + bande * i} y={M.haut} width={bande} height={H + M.bas} className="cs-cible" tabIndex={pt.futur ? -1 : 0}
+            aria-label={`${titreBulle(pt)} : ${format(pt.valeur)}`} onMouseEnter={() => setActif(i)} onFocus={() => setActif(i)} onBlur={() => setActif(null)} />
+        ))}
+      </svg>
+      {p && !p.futur && !vide(p.valeur) && (
+        <Bulle x={cx(actif)} y={M.haut} largeur={largeur} titre={titreBulle(p)}
+          lignes={lignesBulle ? lignesBulle(p) : [{ libelle: 'Valeur', valeur: format(p.valeur), couleur: Number(p.valeur) < 0 ? 'var(--cs-statut-critique)' : 'var(--cs-viz-1)' }]} />
+      )}
+    </div>
+  );
+};
+
 /* ------------------------------------------------------------------ courbes sur un seul axe
    series : [{ cle, libelle, valeurs, couleur, style: 'plein' | 'tirets' | 'repere' }] ; etiquettes : [{ cle, libelle, libelleCourt }].
-   Réticule vertical calé sur le mois le plus proche, une bulle pour toutes les séries ; libellé à la fin de chaque série. */
-export const Courbes = ({ etiquettes, series, format = francs, hauteur = 260, libelleAria, marques = {} }) => {
+   Réticule vertical calé sur le mois le plus proche, une bulle pour toutes les séries ; libellé à la fin de chaque série.
+   complementBulle(i) : lignes ajoutées à la bulle du mois i, [{ libelle, valeur }] (chiffre hors du graphique, événement du mois). */
+export const Courbes = ({ etiquettes, series, format = francs, hauteur = 260, libelleAria, marques = {}, complementBulle }) => {
   const [ref, largeur] = useLargeur();
   const [actif, setActif] = useState(null);
   const M = { haut: 16, droite: 84, bas: 26, gauche: 52 };
@@ -247,7 +318,10 @@ export const Courbes = ({ etiquettes, series, format = francs, hauteur = 260, li
     const px = evenement.clientX - rect.left;
     setActif(Math.max(0, Math.min(n - 1, Math.round(((px - M.gauche) / Math.max(L, 1)) * (n - 1)))));
   };
-  const lignesBulle = actif === null ? [] : series.filter((s) => !vide(s.valeurs[actif])).map((s) => ({ libelle: s.libelle, valeur: format(s.valeurs[actif]), couleur: s.couleur }));
+  const lignesBulle = actif === null ? [] : [
+    ...series.filter((s) => !vide(s.valeurs[actif])).map((s) => ({ libelle: s.libelle, valeur: format(s.valeurs[actif]), couleur: s.couleur })),
+    ...(complementBulle ? complementBulle(actif) || [] : []),
+  ];
   return (
     <div ref={ref} className="cs-zone" onMouseLeave={() => setActif(null)}>
       <svg width={largeur} height={hauteur} role="img" aria-label={libelleAria} onMouseMove={choisir}>

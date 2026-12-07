@@ -1433,9 +1433,14 @@ export const rafasApi = {
   analyse: async (id, params) => (await apiClient.get(`/rafas/conventions/${id}/analyse/`, { params: sansVide(params), timeout: 180000 })).data,
   effectif: async (id, params) => (await apiClient.get(`/rafas/conventions/${id}/effectif/`, { params: sansVide(params), timeout: 120000 })).data,
   famille: async (id, matricule) => (await apiClient.get(`/rafas/conventions/${id}/famille/${matricule}/`)).data,
-  fonds: async (id, exercice) => (await apiClient.get(`/rafas/conventions/${id}/fonds/`, { params: sansVide({ exercice }), timeout: 120000 })).data,
+  fonds: async (id, exercice, entite) => (await apiClient.get(`/rafas/conventions/${id}/fonds/`, { params: sansVide({ exercice, entite }), timeout: 120000 })).data,
+  // Entité d'un appel de fonds, d'un versement ou d'une facture enregistré avant la séparation des entités (nature : appels, versements, honoraires)
+  affecterEntite: async (nature, ident, entite) => (await apiClient.post(`/rafas/${nature}/${ident}/entite/`, { entite })).data,
   creerAppel: async (idExercice, appel) => (await apiClient.post(`/rafas/exercices/${idExercice}/appels/`, appel)).data,
   supprimerAppel: async (idAppel) => (await apiClient.delete(`/rafas/appels/${idAppel}/`)).data,
+  // Annulation avec motif (migration production 0249) : l'appel ou le versement reste dans l'historique, hors des calculs du fonds
+  annulerAppel: async (idAppel, motif) => (await apiClient.post(`/rafas/appels/${idAppel}/annulation/`, { motif })).data,
+  annulerVersement: async (idVersement, motif) => (await apiClient.post(`/rafas/versements/${idVersement}/annulation/`, { motif })).data,
   creerVersement: async (idExercice, versement) => (await apiClient.post(`/rafas/exercices/${idExercice}/versements/`, versement)).data,
   supprimerVersement: async (idVersement) => (await apiClient.delete(`/rafas/versements/${idVersement}/`)).data,
   creerHonoraire: async (idExercice, facture) => (await apiClient.post(`/rafas/exercices/${idExercice}/honoraires/`, facture)).data,

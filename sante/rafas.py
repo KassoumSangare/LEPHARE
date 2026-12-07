@@ -11,7 +11,18 @@ bénéficiaires, traite et paie les prestations et transmet ses états ; le cour
   courtier (6,5 %, chiffre d'affaires d'OREOLE, demande du 2026-11-10) sur ces cotisations ; le reste est l'enveloppe des sinistres.
 - Appels de fonds : la provision que le souscripteur met à la disposition du courtier pour faire face aux dépenses de santé, demandée en début
   d'année puis ajustée selon les dépenses. Solde du fonds = versements reçus - dépenses remboursées (relevés du gestionnaire) - honoraires
-  réglés. Appel conseillé quand le solde passe sous le seuil d'alerte (mois de dépenses au rythme moyen).
+  réglés. Appel conseillé quand le solde passe sous le seuil d'alerte (mois de dépenses au rythme moyen), diminué des appels émis et pas
+  encore versés.
+- Entités (demande du 2026-12-07) : sociétés du groupe souscripteur (EXAT AGRICULTURE, CLUB SAINT MICHEL...), lues dans les libellés des
+  collèges ; chacune a ses dépenses, ses appels de fonds, ses versements et ses factures, donc sa propre provision, comme les feuilles du
+  relevé de compte d'OREOLE. Chaque appel garde la consommation qui l'a fondé (base, arrêtée à la date de l'appel, même saisi après coup :
+  mois clos avant cette date, versements et règlements reçus jusqu'à elle) : historique de la demande, graphique de l'onglet Fonds, lettre
+  d'appel, facture par entité et relevé des dépenses joint (migration production 0248).
+- Évolution du 2026-12-07 (dossier de référence OREOLE ASSURANCE\RAFAS, migration production 0249) : numéro de facture d'appel au modèle
+  d'OREOLE (« 03-REM-MUC/APPRORAFAS-026 »), annulation des appels et versements avec motif au lieu de la suppression, doubles saisies
+  refusées, honoraires prélevés ou non sur la provision, écarts appelé / versé / dépensé, alertes (dépassement, seuil, consommation
+  élevée, appel non versé), dépassement signalé à l'import d'un relevé (jamais bloqué : la convention ajuste la provision aux dépenses
+  réelles), report à nouveau de l'exercice précédent, relevé de compte joint au modèle d'OREOLE.
 - Fichiers du gestionnaire : effectifs et relevés de prestations (sante/rafas_lecture.py) ; analyse et contrôles (sante/rafas_analyse.py) ;
   rapport Word (sante/rafas_rapport.py).
 
@@ -31,6 +42,7 @@ from rest_framework.decorators import api_view, authentication_classes, parser_c
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from autorisations.journal import completer_audit
 from production.renouvellement import AUTHENTIFICATION
 
 from .rafas_analyse import Contexte, analyser, mois_entre, moins_un_an
@@ -139,6 +151,150 @@ def budget(colleges, taux_honoraires, taux_commission, familles=None):
     honoraires = (cotisations * Decimal(taux_honoraires or 0) / 100).quantize(Decimal("1"))
     commission = (cotisations * Decimal(taux_commission or 0) / 100).quantize(Decimal("1"))
     return {"Cotisations": int(cotisations), "Honoraires": int(honoraires), "Commission": int(commission), "Enveloppe": int(cotisations - honoraires - commission)}
+
+
+# ------------------------------------------------------------------ entités du groupe souscripteur (demande du 2026-12-07)
+def entite_college(libelle, souscripteur=""):
+    """Entité d'un collège : société du groupe lue dans son libellé « ENTITÉ - CATÉGORIE », comme les crée l'assistant de convention
+    (« EXAT AGRICULTURE - CADRES » -> EXAT AGRICULTURE) ; sans tiret, le souscripteur."""
+    morceaux = re.split(r"\s+-\s+", str(libelle or "").strip())
+    return " - ".join(morceaux[:-1]).strip() if len(morceaux) > 1 else str(souscripteur or "").strip()
+
+
+def liste_entites(colleges, souscripteur=""):
+    """Entités des collèges, dans leur ordre."""
+    vues = []
+    for c in colleges:
+        e = entite_college(c["libelle"], souscripteur)
+        if e and all(normaliser(e) != normaliser(x) for x in vues):
+            vues.append(e)
+    return vues
+
+
+def entite_connue(nom, entites):
+    """Nom de l'entité tel qu'il figure dans les collèges (comparaison sans accents ni casse), sinon None."""
+    cle = normaliser(nom)
+    return next((e for e in entites if normaliser(e) == cle), None) if cle else None
+
+
+def colonnes_entite(cursor):
+    """Migration production 0248 appliquée : entité et base des appels de fonds, entité des versements et des factures."""
+    cursor.execute("""SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lephare_rafas_appel'
+                      AND column_name = 'entite')""")
+    return cursor.fetchone()[0]
+
+
+def colonnes_annulation(cursor):
+    """Migration production 0249 appliquée : numéro de facture et annulation des appels, annulation des versements, honoraires prélevés
+    ou non sur la provision."""
+    cursor.execute("""SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public'
+                      AND ((table_name = 'lephare_rafas_appel' AND column_name IN ('annule', 'numero_facture'))
+                           OR (table_name = 'lephare_rafas_versement' AND column_name = 'annule')
+                           OR (table_name = 'lephare_rafas_honoraire' AND column_name = 'sur_fonds'))""")
+    return cursor.fetchone()[0] == 4
+
+
+# Numéro de la facture d'appel à provision, comme ceux d'OREOLE : « 03-REM-MUC/APPRORAFAS-026 » (EXAT AGRICULTURE, 3e appel de l'exercice
+# 2026), « 02-RAF-CSM/APPRORAFAS-025 » (CLUB SAINT MICHEL, 2e appel de 2025) : rang de l'appel de l'entité dans l'exercice sur deux chiffres,
+# code de l'entité, année de début de l'exercice sur trois chiffres
+MOTIF_FACTURE = re.compile(r"^\s*\d+\s*-\s*(.+?)\s*/\s*APPRORAFAS\s*-\s*\d+\s*$", re.IGNORECASE)
+
+
+def code_entite_facture(entite):
+    """Code d'une entité à défaut d'appel précédent numéroté : RAF- puis les initiales de ses trois premiers mots (CLUB SAINT MICHEL ->
+    RAF-CSM, comme la facture d'OREOLE), ou les trois premières lettres d'un nom plus court (EXAT AGRICULTURE -> RAF-EXA)."""
+    mots = [m for m in re.split(r"[^A-Z0-9]+", normaliser(entite)) if m]
+    if not mots:
+        return "RAF"
+    return f"RAF-{''.join(m[0] for m in mots[:3]) if len(mots) >= 3 else mots[0][:3]}"
+
+
+def numero_facture_appel(rang, code, annee):
+    return f"{int(rang):02d}-{str(code).strip().upper()}/APPRORAFAS-{int(annee) % 1000:03d}"
+
+
+def facture_proposee(cursor, idconvention, annee, entite, rang):
+    """Numéro de facture du prochain appel d'une entité : code repris de son dernier appel numéroté, toutes périodes de la convention
+    (« REM-MUC » pour EXAT AGRICULTURE chez OREOLE), sinon code_entite_facture."""
+    precedents = _lignes(cursor, """SELECT a.numero_facture, a.entite FROM lephare_rafas_appel a JOIN lephare_rafas_exercice e ON e.idexercice = a.idexercice
+                                    WHERE e.idconvention = %s AND a.numero_facture <> '' ORDER BY a.date_appel DESC, a.idappel DESC""", [idconvention])
+    cle = normaliser(entite)
+    code = next((m.group(1) for p in precedents if normaliser(p["entite"]) == cle for m in [MOTIF_FACTURE.match(p["numero_facture"])] if m), None)
+    return numero_facture_appel(rang, code or code_entite_facture(entite), annee)
+
+
+def _fr(n):
+    return f"{int(round(n)):,}".replace(",", " ") + " F"
+
+
+def alertes_fonds(r, jour, entite=None):
+    """Contrôles du fonds (convention RAFAS : la provision est ajustée selon les dépenses, aucune règle n'arrête les remboursements quand
+    elle est épuisée ; le dépassement est donc signalé, jamais bloqué) :
+    - dépassement : provision disponible négative, dépenses remboursées au-delà des fonds reçus ;
+    - seuil d'alerte de l'exercice : provision sous le nombre de mois de dépenses au rythme moyen fixé par l'exercice ;
+    - consommation élevée : dépenses du dernier mois connu au-dessus du budget mensuel des sinistres (enveloppe de la convention / mois de
+      l'exercice), et projection à l'échéance au-delà de l'enveloppe ;
+    - appel de fonds non versé après sa date limite."""
+    alertes = []
+    nom = f"{entite} : " if entite else ""
+
+    def ajouter(code, niveau, titre, texte):
+        alertes.append({"Code": code, "Niveau": niveau, "Titre": titre, "Texte": f"{nom}{texte}", "Entite": entite or ""})
+
+    if r["Solde"] < 0:
+        ajouter("DEPASSEMENT", "critique", "Dépassement des fonds reçus",
+                f"les dépenses remboursées ({_fr(r['Depenses'])}) dépassent de {_fr(-r['Solde'])} la provision reçue "
+                f"({_fr(r['Versements'])}{' moins les honoraires prélevés' if sum(r['HonorairesPreleves'].values()) else ''}).")
+    elif r["Seuil"] is not None and r["Solde"] < r["Seuil"]:
+        ajouter("SEUIL", "attention", "Provision sous le seuil d'alerte",
+                f"{_fr(r['Solde'])} disponibles, moins de {r['Exercice']['seuil_alerte_mois']} mois de dépenses au rythme moyen ({_fr(r['Rythme'])}).")
+    enveloppe = r["Budget"]["Enveloppe"]
+    mensuel = enveloppe / max(len(r["Mensuel"]), 1) if enveloppe else None
+    dernier = next((m for m in reversed(r["Mensuel"]) if m["Depenses"] is not None), None)
+    if mensuel and dernier and dernier["Depenses"] > mensuel:
+        ajouter("MOIS_ELEVE", "attention", "Consommation élevée",
+                f"{dernier['Libelle']} : {_fr(dernier['Depenses'])} remboursés, au-dessus du budget mensuel des sinistres ({_fr(mensuel)}).")
+    if r["Projection"] and enveloppe and r["Projection"] > enveloppe:
+        ajouter("PROJECTION", "attention", "Enveloppe dépassée au rythme actuel",
+                f"projection à l'échéance {_fr(r['Projection'])} pour une enveloppe des sinistres de {_fr(enveloppe)}.")
+    for a in r["Appels"]:
+        if a["reste"] > 0 and a.get("date_limite") and a["date_limite"] < jour:
+            ajouter("APPEL_EN_RETARD", "attention", "Appel de fonds non versé",
+                    f"{a.get('numero_facture') or a['numero']} : {_fr(a['reste'])} restent à verser depuis le {a['date_limite'].strftime('%d/%m/%Y')}.")
+    return alertes
+
+
+def historique_fonds(mois, par_mois, appels, versements, honoraires, jour):
+    """Historique mois par mois de l'exercice : dépenses du mois et cumulées (jusqu'au dernier mois connu du gestionnaire), appels de fonds,
+    versements et honoraires réglés cumulés, provision disponible en fin de mois (versements - dépenses - honoraires réglés), appels émis
+    dans le mois. Arrêté au mois en cours ou au dernier mouvement ; une date hors de l'exercice compte au premier ou au dernier mois."""
+    def rang(d):
+        m = dt.date(d.year, d.month, 1)
+        return 0 if m < mois[0] else len(mois) - 1 if m > mois[-1] else mois.index(m)
+    connus = [i for i, m in enumerate(mois) if m in par_mois]
+    dernier_depense = connus[-1] if connus else -1
+    bornes = [dernier_depense] + [rang(a["date_appel"]) for a in appels] + [rang(v["date_versement"]) for v in versements]
+    bornes += [rang(h["date_paiement"]) for h in honoraires if h["date_paiement"]]
+    if jour >= mois[0]:
+        bornes.append(rang(jour))
+    dernier = max(bornes)
+    serie, depenses, appele, verse, regle = [], 0, 0, 0, 0
+    for i, m in enumerate(mois):
+        if i > dernier:
+            serie.append({"Mois": m.isoformat(), "Libelle": libelle_mois(m), "LibelleCourt": libelle_mois(m, court=True), "DepensesMois": None,
+                          "Depenses": None, "Appele": None, "Verse": None, "HonorairesRegles": None, "Provision": None, "Appels": []})
+            continue
+        depenses += (par_mois.get(m) or {}).get("Depenses", 0) if i <= dernier_depense else 0
+        du_mois = [a for a in appels if rang(a["date_appel"]) == i]
+        appele += sum(int(a["montant"]) for a in du_mois)
+        verse += sum(int(v["montant"]) for v in versements if rang(v["date_versement"]) == i)
+        regle += sum(int(h["montant"]) for h in honoraires if h["date_paiement"] and rang(h["date_paiement"]) == i)
+        serie.append({"Mois": m.isoformat(), "Libelle": libelle_mois(m), "LibelleCourt": libelle_mois(m, court=True),
+                      "DepensesMois": (par_mois.get(m) or {}).get("Depenses", 0) if i <= dernier_depense else None,
+                      "Depenses": depenses if i <= dernier_depense else None, "Appele": appele, "Verse": verse, "HonorairesRegles": regle,
+                      "Provision": verse - depenses - regle, "Appels": [{"Numero": a["numero"], "Montant": int(a["montant"]), "Entite": a.get("entite") or ""}
+                                                                          for a in du_mois]})
+    return serie
 
 
 # ------------------------------------------------------------------ incorporations et retraits (demande du 2026-11-20)
@@ -475,31 +631,119 @@ def _prestations(cursor, idconvention, du, au, champs=None):
     return lignes
 
 
-def _depenses_par_mois(cursor, idconvention, du, au):
-    return {l["mois"]: {"Depenses": int(l["d"] or 0), "Actes": l["n"], "Reclame": int(l["r"] or 0)} for l in _lignes(cursor, """
+def _depenses_par_mois(cursor, idconvention, du, au, codes=None):
+    """Dépenses remboursées par mois ; codes : collèges du gestionnaire retenus (une entité), None pour toute la convention."""
+    if codes is not None and not codes:
+        return {}
+    filtre, params = ("AND code_college = ANY(%s)", [list(codes)]) if codes is not None else ("", [])
+    return {l["mois"]: {"Depenses": int(l["d"] or 0), "Actes": l["n"], "Reclame": int(l["r"] or 0)} for l in _lignes(cursor, f"""
         SELECT mois, SUM(rembourse) AS d, SUM(reclame) AS r, COUNT(*) AS n FROM lephare_rafas_prestation
-        WHERE idconvention = %s AND mois BETWEEN %s AND %s GROUP BY mois""", [idconvention, du, au])}
+        WHERE idconvention = %s AND mois BETWEEN %s AND %s {filtre} GROUP BY mois""", [idconvention, du, au] + params)}
 
 
-def _finances(cursor, exercice):
-    appels = _lignes(cursor, """SELECT a.*, COALESCE((SELECT SUM(v.montant) FROM lephare_rafas_versement v WHERE v.idappel = a.idappel), 0) AS verse
-                                FROM lephare_rafas_appel a WHERE a.idexercice = %s ORDER BY a.date_appel, a.idappel""", [exercice["idexercice"]])
-    versements = _lignes(cursor, """SELECT v.*, a.numero AS numero_appel FROM lephare_rafas_versement v LEFT JOIN lephare_rafas_appel a ON a.idappel = v.idappel
-                                    WHERE v.idexercice = %s ORDER BY v.date_versement, v.idversement""", [exercice["idexercice"]])
+def _finances(cursor, exercice, entite=None):
+    """Appels de fonds (versé, dernier versement), versements et factures de l'exercice ; entite : ceux de cette entité seulement (un
+    versement rattaché à un appel suit l'entité de l'appel). Appels et versements annulés (migration 0249) : à part, hors de tout calcul ;
+    rang de chaque appel parmi ceux de son entité (1er, 2e appel de fonds de l'exercice)."""
+    avec = colonnes_entite(cursor)
+    annulation = colonnes_annulation(cursor)
+    actif = " AND NOT v.annule" if annulation else ""
+    appels = _lignes(cursor, f"""SELECT a.*, COALESCE((SELECT SUM(v.montant) FROM lephare_rafas_versement v WHERE v.idappel = a.idappel{actif}), 0) AS verse,
+                                       (SELECT MAX(v.date_versement) FROM lephare_rafas_versement v WHERE v.idappel = a.idappel{actif}) AS dernier_versement
+                                 FROM lephare_rafas_appel a WHERE a.idexercice = %s ORDER BY a.date_appel, a.idappel""", [exercice["idexercice"]])
+    versements = _lignes(cursor, f"""SELECT v.*, a.numero AS numero_appel{", a.numero_facture AS facture_appel" if annulation else ""}
+                                            {", COALESCE(NULLIF(a.entite, ''), v.entite) AS entite_versement" if avec else ""}
+                                     FROM lephare_rafas_versement v LEFT JOIN lephare_rafas_appel a ON a.idappel = v.idappel
+                                     WHERE v.idexercice = %s ORDER BY v.date_versement, v.idversement""", [exercice["idexercice"]])
     honoraires = _lignes(cursor, "SELECT * FROM lephare_rafas_honoraire WHERE idexercice = %s ORDER BY date_emission, idhonoraire", [exercice["idexercice"]])
-    return appels, versements, honoraires
+    for a in appels:
+        if avec:
+            a["base"] = a["base"] if isinstance(a["base"], dict) else json.loads(a["base"] or "{}")
+        a.setdefault("annule", False)
+        a.setdefault("numero_facture", "")
+    for v in versements:
+        if avec:
+            v["entite"] = v.pop("entite_versement")
+        v.setdefault("annule", False)
+    for h in honoraires:
+        h.setdefault("sur_fonds", True)
+    if entite is not None and avec:
+        cle = normaliser(entite)
+        appels = [a for a in appels if normaliser(a["entite"]) == cle]
+        versements = [v for v in versements if normaliser(v["entite"]) == cle]
+        honoraires = [h for h in honoraires if normaliser(h["entite"]) == cle]
+    annules = {"Appels": [a for a in appels if a["annule"]], "Versements": [v for v in versements if v["annule"]]}
+    appels = [a for a in appels if not a["annule"]]
+    versements = [v for v in versements if not v["annule"]]
+    rangs = Counter()
+    for a in appels:
+        rangs[normaliser(a.get("entite"))] += 1
+        a["rang"] = rangs[normaliser(a.get("entite"))]
+    return appels, versements, honoraires, annules
 
 
-def situation_fonds(cursor, convention, exercice, liens=None, jour=None):
-    """Fonds d'un exercice : budget (convention et effectif réel), dépenses mensuelles, versements, honoraires, solde, alerte et appel conseillé."""
+def _depenses_par_college(cursor, idconvention, mois, codes_gestionnaire, liens, colleges, souscripteur, avant=None):
+    """Dépenses remboursées de chaque collège de la convention, mois par mois sur l'exercice (relevé de compte d'OREOLE : CADRES, AM/O) ;
+    avant : mois clos avant cette date seulement (relevé joint à un appel de fonds). Collèges du gestionnaire non rattachés : une ligne à part."""
+    filtre, params = ("AND code_college = ANY(%s)", [list(codes_gestionnaire)]) if codes_gestionnaire is not None else ("", [])
+    if codes_gestionnaire is not None and not codes_gestionnaire:
+        return []
+    lignes = _lignes(cursor, f"""SELECT mois, code_college, SUM(rembourse) AS d FROM lephare_rafas_prestation
+                                 WHERE idconvention = %s AND mois BETWEEN %s AND %s {filtre} GROUP BY mois, code_college""",
+                     [idconvention, mois[0], mois[-1]] + params)
+    par = defaultdict(lambda: defaultdict(int))
+    for l in lignes:
+        if avant and l["mois"] >= dt.date(avant.year, avant.month, 1):
+            continue
+        par[(liens.get(l["code_college"]) or {}).get("college") or ""][l["mois"]] += int(l["d"] or 0)
+    resultat = []
+    for c in colleges + [{"code": "", "libelle": "Collèges du gestionnaire non rattachés"}]:
+        if c["code"] == "" and not par.get(""):
+            continue
+        valeurs = par.get(c["code"], {})
+        e = entite_college(c["libelle"], souscripteur)
+        libelle = c["libelle"][len(e):].lstrip(" -") if c["code"] and normaliser(c["libelle"]).startswith(normaliser(e)) and len(c["libelle"]) > len(e) else c["libelle"]
+        resultat.append({"Libelle": libelle, "Mois": [{"Mois": m, "Depenses": valeurs.get(m)} for m in mois], "Total": sum(valeurs.values())})
+    return resultat
+
+
+def situation_fonds(cursor, convention, exercice, liens=None, jour=None, entite=None, arrete=False, detail=True):
+    """Fonds d'un exercice : budget (convention et effectif réel), dépenses mensuelles, versements, honoraires, solde, alerte et appel conseillé ;
+    entite : fonds d'une entité du groupe (ses collèges et leurs dépenses, ses appels, versements et factures) ; arrete : situation arrêtée
+    au jour donné (base d'un appel de fonds, même saisi après coup) : dépenses des mois clos avant le mois du jour, appels, versements et
+    règlements datés au plus tard ce jour ; detail : fonds de chaque entité en plus (vue d'ensemble d'un groupe).
+    Provision disponible = versements - dépenses remboursées - honoraires prélevés sur la provision (factures sur_fonds réglées ; une
+    facture réglée à part par le souscripteur n'y touche pas, comme les honoraires et la commission EXAT 2026)."""
     jour = jour or dt.date.today()
     liens = liens if liens is not None else _liens(cursor, convention["idconvention"])
+    complet = exercice
+    entites = liste_entites(exercice["colleges"], convention["souscripteur"])
+    separables = len(entites) > 1 and colonnes_entite(cursor)
+    entite = entite if len(entites) > 1 else None
+    codes_gestionnaire = codes = None
+    if entite:
+        nom = entite_connue(entite, entites)
+        if not nom:
+            raise ErreurRafas(f"Entité inconnue sur cet exercice : {entite}.")
+        if not separables:
+            raise ErreurRafas("Séparer les entités demande la migration production 0248 (python manage.py migrate production).")
+        entite = nom
+        colleges = [c for c in exercice["colleges"] if normaliser(entite_college(c["libelle"], convention["souscripteur"])) == normaliser(nom)]
+        codes = {c["code"] for c in colleges}
+        exercice = {**exercice, "colleges": colleges, "budget": budget(colleges, exercice["taux_honoraires"], exercice["taux_commission"])}
+        codes_gestionnaire = [k for k, l in liens.items() if l["college"] in codes]
     mois = mois_entre(exercice["date_effet"], exercice["date_echeance"])
-    par_mois = _depenses_par_mois(cursor, convention["idconvention"], mois[0], mois[-1])
-    appels, versements, honoraires = _finances(cursor, exercice)
+    par_mois = _depenses_par_mois(cursor, convention["idconvention"], mois[0], mois[-1], codes_gestionnaire)
+    appels, versements, honoraires, annules = _finances(cursor, exercice, entite)
+    if arrete:
+        par_mois = {m: v for m, v in par_mois.items() if m < dt.date(jour.year, jour.month, 1)}
+        versements = [v for v in versements if v["date_versement"] <= jour]
+        appels = [{**a, "verse": sum(int(v["montant"]) for v in versements if v["idappel"] == a["idappel"])} for a in appels if a["date_appel"] <= jour]
+        honoraires = [{**h, "date_paiement": h["date_paiement"] if h["date_paiement"] and h["date_paiement"] <= jour else None}
+                      for h in honoraires if h["date_emission"] <= jour]
     familles, situation = _familles_reelles(cursor, convention["idconvention"], liens, jour)
     # Budget de la convention corrigé des incorporations et retraits de l'exercice : il remplace le budget initial dans les calculs
-    mouvements = _mouvements(cursor, exercice["idexercice"])
+    mouvements = [m for m in _mouvements(cursor, exercice["idexercice"]) if codes is None or m["code_college"] in codes]
     b_ajuste = budget_ajuste(exercice, mouvements)
     familles_apres = familles_ajustees(exercice["colleges"], mouvements)
     b_conv = b_ajuste or exercice["budget"]
@@ -510,14 +754,20 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None):
     verse = sum(int(v["montant"]) for v in versements)
     regle = {b: sum(int(h["montant"]) for h in honoraires if h["beneficiaire"] == b and h["date_paiement"]) for b in ("GESTIONNAIRE", "COURTIER")}
     emis = {b: sum(int(h["montant"]) for h in honoraires if h["beneficiaire"] == b) for b in ("GESTIONNAIRE", "COURTIER")}
-    solde = verse - depenses - regle["GESTIONNAIRE"] - regle["COURTIER"]
+    sur_fonds = [h for h in honoraires if h["sur_fonds"]]
+    preleve = {b: sum(int(h["montant"]) for h in sur_fonds if h["beneficiaire"] == b and h["date_paiement"]) for b in ("GESTIONNAIRE", "COURTIER")}
+    du_fonds = {b: sum(int(h["montant"]) for h in sur_fonds if h["beneficiaire"] == b) - preleve[b] for b in ("GESTIONNAIRE", "COURTIER")}
+    solde = verse - depenses - preleve["GESTIONNAIRE"] - preleve["COURTIER"]
     seuil = float(exercice["seuil_alerte_mois"] or 0) * rythme if rythme else None
+    # Appel conseillé : mois de provision au rythme des dépenses, moins le solde et ce que les appels déjà émis doivent encore apporter
+    en_attente = sum(max(0, int(a["montant"]) - int(a["verse"])) for a in appels)
     proposition = None
     if rythme:
-        manque = int(exercice["mois_provision"] or 0) * rythme - solde
+        manque = int(exercice["mois_provision"] or 0) * rythme - solde - en_attente
         proposition = int(-(-manque // 100000) * 100000) if manque > 0 else 0
     elif not versements:
-        proposition = int(round((b_reel or b_conv)["Cotisations"] * (exercice["mois_provision"] or 0) / 12, -5)) or None
+        brut = int(round((b_reel or b_conv)["Cotisations"] * (exercice["mois_provision"] or 0) / 12, -5))
+        proposition = max(0, brut - en_attente) if en_attente else (brut or None)
     mois_restants = len([m for m in mois if m > (avec[-1] if avec else dt.date(jour.year, jour.month, 1))])
     cumul, serie = 0, []
     for m in mois:
@@ -531,7 +781,10 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None):
     for _ in range(max(0, int(convention.get("preavis_mois") or 0) - 1)):
         preavis = dt.date(preavis.year, preavis.month, 1) - dt.timedelta(days=1)
     jours_exercice = (exercice["date_echeance"] - exercice["date_effet"]).days + 1
-    return {
+    resultat = {
+        "Entite": entite, "Entites": entites, "EntitesSeparables": separables, "DernierMois": avec[-1] if avec else None,
+        "Appele": sum(int(a["montant"]) for a in appels),
+        "Historique": historique_fonds(mois, par_mois, appels, versements, sur_fonds, jour),
         "Exercice": {k: exercice[k] for k in ("idexercice", "rang", "date_effet", "date_echeance", "taux_honoraires", "taux_commission", "mois_provision",
                                               "seuil_alerte_mois")},
         "JoursExercice": jours_exercice,
@@ -540,7 +793,7 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None):
                       "FamillesReelles": familles.get(c["code"], 0) if familles is not None else None,
                       "Budget": int(c["cotisation"]) * c["familles"],
                       "BudgetReel": int(c["cotisation"]) * familles.get(c["code"], 0) if familles is not None else None} for c in exercice["colleges"]],
-        "FamillesNonRattachees": familles.get("", 0) if familles else 0,
+        "FamillesNonRattachees": familles.get("", 0) if familles and not entite else 0,
         "SituationEffectif": situation["situation"] if situation else None,
         # Budget : convention après incorporations et retraits ; BudgetInitial : familles de la convention seules
         "Budget": b_conv, "BudgetInitial": exercice["budget"], "BudgetReel": b_reel,
@@ -556,13 +809,41 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None):
         "Mensuel": serie, "Depenses": depenses, "MoisAvecDonnees": len(avec), "Rythme": rythme,
         "Projection": rythme * len(mois) if rythme else None, "TauxEnveloppe": depenses / b_conv["Enveloppe"] if b_conv["Enveloppe"] else None,
         "TauxEnveloppeReel": depenses / b_reel["Enveloppe"] if b_reel and b_reel["Enveloppe"] else None,
-        "Versements": verse, "HonorairesRegles": regle, "HonorairesEmis": emis, "Solde": solde, "Seuil": seuil,
+        "Versements": verse, "HonorairesRegles": regle, "HonorairesEmis": emis, "HonorairesPreleves": preleve, "Solde": solde, "Seuil": seuil,
         "Alerte": bool(seuil is not None and solde < seuil) or (not versements and depenses > 0),
-        "AppelConseille": proposition, "MoisRestants": mois_restants,
-        "BesoinEcheance": max(0, int((rythme or 0) * mois_restants + (emis["GESTIONNAIRE"] - regle["GESTIONNAIRE"]) + (emis["COURTIER"] - regle["COURTIER"]) - solde)) if rythme else None,
+        "AppelConseille": proposition, "EnAttente": en_attente, "MoisRestants": mois_restants,
+        "BesoinEcheance": max(0, int((rythme or 0) * mois_restants + du_fonds["GESTIONNAIRE"] + du_fonds["COURTIER"] - solde)) if rythme else None,
         "Echeance": echeance, "Preavis": preavis, "JoursAvantEcheance": (echeance - jour).days, "JoursAvantPreavis": (preavis - jour).days,
         "Appels": [{**a, "reste": int(a["montant"]) - int(a["verse"])} for a in appels], "ListeVersements": versements, "Honoraires": honoraires,
+        "AppelsAnnules": annules["Appels"], "VersementsAnnules": annules["Versements"],
+        # Écarts suivis : appelé et pas encore versé, versé sans appel, provision reçue face aux dépenses ; part des fonds reçus consommée
+        "Ecarts": {"AppeleNonVerse": en_attente, "VerseHorsAppel": sum(int(v["montant"]) for v in versements if not v["idappel"]),
+                   "VerseMoinsDepense": verse - depenses, "AppeleMoinsDepense": sum(int(a["montant"]) for a in appels) - depenses},
+        "TauxConsommationFonds": depenses / verse if verse else None,
     }
+    resultat["Alertes"] = alertes_fonds(resultat, jour, entite)
+    if separables and not entite and detail:
+        # Fonds de chaque entité, comme les feuilles du relevé de compte d'OREOLE ; lignes sans entité (enregistrées avant la migration
+        # 0248) à affecter, sinon comptées seulement pour l'ensemble. Alertes de l'ensemble : celles de chaque entité, plus précises
+        resultat["ParEntite"] = [resume_entite(situation_fonds(cursor, convention, complet, liens, jour, e, arrete)) for e in entites]
+        resultat["Alertes"] = [x for e in resultat["ParEntite"] for x in e["Alertes"]]
+        resultat["DepensesNonRattachees"] = depenses - sum(x["Depenses"] for x in resultat["ParEntite"])
+        connues = {normaliser(e) for e in entites}
+        resultat["SansEntite"] = {"Appels": sum(1 for a in appels if normaliser(a["entite"]) not in connues),
+                                  "Versements": sum(1 for v in versements if normaliser(v["entite"]) not in connues),
+                                  "Honoraires": sum(1 for h in honoraires if normaliser(h["entite"]) not in connues)}
+    return resultat
+
+
+def resume_entite(s):
+    """Ligne du tableau des entités : budget, consommation, appels, versements, provision disponible et appel conseillé de l'entité."""
+    return {"Entite": s["Entite"], "Budget": s["Budget"], "BudgetReel": s["BudgetReel"], "Familles": sum(c["Familles"] for c in s["Colleges"]),
+            "FamillesApresMouvements": sum(c["FamillesApresMouvements"] for c in s["Colleges"]),
+            "FamillesReelles": sum(c["FamillesReelles"] or 0 for c in s["Colleges"]) if s["BudgetReel"] else None,
+            **{k: s[k] for k in ("Depenses", "MoisAvecDonnees", "DernierMois", "Rythme", "Projection", "TauxEnveloppe", "TauxEnveloppeReel", "Appele",
+                                 "Versements", "HonorairesRegles", "HonorairesEmis", "HonorairesPreleves", "Solde", "Seuil", "Alerte", "AppelConseille",
+                                 "EnAttente", "BesoinEcheance", "Ecarts", "TauxConsommationFonds", "Alertes")},
+            "NombreAppels": len(s["Appels"])}
 
 
 CONDITIONS = ("gestionnaire", "nature_risque", "taux_soins", "taux_hospitalisation", "territoire", "composition_famille", "enfants_max", "age_adulte",
@@ -983,8 +1264,10 @@ def importer(idconvention, contenu, nom, choix, user):
     operateur = _operateur(user)
     compte = {"Prestations": 0, "Remplacees": 0, "Rembourse": 0, "Beneficiaires": 0, "Effectifs": [], "Ecartees": 0}
     toutes = [x for f in sinistres + effectifs for x in f["Lignes"]]
+    mois_importes = sorted({p["mois"] for f in sinistres for p in f["Lignes"] if p.get("mois")})
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("SELECT 1 FROM lephare_rafas_convention WHERE idconvention = %s FOR UPDATE", [idconvention])
+        avant = _soldes_exercices(cursor, convention, exercices, liens, mois_importes)
         if code and not convention["code_garant"]:
             cursor.execute("UPDATE lephare_rafas_convention SET code_garant = %s WHERE idconvention = %s", [code, idconvention])
         for l in _propositions_liens(_colleges_convention(exercices), liens, toutes):
@@ -1050,7 +1333,29 @@ def importer(idconvention, contenu, nom, choix, user):
         # imports de relevé dont toutes les lignes ont été remplacées : retirés de l'historique
         cursor.execute("""DELETE FROM lephare_rafas_import i WHERE i.idconvention = %s AND i.nature = 'SINISTRES'
                           AND NOT EXISTS (SELECT 1 FROM lephare_rafas_prestation p WHERE p.idimport = i.idimport)""", [idconvention])
+        # Consommations validées : la provision se recalcule ; un relevé qui la rend négative (ou la creuse) est signalé, jamais refusé
+        # (la convention ajuste la provision aux dépenses réelles : appel de fonds à émettre)
+        apres = _soldes_exercices(cursor, convention, exercices, _liens(cursor, idconvention), mois_importes)
+        compte["AlertesFonds"] = [{"Exercice": x["date_effet"], "Echeance": x["date_echeance"], "Entite": entite, "Avant": avant.get(cle, (x, 0, entite))[1],
+                                   "Apres": solde, "Depassement": -solde}
+                                  for cle, (x, solde, entite) in apres.items() if solde < 0 and solde < avant.get(cle, (x, 0, entite))[1]]
     return _json({**compte, "Convention": lire_convention(idconvention)})
+
+
+def _soldes_exercices(cursor, convention, exercices, liens, mois):
+    """Provision disponible des exercices qui contiennent l'un des mois : par entité quand le groupe en a plusieurs, sinon de la convention.
+    {(idexercice, entité): (exercice, solde, entité)}."""
+    soldes = {}
+    for x in exercices:
+        if not any(dt.date(x["date_effet"].year, x["date_effet"].month, 1) <= m <= x["date_echeance"] for m in mois):
+            continue
+        s = situation_fonds(cursor, convention, x, liens)
+        if s.get("ParEntite"):
+            for e in s["ParEntite"]:
+                soldes[(x["idexercice"], e["Entite"])] = (x, e["Solde"], e["Entite"])
+        else:
+            soldes[(x["idexercice"], "")] = (x, s["Solde"], s["Entite"] or "")
+    return soldes
 
 
 # ------------------------------------------------------------------ nouvelle convention d'après un fichier du gestionnaire
@@ -1375,10 +1680,44 @@ def fonds(idconvention, params):
         e = next((x for x in exercices if str(x["idexercice"]) == str(params.get("exercice"))), None) or exercice_du_jour(exercices, dt.date.today())
         if not e:
             raise ErreurRafas("Aucun exercice.")
-        resultat = situation_fonds(cursor, c, e)
-    resultat["Convention"] = {k: c[k] for k in ("idconvention", "souscripteur", "gestionnaire", "polices", "adresse", "representant", "code_garant")}
+        liens = _liens(cursor, idconvention)
+        resultat = situation_fonds(cursor, c, e, liens, entite=str(params.get("entite") or "").strip() or None)
+        noms = [resultat["Entite"]] if resultat["Entite"] else resultat["Entites"]
+        if colonnes_annulation(cursor):
+            # Numéro de facture proposé pour le prochain appel de chaque entité (modifiable à l'émission)
+            resultat["ProchainesFactures"] = {n: facture_proposee(cursor, idconvention, e["date_effet"].year, n, sum(
+                1 for a in resultat["Appels"] if normaliser(a.get("entite")) == normaliser(n)) + 1) for n in noms}
+        resultat["ReportANouveau"] = report_a_nouveau(cursor, c, exercices, e, liens, noms if resultat["EntitesSeparables"] else [None])
+    resultat["Convention"] = {k: c[k] for k in ("idconvention", "souscripteur", "gestionnaire", "polices", "adresse", "representant", "code_garant",
+                                                "composition_famille", "enfants_max")}
     resultat["ExercicesListe"] = [{"idexercice": x["idexercice"], "rang": x["rang"], "date_effet": x["date_effet"], "date_echeance": x["date_echeance"]} for x in exercices]
     return _json(resultat)
+
+
+def report_a_nouveau(cursor, convention, exercices, exercice, liens, entites):
+    """Solde de l'exercice précédent, par entité (None : toute la convention) : le « report à nouveau » du courrier du 1er appel de fonds
+    2026 d'OREOLE (dépenses consolidées de l'exercice écoulé face à la provision reçue, dépassement en faveur du cabinet). Information et
+    ligne de la lettre d'appel : il ne change pas la provision de l'exercice en cours ; un versement sur l'exercice précédent le solde."""
+    precedents = [x for x in exercices if x["date_effet"] < exercice["date_effet"]]
+    if not precedents:
+        return None
+    prec = precedents[-1]
+    connues = liste_entites(prec["colleges"], convention["souscripteur"])
+    if len(connues) <= 1 or entites == [None]:
+        cibles = [None]
+    else:
+        cibles = [n for n in (entite_connue(e, connues) for e in entites if e) if n]
+    lignes = []
+    for nom in cibles:
+        s = situation_fonds(cursor, convention, prec, liens, entite=nom, detail=False)
+        if not s["Versements"] and not s["Depenses"]:
+            continue
+        lignes.append({"Entite": nom or (connues[0] if len(connues) == 1 else ""), "Solde": s["Solde"], "Depenses": s["Depenses"], "Versements": s["Versements"],
+                       "HonorairesPreleves": sum(s["HonorairesPreleves"].values()), "MoisAvecDonnees": s["MoisAvecDonnees"], "DernierMois": s["DernierMois"]})
+    if not lignes:
+        return None
+    return {"Exercice": {k: prec[k] for k in ("idexercice", "rang", "date_effet", "date_echeance")}, "ParEntite": lignes,
+            "Solde": sum(l["Solde"] for l in lignes)}
 
 
 def _exercice_de(cursor, idexercice):
@@ -1396,24 +1735,171 @@ def _numero(cursor, table, prefixe, annee):
     return f"{motif}{((dernier or {}).get('n') or 0) + 1:03d}"
 
 
+def _entite_saisie(cursor, e, valeur, quoi):
+    """Entité d'un appel de fonds, d'un versement ou d'une facture de l'exercice e : obligatoire quand ses collèges relèvent de plusieurs
+    entités ; sinon l'entité unique."""
+    colleges = _lignes(cursor, "SELECT libelle FROM lephare_rafas_college WHERE idexercice = %s ORDER BY ordre, idcollege", [e["idexercice"]])
+    entites = liste_entites(colleges, e["souscripteur"])
+    if len(entites) <= 1:
+        return entites[0] if entites else ""
+    nom = entite_connue(valeur, entites)
+    if not nom:
+        raise ErreurRafas(f"Entité inconnue sur cet exercice : {valeur}." if str(valeur or "").strip() else f"Choisissez l'entité {quoi}.")
+    return nom
+
+
+def base_appel(s, jour, actes="", stock=None, stock_au=None, rang=None, report=None, colleges_mois=None):
+    """Consommation et situation du fonds sur lesquelles s'appuie un appel, gardées avec lui : historique de la demande, lettre d'appel,
+    facture (collèges et familles de l'entité) et relevé de compte joint, au modèle d'OREOLE : règlements (appels de fonds de l'entité,
+    encaissements et leur nature), dépenses de chaque collège mois par mois, provision disponible, coût moyen des dépenses mensuelles."""
+    b = s["BudgetReel"] or s["Budget"]
+    mois_appel = dt.date(jour.year, jour.month, 1).isoformat()
+    premier = next((m["Mois"] for m in s["Mensuel"] if m["Depenses"] is not None), None)
+    return _json({
+        "Actes": actes, "Rang": rang, "Depenses": s["Depenses"], "NombreActes": sum(m["Actes"] or 0 for m in s["Mensuel"]),
+        "MoisAvecDonnees": s["MoisAvecDonnees"], "PremierMois": premier, "DernierMois": s["DernierMois"],
+        "Rythme": round(s["Rythme"]) if s["Rythme"] else None, "Appele": s["Appele"], "EnAttente": s["EnAttente"],
+        # Honoraires prélevés sur la provision (réglés et sur_fonds), seuls retranchés de la provision disponible
+        "Versements": s["Versements"], "HonorairesRegles": sum(s["HonorairesPreleves"].values()), "Solde": s["Solde"],
+        "MoisProvision": s["Exercice"]["mois_provision"], "AppelConseille": s["AppelConseille"], "Cotisations": b["Cotisations"],
+        "Enveloppe": b["Enveloppe"], "TauxEnveloppe": s["TauxEnveloppeReel"] if s["BudgetReel"] else s["TauxEnveloppe"],
+        "FacturesEnStock": stock, "FacturesEnStockAu": stock_au, "Report": report,
+        "Colleges": [{"Libelle": c["Libelle"], "Cotisation": c["Cotisation"], "Familles": c["FamillesApresMouvements"]} for c in s["Colleges"]],
+        "Releve": [{k: h[k] for k in ("Mois", "Libelle", "DepensesMois", "Depenses", "Verse", "HonorairesRegles", "Provision")}
+                   for h in s["Historique"] if h["Mois"] <= mois_appel and h["Appele"] is not None],
+        "ReleveColleges": colleges_mois,
+        "Reglements": [{"Rang": a["rang"], "Numero": a["numero"], "NumeroFacture": a.get("numero_facture") or "", "DateAppel": a["date_appel"],
+                        "Entite": a.get("entite") or "", "Montant": int(a["montant"]), "Encaisse": int(a["verse"]),
+                        "Versements": [{"Date": v["date_versement"], "Mode": v["mode"], "Banque": v["banque"], "Reference": v["reference"],
+                                        "Montant": int(v["montant"])} for v in s["ListeVersements"] if v["idappel"] == a["idappel"]]}
+                       for a in s["Appels"]],
+    })
+
+
 def creer_appel(idexercice, d, user):
-    montant = _entier(d.get("montant"), "Montant", mini=1)
+    """Appel de fonds au souscripteur. Plusieurs entités : lignes [{entite, montant, actes}], un appel numéroté par entité, à la même date
+    (une seule lettre les présente, comme le courrier d'appel à provision d'OREOLE : entité, sinistres à payer, montant) ; factures en stock
+    à solder : une évaluation pour toute la lettre. Chaque appel garde sa base : consommation et situation du fonds de son entité à la date
+    de l'appel. Migration 0249 : lignes[].numero_facture (vide : proposé, unique parmi les appels non annulés), lignes[].report (report à
+    nouveau du dépassement de l'exercice précédent, ligne de la lettre comme au 1er appel 2026 d'OREOLE, hors du montant appelé) ; même
+    entité, même date et même montant qu'un appel non annulé : refusé (double saisie)."""
     jour = _date(d.get("date_appel")) or dt.date.today()
-    if not montant:
+    lignes = d.get("lignes") if isinstance(d.get("lignes"), list) and d.get("lignes") else [d]
+    demandes = []
+    for l in lignes:
+        montant = _entier(l.get("montant"), "Montant", mini=0)
+        if montant:
+            demandes.append((str(l.get("entite") or "").strip(), montant, str(l.get("actes") or "").strip()[:300],
+                             re.sub(r"\s+", "", str(l.get("numero_facture") or ""))[:60].upper(), str(l.get("report") or "").lower() in ("1", "true", "oui")))
+    if not demandes:
         raise ErreurRafas("Montant de l'appel de fonds obligatoire.")
+    stock = _entier(d.get("factures_stock"), "Factures en stock", mini=0) if d.get("factures_stock") not in (None, "") else None
+    stock_au = _date(d.get("factures_stock_au")) if stock else None
+    objet = str(d.get("objet") or "Provision pour dépenses de santé")[:200]
+    crees = []
     with transaction.atomic(), connection.cursor() as cursor:
         e = _exercice_de(cursor, idexercice)
-        numero = _numero(cursor, "lephare_rafas_appel", PREFIXES["APPEL"], jour.year)
-        cursor.execute("""INSERT INTO lephare_rafas_appel (idexercice, numero, date_appel, objet, montant, date_limite, observations, idoperateur)
-                          VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING idappel""",
-                       [idexercice, numero, jour, str(d.get("objet") or "Provision pour dépenses de santé")[:200], montant, _date(d.get("date_limite")),
-                        str(d.get("observations") or ""), getattr(user, "id", None)])
-        idappel = cursor.fetchone()[0]
-    return {"IdAppel": idappel, "Numero": numero, **fonds(e["idconvention"], {"exercice": idexercice})}
+        avec = colonnes_entite(cursor)
+        annulation = colonnes_annulation(cursor)
+        noms = [_entite_saisie(cursor, e, x[0], "de l'appel de fonds") if avec else "" for x in demandes]
+        if len({normaliser(n) for n in noms}) < len(noms):
+            raise ErreurRafas("Une entité figure deux fois dans l'appel de fonds." if avec else "Un seul montant par appel de fonds.")
+        if avec:
+            convention = _une(cursor, "SELECT * FROM lephare_rafas_convention WHERE idconvention = %s", [e["idconvention"]])
+            exercices = _exercices(cursor, e["idconvention"])
+            exercice = next(x for x in exercices if x["idexercice"] == e["idexercice"])
+            liens = _liens(cursor, e["idconvention"])
+            entites = liste_entites(exercice["colleges"], convention["souscripteur"])
+            separables = len(entites) > 1
+        actif = " AND NOT annule" if annulation else ""
+        for nom, (_n, montant, actes, facture, report) in zip(noms, demandes):
+            numero = _numero(cursor, "lephare_rafas_appel", PREFIXES["APPEL"], jour.year)
+            existants = _lignes(cursor, f"SELECT numero, montant, date_appel{', entite' if avec else ''} FROM lephare_rafas_appel WHERE idexercice = %s{actif}",
+                                [idexercice])
+            existants = [x for x in existants if not avec or normaliser(x["entite"]) == normaliser(nom)]
+            # Double saisie : même entité, même date, même montant
+            double = next((x for x in existants if x["date_appel"] == jour and int(x["montant"]) == montant), None)
+            if double:
+                raise ErreurRafas(f"L'appel {double['numero']}{f' de {nom}' if nom else ''} du {jour.strftime('%d/%m/%Y')} porte déjà sur {_fr(montant)} : "
+                                  "il n'est pas enregistré une seconde fois.")
+            valeurs = [idexercice, numero, jour, objet, montant, _date(d.get("date_limite")), str(d.get("observations") or ""), getattr(user, "id", None)]
+            if avec:
+                rang = len(existants) + 1
+                if annulation:
+                    facture = facture or facture_proposee(cursor, e["idconvention"], e["date_effet"].year, nom, rang)
+                    porte = _une(cursor, "SELECT numero FROM lephare_rafas_appel WHERE upper(numero_facture) = %s AND NOT annule", [facture.upper()])
+                    if porte:
+                        raise ErreurRafas(f"La facture n° {facture} est déjà celle de l'appel {porte['numero']} : changez le numéro.")
+                s = situation_fonds(cursor, convention, exercice, liens, jour, nom, arrete=True)
+                report_base = None
+                if report:
+                    r = report_a_nouveau(cursor, convention, exercices, exercice, liens, [nom] if separables else [None])
+                    ligne = next((x for x in (r or {}).get("ParEntite", []) if not separables or normaliser(x["Entite"]) == normaliser(nom)), None)
+                    if not ligne or ligne["Solde"] >= 0:
+                        raise ErreurRafas(f"Aucun dépassement de l'exercice précédent à reporter{f' pour {nom}' if nom else ''}.")
+                    report_base = {"Montant": -ligne["Solde"], "Depenses": ligne["Depenses"], "Versements": ligne["Versements"],
+                                   "HonorairesPreleves": ligne["HonorairesPreleves"], "MoisAvecDonnees": ligne["MoisAvecDonnees"],
+                                   "DernierMois": ligne["DernierMois"], "Du": r["Exercice"]["date_effet"], "Au": r["Exercice"]["date_echeance"],
+                                   "Mois": len(mois_entre(r["Exercice"]["date_effet"], r["Exercice"]["date_echeance"]))}
+                colleges = [c for c in exercice["colleges"] if not separables or normaliser(entite_college(c["libelle"], convention["souscripteur"])) == normaliser(nom)]
+                codes = {c["code"] for c in colleges}
+                gestion = [k for k, l in liens.items() if l["college"] in codes] if separables else None
+                mois = mois_entre(exercice["date_effet"], exercice["date_echeance"])
+                base = base_appel(s, jour, actes, stock, stock_au, rang, report_base,
+                                  _depenses_par_college(cursor, e["idconvention"], mois, gestion, liens, colleges, convention["souscripteur"], avant=jour))
+                base["NumeroFacture"] = facture if annulation else ""
+                base["Reglements"].append({"Rang": rang, "Numero": numero, "NumeroFacture": base["NumeroFacture"], "DateAppel": jour.isoformat(),
+                                           "Entite": nom, "Montant": montant, "Encaisse": 0, "Versements": []})
+                colonnes, extra = ("entite, base, numero_facture", [nom, json.dumps(base, ensure_ascii=False), facture]) if annulation \
+                    else ("entite, base", [nom, json.dumps(base, ensure_ascii=False)])
+                cursor.execute(f"""INSERT INTO lephare_rafas_appel (idexercice, numero, date_appel, objet, montant, date_limite, observations, idoperateur,
+                                   {colonnes}) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s::jsonb{', %s' if annulation else ''}) RETURNING idappel""",
+                               valeurs + extra)
+            else:
+                cursor.execute("""INSERT INTO lephare_rafas_appel (idexercice, numero, date_appel, objet, montant, date_limite, observations, idoperateur)
+                                  VALUES (%s, %s, %s, %s, %s, %s, %s, %s) RETURNING idappel""", valeurs)
+            crees.append({"IdAppel": cursor.fetchone()[0], "Numero": numero, "NumeroFacture": facture if avec and annulation else ""})
+    return {"IdAppel": crees[0]["IdAppel"], "Numero": crees[0]["Numero"], "Crees": crees, **fonds(e["idconvention"], {"exercice": idexercice})}
+
+
+TABLES_ENTITE = {"appel": ("lephare_rafas_appel", "idappel"), "versement": ("lephare_rafas_versement", "idversement"),
+                 "honoraire": ("lephare_rafas_honoraire", "idhonoraire")}
+
+
+def affecter_entite(nature, ident, d):
+    """Entité d'un appel de fonds, d'un versement ou d'une facture enregistré sans elle (avant la migration 0248) ; les versements d'un appel
+    suivent son entité."""
+    table, cle = TABLES_ENTITE[nature]
+    with transaction.atomic(), connection.cursor() as cursor:
+        if not colonnes_entite(cursor):
+            raise ErreurRafas("Séparer les entités demande la migration production 0248 (python manage.py migrate production).")
+        l = _une(cursor, f"SELECT * FROM {table} WHERE {cle} = %s", [ident])
+        if not l:
+            raise ErreurRafas("Ligne introuvable.")
+        if nature == "versement" and l["idappel"]:
+            raise ErreurRafas("Ce versement suit l'entité de son appel de fonds.")
+        e = _exercice_de(cursor, l["idexercice"])
+        nom = _entite_saisie(cursor, e, d.get("entite"), "à affecter")
+        cursor.execute(f"UPDATE {table} SET entite = %s WHERE {cle} = %s", [nom, ident])
+        if nature == "appel":
+            cursor.execute("UPDATE lephare_rafas_versement SET entite = %s WHERE idappel = %s", [nom, ident])
+    return fonds(e["idconvention"], {"exercice": l["idexercice"]})
+
+
+def instantane(table, cle, ident):
+    """Ligne telle qu'enregistrée, pour le journal d'audit (valeurs avant une annulation ou une suppression)."""
+    with connection.cursor() as cursor:
+        l = _une(cursor, f"SELECT * FROM {table} WHERE {cle} = %s", [ident])
+    if l and isinstance(l.get("base"), str):
+        l["base"] = json.loads(l["base"] or "{}")
+    return _json(l) if l else None
 
 
 def supprimer_appel(idappel):
+    """Avant la migration 0249 seulement : ensuite un appel de fonds s'annule avec un motif et reste dans l'historique."""
     with transaction.atomic(), connection.cursor() as cursor:
+        if colonnes_annulation(cursor):
+            raise ErreurRafas("Un appel de fonds ne se supprime pas : annulez-le avec un motif, il reste dans l'historique.")
         a = _une(cursor, "SELECT a.idexercice, e.idconvention FROM lephare_rafas_appel a JOIN lephare_rafas_exercice e ON e.idexercice = a.idexercice WHERE idappel = %s", [idappel])
         if not a:
             raise ErreurRafas("Appel de fonds introuvable.")
@@ -1421,6 +1907,50 @@ def supprimer_appel(idappel):
             raise ErreurRafas("Des versements sont rattachés à cet appel : supprimez-les d'abord.")
         cursor.execute("DELETE FROM lephare_rafas_appel WHERE idappel = %s", [idappel])
     return fonds(a["idconvention"], {"exercice": a["idexercice"]})
+
+
+def _motif_annulation(d):
+    motif = str(d.get("motif") or "").strip()
+    if len(motif) < 5:
+        raise ErreurRafas("Motif d'annulation obligatoire (5 caractères au moins).")
+    return motif[:500]
+
+
+def annuler_appel(idappel, d, user):
+    """Annulation d'un appel de fonds (migration 0249) : gardé avec son motif, sa date et son opérateur, hors des calculs du fonds ; son
+    numéro de facture redevient libre. Ses versements s'annulent d'abord."""
+    motif = _motif_annulation(d)
+    with transaction.atomic(), connection.cursor() as cursor:
+        if not colonnes_annulation(cursor):
+            raise ErreurRafas("L'annulation des appels de fonds demande la migration production 0249 (python manage.py migrate production).")
+        a = _une(cursor, """SELECT a.idexercice, a.annule, e.idconvention FROM lephare_rafas_appel a JOIN lephare_rafas_exercice e ON e.idexercice = a.idexercice
+                            WHERE a.idappel = %s FOR UPDATE OF a""", [idappel])
+        if not a:
+            raise ErreurRafas("Appel de fonds introuvable.")
+        if a["annule"]:
+            raise ErreurRafas("Cet appel de fonds est déjà annulé.")
+        if _une(cursor, "SELECT 1 AS x FROM lephare_rafas_versement WHERE idappel = %s AND NOT annule LIMIT 1", [idappel]):
+            raise ErreurRafas("Des versements sont rattachés à cet appel : annulez-les d'abord.")
+        cursor.execute("""UPDATE lephare_rafas_appel SET annule = true, motif_annulation = %s, date_annulation = now(), operateur_annulation = %s
+                          WHERE idappel = %s""", [motif, _operateur(user), idappel])
+    return fonds(a["idconvention"], {"exercice": a["idexercice"]})
+
+
+def annuler_versement(idversement, d, user):
+    """Annulation d'un versement (migration 0249) : gardé avec son motif, hors de la provision reçue ; l'appel qu'il réglait redevient dû."""
+    motif = _motif_annulation(d)
+    with transaction.atomic(), connection.cursor() as cursor:
+        if not colonnes_annulation(cursor):
+            raise ErreurRafas("L'annulation des versements demande la migration production 0249 (python manage.py migrate production).")
+        v = _une(cursor, """SELECT v.idexercice, v.annule, e.idconvention FROM lephare_rafas_versement v JOIN lephare_rafas_exercice e ON e.idexercice = v.idexercice
+                            WHERE v.idversement = %s FOR UPDATE OF v""", [idversement])
+        if not v:
+            raise ErreurRafas("Versement introuvable.")
+        if v["annule"]:
+            raise ErreurRafas("Ce versement est déjà annulé.")
+        cursor.execute("""UPDATE lephare_rafas_versement SET annule = true, motif_annulation = %s, date_annulation = now(), operateur_annulation = %s
+                          WHERE idversement = %s""", [motif, _operateur(user), idversement])
+    return fonds(v["idconvention"], {"exercice": v["idexercice"]})
 
 
 def creer_versement(idexercice, d, user):
@@ -1433,25 +1963,55 @@ def creer_versement(idexercice, d, user):
     mode = str(d.get("mode") or "VIREMENT").upper()
     if mode not in MODES:
         raise ErreurRafas("Mode de versement inconnu.")
+    reference = str(d.get("reference") or "").strip()[:60]
     with transaction.atomic(), connection.cursor() as cursor:
         e = _exercice_de(cursor, idexercice)
+        # Saisies simultanées du même versement : une à la fois par exercice
+        cursor.execute("SELECT 1 FROM lephare_rafas_exercice WHERE idexercice = %s FOR UPDATE", [idexercice])
+        avec = colonnes_entite(cursor)
+        annulation = colonnes_annulation(cursor)
+        actif = " AND NOT annule" if annulation else ""
         idappel = _entier(d.get("idappel"), "Appel", mini=1) if d.get("idappel") else None
+        entite = ""
         if idappel:
-            a = _une(cursor, """SELECT montant, COALESCE((SELECT SUM(montant) FROM lephare_rafas_versement WHERE idappel = %s), 0) AS verse
-                                FROM lephare_rafas_appel WHERE idappel = %s AND idexercice = %s""", [idappel, idappel, idexercice])
+            a = _une(cursor, f"""SELECT montant, COALESCE((SELECT SUM(montant) FROM lephare_rafas_versement WHERE idappel = %s{actif}), 0) AS verse
+                                 {", entite" if avec else ""}{", annule" if annulation else ""} FROM lephare_rafas_appel WHERE idappel = %s AND idexercice = %s""",
+                     [idappel, idappel, idexercice])
             if not a:
                 raise ErreurRafas("Appel de fonds introuvable dans cet exercice.")
+            if a.get("annule"):
+                raise ErreurRafas("Cet appel de fonds est annulé.")
             if montant > int(a["montant"]) - int(a["verse"]):
                 raise ErreurRafas(f"Le versement dépasse le reste à verser de l'appel ({int(a['montant']) - int(a['verse']):,} F).".replace(",", " "))
-        cursor.execute("""INSERT INTO lephare_rafas_versement (idexercice, idappel, date_versement, montant, mode, reference, banque, observations, idoperateur)
-                          VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                       [idexercice, idappel, jour, montant, mode, str(d.get("reference") or "")[:60], str(d.get("banque") or "")[:80],
-                        str(d.get("observations") or ""), getattr(user, "id", None)])
+            entite = a.get("entite") or ""
+        elif avec:
+            entite = _entite_saisie(cursor, e, d.get("entite"), "du versement")
+        # Double saisie : même entité payeuse (rattaché à un appel ou non), même date, même montant, même référence (ou même mode sans référence)
+        for x in _lignes(cursor, f"""SELECT v.date_versement, v.montant, v.mode, v.reference, v.idappel{", v.entite" if avec else ""}
+                                     FROM lephare_rafas_versement v WHERE v.idexercice = %s AND v.date_versement = %s AND v.montant = %s{actif}""",
+                         [idexercice, jour, montant]):
+            meme_origine = normaliser(x["entite"]) == normaliser(entite) if avec else True
+            meme_piece = normaliser(x["reference"]) == normaliser(reference) if (reference or x["reference"]) else x["mode"] == mode
+            if meme_origine and meme_piece:
+                raise ErreurRafas(f"Ce versement de {_fr(montant)} du {jour.strftime('%d/%m/%Y')} est déjà enregistré"
+                                  + (f", référence {reference} : il n'est pas compté deux fois." if reference else
+                                     " : il n'est pas compté deux fois. S'il s'agit d'un autre versement, indiquez sa référence."))
+        valeurs = [idexercice, idappel, jour, montant, mode, reference, str(d.get("banque") or "")[:80],
+                   str(d.get("observations") or ""), getattr(user, "id", None)]
+        if avec:
+            cursor.execute("""INSERT INTO lephare_rafas_versement (idexercice, idappel, date_versement, montant, mode, reference, banque, observations,
+                              idoperateur, entite) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", valeurs + [entite])
+        else:
+            cursor.execute("""INSERT INTO lephare_rafas_versement (idexercice, idappel, date_versement, montant, mode, reference, banque, observations,
+                              idoperateur) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""", valeurs)
     return fonds(e["idconvention"], {"exercice": idexercice})
 
 
 def supprimer_versement(idversement):
+    """Avant la migration 0249 seulement : ensuite un versement s'annule avec un motif et reste dans l'historique."""
     with transaction.atomic(), connection.cursor() as cursor:
+        if colonnes_annulation(cursor):
+            raise ErreurRafas("Un versement ne se supprime pas : annulez-le avec un motif, il reste dans l'historique.")
         v = _une(cursor, """SELECT v.idexercice, e.idconvention FROM lephare_rafas_versement v JOIN lephare_rafas_exercice e ON e.idexercice = v.idexercice
                             WHERE idversement = %s""", [idversement])
         if not v:
@@ -1471,13 +2031,33 @@ def creer_honoraire(idexercice, d, user):
     if montant is None:
         raise ErreurRafas("Montant obligatoire.")
     jour = _date(d.get("date_emission")) or dt.date.today()
+    # Prélevée sur la provision du souscripteur (par défaut, comme avant la migration 0249) ou facturée à part
+    sur_fonds = str(d.get("sur_fonds", True)).strip().lower() not in ("false", "0", "non", "none")
     with transaction.atomic(), connection.cursor() as cursor:
         e = _exercice_de(cursor, idexercice)
-        numero = str(d.get("numero") or "").strip()[:30] or _numero(cursor, "lephare_rafas_honoraire", PREFIXES[beneficiaire], jour.year)
-        cursor.execute("""INSERT INTO lephare_rafas_honoraire (idexercice, beneficiaire, numero, periode_du, periode_au, base, taux, montant, date_emission,
-                          observations, idoperateur) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
-                       [idexercice, beneficiaire, numero, du, au, _entier(d.get("base") or 0, "Base"), _decimal(d.get("taux") or 0, "Taux", Decimal(0), Decimal(100)),
-                        montant, jour, str(d.get("observations") or ""), getattr(user, "id", None)])
+        cursor.execute("SELECT 1 FROM lephare_rafas_exercice WHERE idexercice = %s FOR UPDATE", [idexercice])
+        avec = colonnes_entite(cursor)
+        entite = _entite_saisie(cursor, e, d.get("entite"), "de la facture") if avec else ""
+        saisi = str(d.get("numero") or "").strip()[:30]
+        # Double saisie : même numéro de facture, ou même bénéficiaire, période et montant pour la même entité
+        for x in _lignes(cursor, f"""SELECT numero, periode_du, periode_au, montant{", entite" if avec else ""} FROM lephare_rafas_honoraire
+                                     WHERE idexercice = %s AND beneficiaire = %s""", [idexercice, beneficiaire]):
+            if (saisi and normaliser(x["numero"]) == normaliser(saisi)) or (
+                    x["periode_du"] == du and x["periode_au"] == au and int(x["montant"]) == montant and (not avec or normaliser(x["entite"]) == normaliser(entite))):
+                raise ErreurRafas(f"Cette facture est déjà enregistrée : {x['numero']}.")
+        numero = saisi or _numero(cursor, "lephare_rafas_honoraire", PREFIXES[beneficiaire], jour.year)
+        valeurs = [idexercice, beneficiaire, numero, du, au, _entier(d.get("base") or 0, "Base"), _decimal(d.get("taux") or 0, "Taux", Decimal(0), Decimal(100)),
+                   montant, jour, str(d.get("observations") or ""), getattr(user, "id", None)]
+        if avec and colonnes_annulation(cursor):
+            cursor.execute("""INSERT INTO lephare_rafas_honoraire (idexercice, beneficiaire, numero, periode_du, periode_au, base, taux, montant,
+                              date_emission, observations, idoperateur, entite, sur_fonds) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""",
+                           valeurs + [entite, sur_fonds])
+        elif avec:
+            cursor.execute("""INSERT INTO lephare_rafas_honoraire (idexercice, beneficiaire, numero, periode_du, periode_au, base, taux, montant,
+                              date_emission, observations, idoperateur, entite) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", valeurs + [entite])
+        else:
+            cursor.execute("""INSERT INTO lephare_rafas_honoraire (idexercice, beneficiaire, numero, periode_du, periode_au, base, taux, montant,
+                              date_emission, observations, idoperateur) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", valeurs)
     return fonds(e["idconvention"], {"exercice": idexercice})
 
 
@@ -1496,7 +2076,15 @@ def regler_honoraire(idhonoraire, d):
             raise ErreurRafas("Mode de règlement inconnu.")
         cursor.execute("UPDATE lephare_rafas_honoraire SET date_paiement = %s, mode = %s, reference = %s WHERE idhonoraire = %s",
                        [jour, mode if jour else "", str(d.get("reference") or "")[:60] if jour else "", idhonoraire])
-    return fonds(h["idconvention"], {"exercice": h["idexercice"]})
+    r = fonds(h["idconvention"], {"exercice": h["idexercice"]})
+    # Règlement prélevé sur la provision qui la rend négative : signalé (la convention ne l'interdit pas), au journal par la réponse
+    facture = next((x for x in r["Honoraires"] if x["idhonoraire"] == int(idhonoraire)), None)
+    if jour and facture and facture.get("sur_fonds", True):
+        ligne = next((x for x in r.get("ParEntite") or [] if normaliser(x["Entite"]) == normaliser(facture.get("entite"))), None) or r
+        if ligne["Solde"] < 0:
+            nom = f" de {ligne['Entite']}" if ligne.get("Entite") else ""
+            r["Avertissement"] = f"Règlement prélevé sur la provision{nom} : dépassement de {_fr(-ligne['Solde'])}."
+    return r
 
 
 def supprimer_honoraire(idhonoraire):
@@ -1619,7 +2207,11 @@ def vue_import_analyse(request, idconvention):
 def vue_import(request, idconvention):
     def executer():
         contenu, nom = _fichier(request)
-        return importer(idconvention, contenu, nom, _choix(request), request.user)
+        r = importer(idconvention, contenu, nom, _choix(request), request.user)
+        if r.get("AlertesFonds"):
+            completer_audit(request, description="Import d'un relevé RAFAS - dépassement des fonds reçus : " + " ; ".join(
+                f"{a['Entite'] or 'convention'} {_fr(a['Apres'])}" for a in r["AlertesFonds"]))
+        return r
     return _reponse(executer, code=status.HTTP_201_CREATED)
 
 
@@ -1669,7 +2261,29 @@ def vue_appels(request, idexercice):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def vue_appel(request, idappel):
+    completer_audit(request, objet_type="rafas_appel", objet_id=str(idappel), avant=instantane("lephare_rafas_appel", "idappel", idappel))
     return _reponse(supprimer_appel, idappel)
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_annulation_appel(request, idappel):
+    """Annulation d'un appel de fonds avec motif (droit rafas.manage par la garde) ; journal : l'appel tel qu'il était."""
+    avant = instantane("lephare_rafas_appel", "idappel", idappel)
+    completer_audit(request, description=f"Annulation de l'appel de fonds RAFAS {(avant or {}).get('numero', idappel)}", objet_type="rafas_appel",
+                    objet_id=str(idappel), avant=avant)
+    return _reponse(annuler_appel, idappel, request.data, request.user)
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_annulation_versement(request, idversement):
+    """Annulation d'un versement avec motif (droit rafas.manage par la garde) ; journal : le versement tel qu'il était."""
+    completer_audit(request, description="Annulation d'un versement RAFAS", objet_type="rafas_versement", objet_id=str(idversement),
+                    avant=instantane("lephare_rafas_versement", "idversement", idversement))
+    return _reponse(annuler_versement, idversement, request.data, request.user)
 
 
 @api_view(["POST"])
@@ -1683,6 +2297,7 @@ def vue_versements(request, idexercice):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def vue_versement(request, idversement):
+    completer_audit(request, objet_type="rafas_versement", objet_id=str(idversement), avant=instantane("lephare_rafas_versement", "idversement", idversement))
     return _reponse(supprimer_versement, idversement)
 
 
@@ -1691,6 +2306,14 @@ def vue_versement(request, idversement):
 @permission_classes([permissions.IsAuthenticated])
 def vue_honoraires(request, idexercice):
     return _reponse(creer_honoraire, idexercice, request.data, request.user, code=status.HTTP_201_CREATED)
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_entite(request, nature, ident):
+    """Entité d'un appel de fonds, d'un versement ou d'une facture enregistré sans elle (droit rafas.manage par la garde)."""
+    return _reponse(affecter_entite, nature, ident, request.data)
 
 
 @api_view(["POST"])
@@ -1720,6 +2343,7 @@ def vue_annulation_mouvement(request, idmouvement):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def vue_honoraire(request, idhonoraire):
+    completer_audit(request, objet_type="rafas_honoraire", objet_id=str(idhonoraire), avant=instantane("lephare_rafas_honoraire", "idhonoraire", idhonoraire))
     if request.method == "DELETE":
         return _reponse(supprimer_honoraire, idhonoraire)
     return _reponse(regler_honoraire, idhonoraire, request.data)
