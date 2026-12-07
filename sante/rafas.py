@@ -107,6 +107,16 @@ def _date(v):
     return None
 
 
+def _date_saisie(v, nom):
+    """Date saisie : vide -> None ; illisible -> refus (jamais remplacée en silence par une autre date)."""
+    if v in (None, "") or (isinstance(v, str) and not v.strip()):
+        return None
+    jour = _date(v)
+    if not jour:
+        raise ErreurRafas(f"{nom} : date invalide (jj/mm/aaaa).")
+    return jour
+
+
 def _mois(v):
     """« 2026-06 », « 2026-06-15 » ou une date -> 1er du mois."""
     t = str(v or "").strip()
@@ -123,11 +133,16 @@ def _decimal(v, nom, mini=None, maxi=None):
     except Exception:
         raise ErreurRafas(f"{nom} : nombre attendu.")
     if d is not None and ((mini is not None and d < mini) or (maxi is not None and d > maxi)):
-        raise ErreurRafas(f"{nom} : valeur hors limites ({mini} à {maxi}).")
+        bornes = f"{mini} à {maxi}" if mini is not None and maxi is not None else (f"minimum {mini}" if mini is not None else f"maximum {maxi}")
+        raise ErreurRafas(f"{nom} : valeur hors limites ({bornes}).")
     return d
 
 
-def _entier(v, nom, mini=0, maxi=None):
+# Plafond des montants saisis (10 000 milliards de F) : en deçà des colonnes numeric(16, 0), un montant démesuré reçoit un message clair
+ENTIER_MAX = 10 ** 13
+
+
+def _entier(v, nom, mini=0, maxi=ENTIER_MAX):
     d = _decimal(v, nom, mini, maxi)
     return int(d) if d is not None else None
 
@@ -1783,7 +1798,8 @@ def creer_appel(idexercice, d, user):
     de l'appel. Migration 0249 : lignes[].numero_facture (vide : proposé, unique parmi les appels non annulés), lignes[].report (report à
     nouveau du dépassement de l'exercice précédent, ligne de la lettre comme au 1er appel 2026 d'OREOLE, hors du montant appelé) ; même
     entité, même date et même montant qu'un appel non annulé : refusé (double saisie)."""
-    jour = _date(d.get("date_appel")) or dt.date.today()
+    jour = _date_saisie(d.get("date_appel"), "Date de l'appel") or dt.date.today()
+    date_limite = _date_saisie(d.get("date_limite"), "Date limite")
     lignes = d.get("lignes") if isinstance(d.get("lignes"), list) and d.get("lignes") else [d]
     demandes = []
     for l in lignes:
@@ -1794,7 +1810,7 @@ def creer_appel(idexercice, d, user):
     if not demandes:
         raise ErreurRafas("Montant de l'appel de fonds obligatoire.")
     stock = _entier(d.get("factures_stock"), "Factures en stock", mini=0) if d.get("factures_stock") not in (None, "") else None
-    stock_au = _date(d.get("factures_stock_au")) if stock else None
+    stock_au = _date_saisie(d.get("factures_stock_au"), "Factures en stock au") if stock else None
     objet = str(d.get("objet") or "Provision pour dépenses de santé")[:200]
     crees = []
     with transaction.atomic(), connection.cursor() as cursor:
@@ -1822,7 +1838,7 @@ def creer_appel(idexercice, d, user):
             if double:
                 raise ErreurRafas(f"L'appel {double['numero']}{f' de {nom}' if nom else ''} du {jour.strftime('%d/%m/%Y')} porte déjà sur {_fr(montant)} : "
                                   "il n'est pas enregistré une seconde fois.")
-            valeurs = [idexercice, numero, jour, objet, montant, _date(d.get("date_limite")), str(d.get("observations") or ""), getattr(user, "id", None)]
+            valeurs = [idexercice, numero, jour, objet, montant, date_limite, str(d.get("observations") or ""), getattr(user, "id", None)]
             if avec:
                 rang = len(existants) + 1
                 if annulation:
@@ -1957,7 +1973,7 @@ def creer_versement(idexercice, d, user):
     montant = _entier(d.get("montant"), "Montant", mini=1)
     if not montant:
         raise ErreurRafas("Montant du versement obligatoire.")
-    jour = _date(d.get("date_versement"))
+    jour = _date_saisie(d.get("date_versement"), "Date du versement")
     if not jour:
         raise ErreurRafas("Date du versement obligatoire.")
     mode = str(d.get("mode") or "VIREMENT").upper()
@@ -2024,13 +2040,13 @@ def creer_honoraire(idexercice, d, user):
     beneficiaire = str(d.get("beneficiaire") or "").upper()
     if beneficiaire not in ("COURTIER", "GESTIONNAIRE"):
         raise ErreurRafas("Bénéficiaire : courtier ou gestionnaire.")
-    du, au = _date(d.get("periode_du")), _date(d.get("periode_au"))
+    du, au = _date_saisie(d.get("periode_du"), "Période du"), _date_saisie(d.get("periode_au"), "Période au")
     if not du or not au or au < du:
         raise ErreurRafas("Période de facturation invalide.")
     montant = _entier(d.get("montant"), "Montant", mini=0)
     if montant is None:
         raise ErreurRafas("Montant obligatoire.")
-    jour = _date(d.get("date_emission")) or dt.date.today()
+    jour = _date_saisie(d.get("date_emission"), "Date d'émission") or dt.date.today()
     # Prélevée sur la provision du souscripteur (par défaut, comme avant la migration 0249) ou facturée à part
     sur_fonds = str(d.get("sur_fonds", True)).strip().lower() not in ("false", "0", "non", "none")
     with transaction.atomic(), connection.cursor() as cursor:

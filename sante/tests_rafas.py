@@ -9,12 +9,12 @@ from decimal import Decimal as D
 from django.test import SimpleTestCase
 from openpyxl import Workbook
 
-from .rafas import (MOTIF_FACTURE, alertes_fonds, budget, budget_ajuste, code_college, code_entite_facture, colleges_proposes, entite_college,
+from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _date_saisie, _entier, alertes_fonds, budget, budget_ajuste, code_college, code_entite_facture, colleges_proposes, entite_college,
                     entite_connue, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement, mois_entre, nom_police,
                     numero_facture_appel, periode_proposee)
 from .rafas_analyse import Contexte, analyser, tranche
-from .rafas_lecture import (categorie_depuis_college, lire_classeur, mois_cloture, proposer_college, repartir_sinistres, situation_depuis_nom,
-                            zone_depuis_college)
+from .rafas_lecture import (ErreurRafas, categorie_depuis_college, lire_classeur, mois_cloture, proposer_college, repartir_sinistres,
+                            situation_depuis_nom, zone_depuis_college)
 
 ENTETE_SINISTRES = ["DateCloture", "Numero", "CodGar", "Garant", "Souscripteur", "idPolice", "Police", "codeCollege", "College", "MatriculeP", "Patient",
                     "Statut", "dateNaissance", "sexe", "MatriculeA", "Assure", "localitecentreExecutant", "centreExecutant", "LocalitecentrePrescripteur",
@@ -287,6 +287,28 @@ class EntitesEtHistoriqueDesAppels(SimpleTestCase):
         mois = mois_entre(dt.date(2027, 2, 1), dt.date(2028, 1, 31))
         h = historique_fonds(mois, {}, [], [], [], dt.date(2026, 12, 7))
         self.assertTrue(all(m["Appele"] is None for m in h))
+
+
+class SaisiesDuFonds(SimpleTestCase):
+    """Saisies des appels, versements et factures : une date illisible est refusée (jamais remplacée par la date du jour), un montant
+    démesuré reçoit un message clair (avant : erreur brute de la base, colonne numeric(16, 0))."""
+
+    def test_date_saisie(self):
+        self.assertIsNone(_date_saisie("", "Date"))
+        self.assertIsNone(_date_saisie(None, "Date"))
+        self.assertEqual(_date_saisie("01/12/2026", "Date"), dt.date(2026, 12, 1))
+        self.assertEqual(_date_saisie("2026-12-01", "Date"), dt.date(2026, 12, 1))
+        for illisible in ("2026-13-45", "demain", "31/02/2026"):
+            with self.assertRaisesMessage(ErreurRafas, "date invalide"):
+                _date_saisie(illisible, "Date de l'appel")
+
+    def test_montant_borne(self):
+        self.assertEqual(_entier("40 000 000", "Montant"), 40000000)
+        self.assertEqual(_entier(ENTIER_MAX, "Montant"), ENTIER_MAX)
+        with self.assertRaisesMessage(ErreurRafas, "Montant : valeur hors limites (0 à 10000000000000)."):
+            _entier("1" + "0" * 30, "Montant")
+        with self.assertRaisesMessage(ErreurRafas, "Montant : valeur hors limites (1 à 10000000000000)."):
+            _entier(-5, "Montant", mini=1)
 
 
 class FacturesEtControlesDuFonds(SimpleTestCase):
