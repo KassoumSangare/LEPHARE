@@ -49,6 +49,7 @@ from autorisations.journal import journaliser
 from production.renouvellement import AUTHENTIFICATION, _lignes
 
 from .consommations import OREOLE, SOURCE_SOUSCRIPTIONS, ErreurConsommation, _iso, _nombre, _reponse, lire_date, normaliser, sql_programme
+from .excel_resultats import Resultats
 from .oreole import CODE_PAR_OPTION, _sens_disponible
 
 ZERO = Decimal(0)
@@ -557,6 +558,25 @@ def _fusionner(ws, l1, c1, l2, c2, valeur, format_=None, fond=None, taille=11):
         ws.merge_cells(start_row=l1, start_column=c1, end_row=l2, end_column=c2)
 
 
+def _decimal(valeur):
+    if valeur is None:
+        return ZERO
+    return valeur if isinstance(valeur, Decimal) else Decimal(str(valeur))
+
+
+def _ecrire_formule(resultats, ws, ligne, colonne, formule, resultat, format_=None, fond=None):
+    """Formule du modèle OREOLE, enregistrée avec son résultat (excel_resultats : fichier lu sans recalcul, mode protégé)."""
+    cellule = _ecrire(ws, ligne, colonne, formule, format_, fond)
+    if resultats is not None:
+        resultats.noter(cellule, resultat)
+    return cellule
+
+
+def _texte_taux(taux):
+    """Résultat de formule_bareme pour un taux du barème : « 30% »."""
+    return f"{int(taux * 100)}%"
+
+
 def _option(valeur):
     return int(valeur) if str(valeur).isdigit() else valeur
 
@@ -582,7 +602,7 @@ def _mise_en_page(ws, colonnes, titre, nombre_colonnes):
     ws.sheet_properties.pageSetUpPr.fitToPage = True
 
 
-def _feuille_societe(ws, etat, arrete):
+def _feuille_societe(ws, etat, arrete, resultats=None):
     an = etat["Debut"].year if etat["Debut"] else arrete.year
     au, du = f"{arrete:%d/%m/%Y}", f"{etat['Debut']:%d-%m}" if etat["Debut"] else "01-01"
     colonnes = [("N°", 6, None), ("ASSURES", 36, None), ("NBRE BENE", 9, None), ("OPTION", 9, None), ("PRIME DE BASE", 14, None),
@@ -597,6 +617,7 @@ def _feuille_societe(ws, etat, arrete):
     lignes = etat["Lignes"] or [None]
     total = premiere + len(lignes)
     options = {l["Option"] for l in etat["Lignes"]}
+    somme = defaultdict(lambda: ZERO)  # résultats des totaux (SUM) par colonne
     for n, l in enumerate(lignes, 1):
         r = premiere + n - 1
         ws.row_dimensions[r].height = 22
@@ -608,6 +629,8 @@ def _feuille_societe(ws, etat, arrete):
         _ecrire(ws, r, 1, n)
         _ecrire(ws, r, 2, l["Assure"], fond="assure")
         _ecrire(ws, r, 3, l["Beneficiaires"])
+        somme[3] += _decimal(l["Beneficiaires"])
+        somme[10] += _decimal(l["Depenses"])
         if len(options) > 1 or len(lignes) == 1:
             _ecrire(ws, r, 4, _option(l["Option"]))
         if l["HorsContrat"]:
@@ -616,43 +639,59 @@ def _feuille_societe(ws, etat, arrete):
             _ecrire(ws, r, 10, l["Depenses"], MONTANT)
             _ecrire(ws, r, 20, HORS_CONTRAT)
             continue
+        # Résultats des formules de la ligne, calculés comme elles
+        prime = _decimal(l["PrimeBase"]) + _decimal(l["Majoration"])
+        sante = prime - _decimal(l["PartIA"]) - _decimal(l["PartAFA"])
+        periode = sante / DOUZE * _decimal(l["Mois"])
+        sp = _decimal(l["Depenses"]) / periode if periode > 0 else ZERO
+        montant = prime * _decimal(l["TauxCommercial"])
+        suivante = ZERO if l["Sortie"] else prime + montant
+        for colonne, valeur in ((5, l["PrimeBase"]), (6, l["Majoration"]), (7, prime), (8, sante), (9, periode), (14, montant), (19, suivante)):
+            somme[colonne] += _decimal(valeur)
         _ecrire(ws, r, 5, l["PrimeBase"], MONTANT)
         _ecrire(ws, r, 6, l["Majoration"], MONTANT)
-        _ecrire(ws, r, 7, f"=E{r}+F{r}", MONTANT)
+        _ecrire_formule(resultats, ws, r, 7, f"=E{r}+F{r}", prime, MONTANT)
         parts = "".join(f"-{_nombre_formule(x)}" for x in (l["PartIA"], l["PartAFA"]) if x)
-        _ecrire(ws, r, 8, f"=G{r}{parts}", MONTANT)
-        _ecrire(ws, r, 9, f"=H{r}/12*{_nombre_formule(l['Mois'])}", MONTANT)
+        _ecrire_formule(resultats, ws, r, 8, f"=G{r}{parts}", sante, MONTANT)
+        _ecrire_formule(resultats, ws, r, 9, f"=H{r}/12*{_nombre_formule(l['Mois'])}", periode, MONTANT)
         _ecrire(ws, r, 10, l["Depenses"], MONTANT)
-        _ecrire(ws, r, 11, f"=IF(I{r}>0,J{r}/I{r},0)", POURCENT)
-        _ecrire(ws, r, 12, formule_bareme(f"K{r}"))
+        _ecrire_formule(resultats, ws, r, 11, f"=IF(I{r}>0,J{r}/I{r},0)", sp, POURCENT)
+        _ecrire_formule(resultats, ws, r, 12, formule_bareme(f"K{r}"), _texte_taux(taux_bareme(sp)))
         _ecrire(ws, r, 13, l["TauxCommercial"], _taux_format(l["TauxCommercial"]))
-        _ecrire(ws, r, 14, f"=G{r}*M{r}", MONTANT)
-        _ecrire(ws, r, 19, 0 if l["Sortie"] else f"=G{r}+N{r}", MONTANT, fond="assure")
+        _ecrire_formule(resultats, ws, r, 14, f"=G{r}*M{r}", montant, MONTANT)
+        if l["Sortie"]:
+            _ecrire(ws, r, 19, 0, MONTANT, fond="assure")
+        else:
+            _ecrire_formule(resultats, ws, r, 19, f"=G{r}+N{r}", suivante, MONTANT, fond="assure")
         _ecrire(ws, r, 20, SORTIE if l["Sortie"] else None)
     derniere = total - 1
+    sp_total = somme[10] / somme[9] if somme[9] > 0 else ZERO
     if len(options) == 1 and len(lignes) > 1:
         _fusionner(ws, premiere, 4, derniere, 4, _option(next(iter(options))))
-    for colonne, formule, format_ in ((15, f"=H{total}", MONTANT), (16, f"=I{total}", MONTANT), (17, f"=J{total}", MONTANT),
-                                      (18, f"=IF(P{premiere}>0,Q{premiere}/P{premiere},0)", POURCENT)):
+    for colonne, formule, resultat, format_ in ((15, f"=H{total}", somme[8], MONTANT), (16, f"=I{total}", somme[9], MONTANT),
+                                                (17, f"=J{total}", somme[10], MONTANT),
+                                                (18, f"=IF(P{premiere}>0,Q{premiere}/P{premiere},0)", sp_total, POURCENT)):
         _fusionner(ws, premiere, colonne, derniere, colonne, formule, format_)
+        if resultats is not None:
+            resultats.noter(ws.cell(premiere, colonne), resultat)
     _fusionner(ws, total, 1, total, 2, "TOTAL")
     ws.row_dimensions[total].height = 24
-    _ecrire(ws, total, 3, f"=SUM(C{premiere}:C{derniere})")
+    _ecrire_formule(resultats, ws, total, 3, f"=SUM(C{premiere}:C{derniere})", somme[3])
     _ecrire(ws, total, 4, None)
     for colonne in (5, 6, 7, 8, 9, 10, 14, 19):
         lettre = get_column_letter(colonne)
-        _ecrire(ws, total, colonne, f"=SUM({lettre}{premiere}:{lettre}{derniere})", MONTANT)
-    _ecrire(ws, total, 11, f"=IF(I{total}>0,J{total}/I{total},0)", POURCENT)
+        _ecrire_formule(resultats, ws, total, colonne, f"=SUM({lettre}{premiere}:{lettre}{derniere})", somme[colonne], MONTANT)
+    _ecrire_formule(resultats, ws, total, 11, f"=IF(I{total}>0,J{total}/I{total},0)", sp_total, POURCENT)
     _ecrire(ws, total, 12, None)
     _ecrire(ws, total, 13, None)
-    _ecrire(ws, total, 15, f"=H{total}", MONTANT)
-    _ecrire(ws, total, 16, f"=I{total}", MONTANT)
-    _ecrire(ws, total, 17, f"=J{total}", MONTANT)
-    _ecrire(ws, total, 18, f"=IF(P{total}>0,Q{total}/P{total},0)", POURCENT)
+    _ecrire_formule(resultats, ws, total, 15, f"=H{total}", somme[8], MONTANT)
+    _ecrire_formule(resultats, ws, total, 16, f"=I{total}", somme[9], MONTANT)
+    _ecrire_formule(resultats, ws, total, 17, f"=J{total}", somme[10], MONTANT)
+    _ecrire_formule(resultats, ws, total, 18, f"=IF(P{total}>0,Q{total}/P{total},0)", sp_total, POURCENT)
     _ecrire(ws, total, 20, None)
 
 
-def _feuille_particulier(ws, etat, arrete):
+def _feuille_particulier(ws, etat, arrete, resultats=None):
     an = etat["Debut"].year if etat["Debut"] else arrete.year
     au = f"{arrete:%d/%m/%Y}"
     colonnes = [("N°", 6, None), ("ASSURES", 36, None), ("NBRE BENE", 10, None), ("OPTION", 9, None), (f"NOUVELLE PRIME {an}", 15, None),
@@ -662,25 +701,39 @@ def _feuille_particulier(ws, etat, arrete):
     _mise_en_page(ws, colonnes, f"ETAT DETAILLE DES CONSOMMATIONS AU {au} / {etat['Nom']}", len(colonnes))
     premiere = 4
     lignes = [l for l in etat["Lignes"] if not l["HorsContrat"]]
+    somme = defaultdict(lambda: ZERO)  # résultats des totaux (SUM) par colonne
     for n, l in enumerate(lignes, 1):
         r = premiere + n - 1
         ws.row_dimensions[r].height = 22
         parts = "".join(f"-{_nombre_formule(x)}" for x in (l["PartIA"], l["PartAFA"]) if x)
+        # Résultats des formules de la ligne, calculés comme elles
+        prime = _decimal(l["Prime"])
+        sante = prime - _decimal(l["PartIA"]) - _decimal(l["PartAFA"])
+        periode = sante / DOUZE * _decimal(l["Mois"])
+        sp = _decimal(l["Depenses"]) / periode if periode > 0 else ZERO
+        montant = prime * _decimal(l["TauxCommercial"])
+        suivante = ZERO if l["Sortie"] else prime + montant
+        for colonne, valeur in ((5, prime), (6, sante), (7, periode), (8, l["Depenses"]), (12, montant), (13, suivante)):
+            somme[colonne] += _decimal(valeur)
         valeurs = [(n, None, None), (l["Assure"], None, "assure"), (l["Beneficiaires"], None, None), (_option(l["Option"]), None, None),
-                   (l["Prime"], MONTANT, None), (f"=E{r}{parts}", MONTANT, None), (f"=F{r}/12*{_nombre_formule(l['Mois'])}", MONTANT, None),
-                   (l["Depenses"], MONTANT, None), (f"=IF(G{r}>0,H{r}/G{r},0)", POURCENT, None), (formule_bareme(f"I{r}"), None, None),
-                   (l["TauxCommercial"], _taux_format(l["TauxCommercial"]), None), (f"=E{r}*K{r}", MONTANT, None),
-                   (0 if l["Sortie"] else f"=E{r}+L{r}", MONTANT, "assure")]
+                   (l["Prime"], MONTANT, None), ((f"=E{r}{parts}", sante), MONTANT, None),
+                   ((f"=F{r}/12*{_nombre_formule(l['Mois'])}", periode), MONTANT, None), (l["Depenses"], MONTANT, None),
+                   ((f"=IF(G{r}>0,H{r}/G{r},0)", sp), POURCENT, None), ((formule_bareme(f"I{r}"), _texte_taux(taux_bareme(sp))), None, None),
+                   (l["TauxCommercial"], _taux_format(l["TauxCommercial"]), None), ((f"=E{r}*K{r}", montant), MONTANT, None),
+                   (0 if l["Sortie"] else (f"=E{r}+L{r}", suivante), MONTANT, "assure")]
         for colonne, (valeur, format_, fond) in enumerate(valeurs, 1):
-            _ecrire(ws, r, colonne, valeur, format_, fond)
+            if isinstance(valeur, tuple):
+                _ecrire_formule(resultats, ws, r, colonne, valeur[0], valeur[1], format_, fond)
+            else:
+                _ecrire(ws, r, colonne, valeur, format_, fond)
     total = premiere + max(len(lignes), 1)
     derniere = total - 1
     _fusionner(ws, total, 1, total, 4, "TOTAL")
     ws.row_dimensions[total].height = 24
     for colonne in (5, 6, 7, 8, 12, 13):
         lettre = get_column_letter(colonne)
-        _ecrire(ws, total, colonne, f"=SUM({lettre}{premiere}:{lettre}{derniere})", MONTANT)
-    _ecrire(ws, total, 9, f"=IF(G{total}>0,H{total}/G{total},0)", POURCENT)
+        _ecrire_formule(resultats, ws, total, colonne, f"=SUM({lettre}{premiere}:{lettre}{derniere})", somme[colonne], MONTANT)
+    _ecrire_formule(resultats, ws, total, 9, f"=IF(G{total}>0,H{total}/G{total},0)", somme[8] / somme[7] if somme[7] > 0 else ZERO, POURCENT)
     _ecrire(ws, total, 10, None)
     _ecrire(ws, total, 11, None)
 
@@ -719,15 +772,16 @@ def exporter(donnees):
     classeur = Workbook()
     for feuille in list(classeur.worksheets):
         classeur.remove(feuille)
-    pris = set()
+    pris, resultats = set(), Resultats()
     for e in choisis:
         appliquer(e, taux)
         ws = classeur.create_sheet(_nom_feuille(e["Nom"], pris))
-        (_feuille_particulier if e["Nature"] == PARTICULIER else _feuille_societe)(ws, e, arrete)
+        (_feuille_particulier if e["Nature"] == PARTICULIER else _feuille_societe)(ws, e, arrete, resultats)
     classeur.calculation.fullCalcOnLoad = True
     flux = io.BytesIO()
     classeur.save(flux)
-    return flux.getvalue(), _nom_fichier(arrete, choisis), {"Arrete": arrete, "Etats": len(choisis),
+    # Primes lisibles sans recalcul (mode protégé d'un fichier téléchargé depuis le serveur, aperçus)
+    return resultats.inscrire(flux.getvalue()), _nom_fichier(arrete, choisis), {"Arrete": arrete, "Etats": len(choisis),
                                                                                        "Familles": sum(len(e["Lignes"]) for e in choisis)}
 
 

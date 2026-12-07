@@ -30,7 +30,7 @@ export const ParametrageFlottePage = () => (
       icone={Truck}
       titre="Réductions flotte"
       description="Remise accordée automatiquement selon le nombre de véhicules d'un même devis flotte, par compagnie."
-      usage="Appliquée par le calcul des devis flotte (tranche du nombre de véhicules en vigueur à la date d'effet). Les devis déjà enregistrés gardent leur réduction."
+      usage="Appliquée à l'enregistrement des devis flotte (tranche du nombre de véhicules à la date d'effet), sur la prime nette des garanties hors RC, FGA et CEDEAO ; une prime imposée n'est pas réduite. Les devis déjà enregistrés gardent leurs primes."
     />
     <div className="glass-panel" style={{ padding: '1.25rem' }}>
       <TableBareme

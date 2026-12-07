@@ -268,7 +268,9 @@ const FORMULAIRE_GARANTIE_VIDE = {
 const CLE_SAISIE = '__saisie__';
 
 // Garanties personnalisées envoyées à /api/garantiesvehiculeflotte/ : une garantie décochée est
-// omise (le serveur additionne toutes les lignes d'un véhicule, acquises ou non)
+// omise (le serveur additionne toutes les lignes d'un véhicule, acquises ou non). Prime imposée
+// (saisie à la main dans « Garanties de l'offre », comme estImposee de la fenêtre) : gardée telle
+// quelle par le serveur, sans réduction flotte
 const listeGarantiesVehicule = (garanties) => garanties
   .filter((g) => g.acquise)
   .map((g) => ({
@@ -276,6 +278,8 @@ const listeGarantiesVehicule = (garanties) => garanties
     prime_annuelle: Math.round(Number(g.primeAnnuelle) || 0),
     prime_nette: Math.round(Number(g.primeNette) || 0),
     capital: g.is_new_garantie ? Number(g.capitalMontant) || 0 : null,
+    imposee: !g.is_new_garantie && !g.primeAvantRegle && g.primeNetteRef !== undefined
+      && (Number(g.primeNette) !== Number(g.primeNetteRef) || Number(g.primeAnnuelle) !== Number(g.primeAnnuelleRef)),
   }));
 
 // Date AAAA-MM-JJ affichée JJ/MM/AAAA
@@ -1489,6 +1493,11 @@ export const NewAutoQuotePage = () => {
   const [nomAssure, setNomAssure] = useState('');
   // Assuré différent du souscripteur (devis rouvert) ; null = l'assuré est le souscripteur
   const [assureId, setAssureId] = useState(null);
+  // Souscripteur retenu par l'utilisateur (devis rouvert, choix, création, recherche) : le premier client de la liste,
+  // proposé d'office, ne donne pas le BNS
+  const [souscripteurChoisi, setSouscripteurChoisi] = useState(false);
+  // BNS de l'assuré selon son ancienneté sans sinistre (GET /api/auto/bns/) : { Annee, LibelleAnnee, Taux, AuChoix, Bareme }
+  const [bnsInfo, setBnsInfo] = useState(null);
   const [telephoneClient, setTelephoneClient] = useState('+225 ');
   const [nomConducteur, setNomConducteur] = useState('');
   const [adresseConducteur, setAdresseConducteur] = useState('');
@@ -1506,6 +1515,40 @@ export const NewAutoQuotePage = () => {
   ]);
   const [enteteOrigine, setEnteteOrigine] = useState(null);
   const enteteModifiee = Boolean(enteteOrigine) && enteteOrigine !== enteteDevis;
+
+  // BNS selon l'ancienneté sans sinistre de l'assuré à la date d'effet (production/bns_auto.py) : barème en liste les
+  // premières années (choix de l'utilisateur), taux de l'année imposé ensuite. Sans souscripteur retenu (nouveau devis
+  // avant l'écran Client) : barème en liste.
+  const clientBns = souscripteurChoisi || step >= 4 ? Number(assureId || souscripteurId) || 0 : 0;
+  useEffect(() => {
+    let actif = true;
+    quoteApi.bnsAuto({ assure: clientBns, dateEffet })
+      .then((r) => { if (actif) setBnsInfo(r); })
+      .catch(() => { if (actif) setBnsInfo(null); });
+    return () => { actif = false; };
+  }, [clientBns, dateEffet]);
+  useEffect(() => {
+    if (!bnsInfo) return;
+    const taux = Number(bonusMalus) || 0;
+    if (!bnsInfo.AuChoix) {
+      if (taux !== Number(bnsInfo.Taux)) setBonusMalus(Number(bnsInfo.Taux));
+    } else if (!(bnsInfo.Bareme || []).some((l) => Number(l.Taux) === taux)) {
+      setBonusMalus(Number(bnsInfo.Taux));
+    }
+  }, [bnsInfo, bonusMalus]);
+  // Champ BNS (écrans Contrat et Client) : barème en liste les années au choix, taux de l'année sinon
+  const champBns = (style = {}) => (
+    <div className="form-group" style={style}>
+      <label className="form-label">{clientBns && bnsInfo ? `BNS : ${bnsInfo.LibelleAnnee} sans sinistre` : 'BNS'}</label>
+      {bnsInfo?.AuChoix ? (
+        <select className="form-control" value={String(Number(bonusMalus) || 0)} onChange={(e) => setBonusMalus(Number(e.target.value))}>
+          {(bnsInfo.Bareme || []).map((l) => <option key={l.Annee} value={String(Number(l.Taux))}>{l.Libelle}</option>)}
+        </select>
+      ) : (
+        <input type="text" className="form-control" readOnly value={`${String(Number(bonusMalus) || 0).replace('.', ',')} %`} />
+      )}
+    </div>
+  );
 
   // NSIA tarifie les véhicules de tourisme des sociétés en catégorie 212 (RC majorée de 5 %)
   const souscripteurSelectionne = clients.find((c) => String(c.id) === String(souscripteurId));
@@ -1606,6 +1649,7 @@ export const NewAutoQuotePage = () => {
     searchSouscripteur: [searchSouscripteur, setSearchSouscripteur],
     nomAssure: [nomAssure, setNomAssure],
     assureId: [assureId, setAssureId],
+    souscripteurChoisi: [souscripteurChoisi, setSouscripteurChoisi],
     telephoneClient: [telephoneClient, setTelephoneClient],
     nomConducteur: [nomConducteur, setNomConducteur],
     adresseConducteur: [adresseConducteur, setAdresseConducteur],
@@ -1895,6 +1939,7 @@ export const NewAutoQuotePage = () => {
         const client = clients.find((c) => String(c.id) === String(idClientDevis));
         if (client) {
           setSouscripteurId(client.id);
+          setSouscripteurChoisi(true);
           setSearchSouscripteur(client.nomcomplet || '');
           setTelephoneClient(client.telephone || '+225 ');
         }
@@ -2214,6 +2259,7 @@ export const NewAutoQuotePage = () => {
   useEffect(() => {
     if (!clients.length || clientsProposes.some((c) => String(c.id) === String(souscripteurId))) return;
     setSouscripteurId(clientsProposes[0]?.id ?? null);
+    if (searchSouscripteur.trim()) setSouscripteurChoisi(true);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [clientsProposes]);
 
@@ -3129,7 +3175,7 @@ export const NewAutoQuotePage = () => {
             )}
           </div>
 
-          {/* Ligne 2 : (Carrosseries si MONO) | Reduction commerciale (* requis) | Bonus malus (* requis) | Terme du contrat */}
+          {/* Ligne 2 : (Carrosseries si MONO) | Reduction commerciale (* requis) | BNS | Terme du contrat */}
           <div className="responsive-form-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
             {typeContrat === 'MONO' && (
               <div className="form-group">
@@ -3172,17 +3218,7 @@ export const NewAutoQuotePage = () => {
               />
             </div>
 
-            <div className="form-group">
-              <label className="form-label">Bonus / Malus (%)</label>
-              <input
-                type="number"
-                min="-50"
-                max="100"
-                className="form-control"
-                value={bonusMalus}
-                onChange={(e) => setBonusMalus(e.target.value)}
-              />
-            </div>
+            {champBns()}
 
             <div className="form-group">
               <label className="form-label">Terme du contrat</label>
@@ -4715,7 +4751,10 @@ export const NewAutoQuotePage = () => {
                 <select
                   className="form-control"
                   value={souscripteurId ?? ''}
-                  onChange={(e) => setSouscripteurId(parseInt(e.target.value))}
+                  onChange={(e) => {
+                    setSouscripteurId(parseInt(e.target.value));
+                    setSouscripteurChoisi(true);
+                  }}
                   style={{ flex: 1 }}
                 >
                   {clientsProposes.map((c) => (
@@ -4762,6 +4801,7 @@ export const NewAutoQuotePage = () => {
                   </button>
                 </div>
               )}
+              {champBns({ marginTop: '0.75rem' })}
             </div>
 
             <div className="form-group">
@@ -5155,6 +5195,7 @@ export const NewAutoQuotePage = () => {
         onClientCreated={(newClient) => {
           setClients((prev) => [newClient, ...prev]);
           setSouscripteurId(newClient.id || newClient.IdClient);
+          setSouscripteurChoisi(true);
           setSearchSouscripteur(newClient.nomcomplet || '');
           setTelephoneClient(newClient.telephone || newClient.mobile || '+225 ');
           setNomAssure(newClient.nomcomplet || '');

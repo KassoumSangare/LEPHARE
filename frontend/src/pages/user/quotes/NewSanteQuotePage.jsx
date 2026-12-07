@@ -86,6 +86,8 @@ const COLONNES_IMPORT = 'Nom, Prenoms, NumeroCNI, DateNaissance, NumeroCMU, Sexe
 // Offre commerciale SANTE CLASSIQUE : import au modèle d'OREOLE (sante/import_classique.py), couvertures, familles,
 // date d'effet et primes déduites du fichier
 const ID_TARIF_SANTE_CLASSIQUE = 85;
+// Prime de chaque collège (demande du 2026-12-07) : par famille, par affilié ou globale, une seule par couverture
+const CHAMPS_PRIME_COLLEGE = ['PrimeFamille', 'PrimeAffilie', 'PrimeGlobale'];
 const COLONNES_IMPORT_CLASSIQUE = "NUMERO D'ORDRE, NUMERO DE CARTE, COLLEGE, NOM, PRENOM, DATE DE NAISSANCE, SEXE, NUMERO CMU, "
   + "FILIATION (A, C ou E), DATE D'ENTREE, AVENANT, PRIME NETTE ANNUELLE, PRIME NETTE PERIODIQUE, SURPRIME, PRIME NETTE TOTALE";
 
@@ -291,6 +293,8 @@ export const NewSanteQuotePage = () => {
   const [primeFamille, setPrimeFamille] = useState(0);
   const [primeAffilie, setPrimeAffilie] = useState(0);
   const [primeGlobale, setPrimeGlobale] = useState(0);
+  // Prime de chaque collège : { idfiliale: { PrimeFamille, PrimeAffilie, PrimeGlobale } }
+  const [primesColleges, setPrimesColleges] = useState({});
   const [montantSurprime, setMontantSurprime] = useState(0);
   const [accessoireManuel, setAccessoireManuel] = useState(0);
   // Répartition MINENE (document OREOLE « TARIFICATION MINENE SANTE »)
@@ -310,7 +314,7 @@ export const NewSanteQuotePage = () => {
       idCollege: [idCollege, setIdCollege], idZone: [idZone, setIdZone], idDevis: [idDevis, setIdDevis], clientId: [clientId, setClientId],
       rechercheClient: [rechercheClient, setRechercheClient], classerFamilles: [classerFamilles, setClasserFamilles],
       primesDuFichier: [primesDuFichier, setPrimesDuFichier], primeFamille: [primeFamille, setPrimeFamille], primeAffilie: [primeAffilie, setPrimeAffilie],
-      primeGlobale: [primeGlobale, setPrimeGlobale], montantSurprime: [montantSurprime, setMontantSurprime],
+      primeGlobale: [primeGlobale, setPrimeGlobale], primesColleges: [primesColleges, setPrimesColleges], montantSurprime: [montantSurprime, setMontantSurprime],
       accessoireManuel: [accessoireManuel, setAccessoireManuel], avecApporteur: [avecApporteur, setAvecApporteur], choixMinene: [choixMinene, setChoixMinene],
     },
     apresReprise: (d) => {
@@ -336,6 +340,20 @@ export const NewSanteQuotePage = () => {
   const client = clients.find((c) => String(c.id) === String(clientId));
   const tauxMax = Number(typeContrat) === TYPE_CONTRAT_SOCIETE ? 35 : 100;
   const primesSaisies = [primeFamille, primeAffilie, primeGlobale].filter((p) => Number(p) > 0).length;
+  // Prime de chaque collège : une prime par couverture (collège, formule, zone) hors MINENE, que la base additionne
+  // (sp_creation_devis_sante v17) ; proposée dès que le devis a plusieurs couvertures
+  const primesCollegesSaisies = !estMinene && filiales.some((f) => CHAMPS_PRIME_COLLEGE.some((c) => Number(primesColleges[f.idfiliale]?.[c]) > 0));
+  const parCollege = !estMinene && (filiales.length > 1 || primesCollegesSaisies);
+  const primesParCollege = filiales.map((f) => {
+    const familles = adherents.filter((a) => Number(a.idfiliale) === Number(f.idfiliale));
+    const ids = new Set(familles.map((a) => Number(a.idadherent)));
+    const personnes = affilies.filter((x) => ids.has(Number(x.idadherent))).length;
+    const saisie = primesColleges[f.idfiliale] || {};
+    const prime = !familles.length ? 0 : (Number(saisie.PrimeFamille) > 0 ? Number(saisie.PrimeFamille) * familles.length
+      : (Number(saisie.PrimeAffilie) > 0 ? Number(saisie.PrimeAffilie) * personnes : Number(saisie.PrimeGlobale) || 0));
+    return { f, familles: familles.length, personnes, saisie, prime };
+  });
+  const totalColleges = primesParCollege.reduce((s, c) => s + c.prime, 0);
   // MINENE : adhérents et conjoints soumis à la surprime d'âge à la date d'effet (même règle que sp_creation_devis_sante)
   const surprimesAge = estMinene ? affilies
     .filter((f) => ['A', 'C'].includes(f.lien))
@@ -529,6 +547,8 @@ export const NewSanteQuotePage = () => {
           setIdOffre(Number(donnees.filiales[0].idoffresante) || 0);
         }
         appliquerSaisie(donnees);
+        setPrimesColleges(Object.fromEntries((donnees.primes_colleges || []).map((c) => [c.IdFiliale,
+          Object.fromEntries(CHAMPS_PRIME_COLLEGE.map((k) => [k, Math.round(Number(c[k]) || 0)]))])));
         if (!devis.operateur_courant) {
           const peutContinuer = Boolean(devis.peut_continuer) && aLeDroit('devis.update');
           setSaisieAContinuer(peutContinuer);
@@ -734,7 +754,22 @@ export const NewSanteQuotePage = () => {
     fd.append('devis', id);
     const r = await santeApi.importerClassique(fd);
     setResultatClassique({ ...r, analyse: false });
-    await recharger(id);
+    const relu = await recharger(id);
+    // Devis à plusieurs couvertures : prime de chaque collège reprise du fichier ; une prime globale reprise d'un premier fichier
+    // va à la seule autre couverture avec des familles qui n'a pas de prime
+    const couverturesDevis = relu?.filiales || [];
+    const parColleges = couverturesDevis.length > 1 && (r.PrimesColleges || []).length > 0;
+    let primesFichier = null;
+    if (parColleges) {
+      primesFichier = { ...primesColleges };
+      r.PrimesColleges.forEach((c) => { primesFichier[c.IdFiliale] = { PrimeFamille: 0, PrimeAffilie: 0, PrimeGlobale: Math.round(Number(c.PrimeGlobale) || 0) }; });
+      const avecFamilles = new Set((relu?.adherents || []).map((a) => Number(a.idfiliale)));
+      const sansPrime = couverturesDevis.filter((f) => avecFamilles.has(Number(f.idfiliale))
+        && !CHAMPS_PRIME_COLLEGE.some((k) => Number(primesFichier[f.idfiliale]?.[k]) > 0));
+      if (Number(primeGlobale) > 0 && sansPrime.length === 1) {
+        primesFichier[sansPrime[0].idfiliale] = { PrimeFamille: 0, PrimeAffilie: 0, PrimeGlobale: Math.round(Number(primeGlobale)) };
+      }
+    }
     if (r.DateEffet) {
       setDateEffet(r.DateEffet);
       if (estDureeLibre(dureeId)) setExpirationLibre(r.DateExpiration || '');
@@ -742,14 +777,21 @@ export const NewSanteQuotePage = () => {
     if (r.TypeContrat) setTypeContrat(Number(r.TypeContrat));
     setPrimeFamille(0);
     setPrimeAffilie(0);
-    setPrimeGlobale(Math.round(Number(r.PrimeGlobale) || 0));
-    setMontantSurprime(Math.round(Number(r.MontantSurprime) || 0));
+    if (primesFichier) {
+      setPrimesColleges(primesFichier);
+      setPrimeGlobale(0);
+      setMontantSurprime(Math.round(Number(r.SurprimeDevis) || 0));
+    } else {
+      setPrimeGlobale(Math.round(Number(r.PrimeGlobale) || 0));
+      setMontantSurprime(Math.round(Number(r.MontantSurprime) || 0));
+    }
     setAjustement('aucun');
     setTaux(0);
     setPrimesDuFichier(true);
     setFichierImport(null);
     success(`${r.Importes} personne${r.Importes > 1 ? 's' : ''} importée${r.Importes > 1 ? 's' : ''} dans ${r.Couvertures.length} couverture`
-      + `${r.Couvertures.length > 1 ? 's' : ''} ; date d'effet, prime globale (${fcfa(r.PrimeGlobale)} F) et surprime (${fcfa(r.MontantSurprime)} F) reprises du fichier.`);
+      + `${r.Couvertures.length > 1 ? 's' : ''} ; date d'effet, ${primesFichier ? 'prime de chaque collège' : `prime globale (${fcfa(r.PrimeGlobale)} F)`} et surprime `
+      + `(${fcfa(primesFichier ? r.SurprimeDevis : r.MontantSurprime)} F) reprises du fichier.`);
     if (r.Derogations) warning(`${r.Derogations} assuré${r.Derogations > 1 ? 's' : ''} admis par dérogation à la limite d'âge.`);
     if (r.Refuses || r.Ignores || r.Erreurs?.length) {
       toastError(`${r.Refuses + r.Ignores + (r.Erreurs?.length || 0)} ligne${r.Refuses + r.Ignores + (r.Erreurs?.length || 0) > 1 ? 's' : ''} non importée${r.Refuses + r.Ignores + (r.Erreurs?.length || 0) > 1 ? 's' : ''} : voir le compte rendu.`);
@@ -817,6 +859,12 @@ export const NewSanteQuotePage = () => {
     PrimeGlobale: Number(primeGlobale) || 0,
     MontantSuprime: Number(montantSurprime) || 0,
     MontantAccessoireManuel: Number(accessoireManuel) || 0,
+    // Hors MINENE : prime de chaque collège, une ligne par couverture (toutes à 0 : primes du devis)
+    ...(estMinene ? {} : {
+      PrimesCouvertures: filiales.map((f) => ({
+        IdFiliale: Number(f.idfiliale), ...Object.fromEntries(CHAMPS_PRIME_COLLEGE.map((c) => [c, Number(primesColleges[f.idfiliale]?.[c]) || 0])),
+      })),
+    }),
     // MINENE : Individuelle Accidents et RC chef de famille souscrites avec la Santé
     ...(estMinene ? { MineneIA: choixMinene.IA, MineneRC: choixMinene.RC } : {}),
   });
@@ -825,7 +873,7 @@ export const NewSanteQuotePage = () => {
   // d'un fichier, adhérent ou affilié ajouté, dates, primes saisies…
   useEffect(() => {
     if (!idDevis || !adherents.length || !dateEffet || !dateExpiration || lectureSeule) { setApercu(null); setApercuErreur(''); return undefined; }
-    if (!estMinene && primesSaisies === 0) { setApercu(null); setApercuErreur('Saisissez une prime (par famille, par affilié ou globale) pour voir le calcul.'); return undefined; }
+    if (!estMinene && primesSaisies === 0 && !primesCollegesSaisies) { setApercu(null); setApercuErreur('Saisissez une prime (par famille, par affilié ou globale) pour voir le calcul.'); return undefined; }
     let actif = true;
     setApercuChargement(true);
     const minuterie = setTimeout(() => {
@@ -838,7 +886,7 @@ export const NewSanteQuotePage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   // estMinene : la liste des offres peut arriver après le devis rouvert (sinon « Saisissez une prime » resterait affiché)
   }, [idDevis, adherents, affilies, filiales, dateEffet, dateExpiration, idTarif, idOffre, compagnieId, typeContrat, ajustement, taux,
-    primeFamille, primeAffilie, primeGlobale, montantSurprime, accessoireManuel, lectureSeule, estMinene, famillesMinene]);
+    primeFamille, primeAffilie, primeGlobale, primesColleges, montantSurprime, accessoireManuel, lectureSeule, estMinene, famillesMinene]);
 
   const continuerSaisie = async () => {
     setRepriseEnCours(true);
@@ -861,7 +909,12 @@ export const NewSanteQuotePage = () => {
     if (!adherents.length) { toastError('Saisissez au moins un adhérent.'); return; }
     if (!dateExpiration) { toastError('Saisissez la date d\'expiration.'); setStep(1); return; }
     if (primesSaisies > 1) { toastError('Renseignez une seule prime : par famille, par affilié ou globale.'); return; }
-    if (!estMinene && primesSaisies === 0) { toastError('Renseignez la prime assuré principal, par affilié ou la prime globale.'); return; }
+    if (primesSaisies > 0 && primesCollegesSaisies) { toastError('Saisissez la prime de chaque collège ou une prime pour tout le devis, pas les deux.'); return; }
+    if (primesParCollege.some((c) => CHAMPS_PRIME_COLLEGE.filter((k) => Number(c.saisie[k]) > 0).length > 1)) {
+      toastError('Une seule prime par collège : par famille, par affilié ou globale.');
+      return;
+    }
+    if (!estMinene && primesSaisies === 0 && !primesCollegesSaisies) { toastError('Renseignez la prime assuré principal, par affilié ou la prime globale.'); return; }
     const res = await santeApi.enregistrerDevis(donneesDevis());
     setNumeroDevis(res.numero_devis || '');
     setTotauxEnregistres({
@@ -1709,10 +1762,56 @@ export const NewSanteQuotePage = () => {
           {/* PRIMES */}
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
             <h3 style={titreSection}>Primes</h3>
+            {parCollege && (
+              <div style={{ ...encadre, marginBottom: '1.25rem', overflowX: 'auto' }}>
+                <div style={{ fontWeight: 700, color: 'var(--text-primary)', fontSize: '0.9rem', marginBottom: '0.6rem' }}>Prime de chaque collège</div>
+                <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.82rem', minWidth: 820 }}>
+                  <thead>
+                    <tr style={{ borderBottom: '1px solid var(--border-subtle)', color: 'var(--text-muted)' }}>
+                      <th style={cellule}>Collège</th>
+                      <th style={cellule}>Formule</th>
+                      <th style={{ ...cellule, textAlign: 'center' }}>Familles</th>
+                      <th style={{ ...cellule, textAlign: 'center' }}>Personnes</th>
+                      <th style={cellule}>Prime assuré principal</th>
+                      <th style={cellule}>Prime par affilié</th>
+                      <th style={cellule}>Prime globale</th>
+                      <th style={{ ...cellule, textAlign: 'right' }}>Prime du collège</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {primesParCollege.map(({ f, familles, personnes, saisie, prime }) => {
+                      const remplis = CHAMPS_PRIME_COLLEGE.filter((c) => Number(saisie[c]) > 0);
+                      const changer = (c, v) => setPrimesColleges((prev) => ({ ...prev, [f.idfiliale]: { ...(prev[f.idfiliale] || {}), [c]: v } }));
+                      return (
+                        <tr key={f.idfiliale} style={{ borderBottom: '1px solid var(--border-subtle)' }}>
+                          <td style={{ ...cellule, fontWeight: 600 }}>{f.libellecollege}</td>
+                          <td style={cellule}>{f.libelle_offre}</td>
+                          <td style={{ ...cellule, textAlign: 'center' }}>{familles}</td>
+                          <td style={{ ...cellule, textAlign: 'center' }}>{personnes}</td>
+                          {CHAMPS_PRIME_COLLEGE.map((c) => (
+                            <td key={c} style={{ ...cellule, minWidth: 125 }}>
+                              <AmountInput value={saisie[c] || 0} onChange={(v) => changer(c, v)} suffix=""
+                                disabled={desactive || primesSaisies > 0 || (remplis.length > 0 && !remplis.includes(c))} />
+                            </td>
+                          ))}
+                          <td style={{ ...cellule, textAlign: 'right', fontWeight: 700 }}>{fcfa(prime)}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                  <tfoot>
+                    <tr>
+                      <td style={{ ...cellule, fontWeight: 700 }} colSpan={7}>Total des collèges</td>
+                      <td style={{ ...cellule, textAlign: 'right', fontWeight: 800 }}>{fcfa(totalColleges)}</td>
+                    </tr>
+                  </tfoot>
+                </table>
+              </div>
+            )}
             <div style={grille}>
-              {champ('Prime assuré principal', <AmountInput value={primeFamille} onChange={setPrimeFamille} disabled={desactive || (primesSaisies > 0 && !(Number(primeFamille) > 0))} />)}
-              {champ('Prime par Affilié', <AmountInput value={primeAffilie} onChange={setPrimeAffilie} disabled={desactive || (primesSaisies > 0 && !(Number(primeAffilie) > 0))} />)}
-              {champ('Prime globale', <AmountInput value={primeGlobale} onChange={(v) => { setPrimeGlobale(v); setPrimesDuFichier(false); }} disabled={desactive || (primesSaisies > 0 && !(Number(primeGlobale) > 0))} />,
+              {champ('Prime assuré principal', <AmountInput value={primeFamille} onChange={setPrimeFamille} disabled={desactive || primesCollegesSaisies || (primesSaisies > 0 && !(Number(primeFamille) > 0))} />)}
+              {champ('Prime par Affilié', <AmountInput value={primeAffilie} onChange={setPrimeAffilie} disabled={desactive || primesCollegesSaisies || (primesSaisies > 0 && !(Number(primeAffilie) > 0))} />)}
+              {champ('Prime globale', <AmountInput value={primeGlobale} onChange={(v) => { setPrimeGlobale(v); setPrimesDuFichier(false); }} disabled={desactive || primesCollegesSaisies || (primesSaisies > 0 && !(Number(primeGlobale) > 0))} />,
                 primesDuFichier ? 'Reprise du fichier importé : primes nettes des assurés hors surprime, majoration comprise.' : undefined)}
               {champ(estClassique ? 'Surprime' : 'Surprime affection', <AmountInput value={montantSurprime} onChange={(v) => { setMontantSurprime(v); setPrimesDuFichier(false); }} disabled={desactive} />,
                 estMinene ? 'Remplace la surprime calculée pour les affections chroniques ; la surprime d\'âge s\'ajoute toujours.'
@@ -1725,7 +1824,7 @@ export const NewSanteQuotePage = () => {
             <p style={{ margin: '0.85rem 0 0', fontSize: '0.8rem', color: 'var(--text-muted)' }}>
               {estMinene
                 ? `MINENE : laissez les primes à 0 pour tarifer chaque famille selon la formule de sa couverture (${tailleFormules()}), avec les surprimes d'âge à la date d'effet (${minene.surprimes.age1Debut}–${minene.surprimes.age2Debut - 1} ans : ${minene.surprimes.age1Taux} %, ${minene.surprimes.age2Debut}–${minene.surprimes.ageMaxAdulte} ans : ${minene.surprimes.age2Taux} %, adhérent et conjoint de ${minene.surprimes.ageMaxAdulte} ans au plus) et d'affection chronique (${minene.surprimes.affection} % par affection, ${affectionsMax} au maximum), et l'accessoire du barème par famille.`
-                : `Une seule prime : par famille (× adhérents), par affilié (× personnes assurées, adhérents compris) ou globale. Au-delà de ${parametre('sante.groupe_adherents', 5)} adhérents ou de ${parametre('sante.groupe_affilies', 25)} personnes assurées, le devis est un contrat groupe (taxe des contrats groupe).`}
+                : `Une seule prime : par famille (× adhérents), par affilié (× personnes assurées, adhérents compris) ou globale${parCollege ? ', pour tout le devis ou pour chaque collège, les primes des collèges s\'additionnant' : ''}. Au-delà de ${parametre('sante.groupe_adherents', 5)} adhérents ou de ${parametre('sante.groupe_affilies', 25)} personnes assurées, le devis est un contrat groupe (taxe des contrats groupe).`}
             </p>
 
             {/* Primes calculées par la base sans rien enregistrer : barème de la formule de chaque famille, surprimes,

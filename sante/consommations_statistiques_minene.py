@@ -48,6 +48,7 @@ from production.renouvellement import AUTHENTIFICATION, _lignes
 from .consommations import ErreurConsommation, _reponse, lire_date, normaliser
 from .consommations_minene import GARANT_MINENE, cle_nom, famille_du_matricule
 from .consommations_statistiques import _json, _nom_feuille, _taux_saisi, matricule_gestionnaire, mois_couverts, releves_par_mois
+from .excel_resultats import Resultats
 from .utils import bordereau_primes_sante
 
 ZERO = Decimal(0)
@@ -487,8 +488,9 @@ def _code(valeur):
     return int(valeur) if valeur not in (None, "") and str(valeur).isdigit() else (valeur or None)
 
 
-def feuille_etat(ws, etat, arrete):
-    """Feuille du classeur d'OREOLE pour un souscripteur : ligne de l'état (A à Q) puis liste des assurés principaux."""
+def feuille_etat(ws, etat, arrete, resultats=None):
+    """Feuille du classeur d'OREOLE pour un souscripteur : ligne de l'état (A à Q) puis liste des assurés principaux.
+    resultats (excel_resultats.Resultats) : résultat de chaque formule, enregistré avec elle."""
     an, au = etat["Annee"], f"{arrete:%d/%m/%Y}"
     for lettre, largeur in LARGEURS.items():
         ws.column_dimensions[lettre].width = largeur
@@ -526,6 +528,14 @@ def feuille_etat(ws, etat, arrete):
     for lettre, valeur, style in valeurs:
         _cellule(ws, f"{lettre}{r}", valeur, **style)
     _fusion(ws, f"K{r}:L{r}", f"=IF(I{r}>0,J{r}/I{r},0)", gras=True, rouge=True, format_=POURCENT)
+    if resultats is not None:
+        # Résultats des formules, calculés comme elles (fichier lu sans recalcul : mode protégé, aperçus)
+        nombre = lambda v: v if isinstance(v, Decimal) else Decimal(str(v or 0))  # noqa: E731
+        periode = nombre(etat["PrimeTTC"]) / 12 * nombre(etat["Mois"])
+        suivante = _arrondi((_arrondi(nombre(etat["PrimeHT"]) * (UN + nombre(etat["Taux"]))) + nombre(etat["Accessoire"])) * taxe)
+        for ref, resultat in ((f"I{r}", periode), (f"K{r}", nombre(etat["Depenses"]) / periode if periode > 0 else ZERO), (f"N{r}", suivante),
+                              (f"Q{r}", suivante + nombre(etat["PrimeIA"]) + nombre(etat["PrimeRC"]))):
+            resultats.noter(ws[ref], resultat)
     ws.row_dimensions[r].height = 142.5
     for ligne in range(r + 1, LIGNE_ENTETE_LISTE):
         ws.row_dimensions[ligne].height = 23.25
@@ -575,14 +585,15 @@ def exporter(donnees):
     classeur = Workbook()
     for feuille in list(classeur.worksheets):
         classeur.remove(feuille)
-    pris = set()
+    pris, resultats = set(), Resultats()
     for e in choisis:
         appliquer(e, tranches, taux.get(e["Cle"]))
-        feuille_etat(classeur.create_sheet(_nom_feuille(e["Nom"], pris)), e, arrete)
+        feuille_etat(classeur.create_sheet(_nom_feuille(e["Nom"], pris)), e, arrete, resultats)
     classeur.calculation.fullCalcOnLoad = True
     flux = io.BytesIO()
     classeur.save(flux)
-    return flux.getvalue(), nom_fichier(arrete, choisis), {"Arrete": arrete, "Etats": len(choisis), "Familles": sum(e["Nombre"] for e in choisis)}
+    # Primes lisibles sans recalcul (mode protégé d'un fichier téléchargé depuis le serveur, aperçus)
+    return resultats.inscrire(flux.getvalue()), nom_fichier(arrete, choisis), {"Arrete": arrete, "Etats": len(choisis), "Familles": sum(e["Nombre"] for e in choisis)}
 
 
 # ------------------------------------------------------------------ routes

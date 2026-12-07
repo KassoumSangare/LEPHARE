@@ -94,7 +94,6 @@ from .database import (
     get_info_vehicule,
     get_liste_assure_ia,
     get_quotation_info,
-    get_taux_reduction_flotte,
     offre_mrh_compatible,
     policy_modification,
     premium_remittance_validation,
@@ -4079,18 +4078,23 @@ class ReductionFlotteDevisView(APIView):
     ]
 
     def get(self, request, iddevis):
-        taux_reduction_flotte = get_taux_reduction_flotte(iddevis)
-        (statut_msg, statut_code) = (
-            ("Succès", status.HTTP_200_OK)
-            if taux_reduction_flotte >= 0
-            else ("Echec", status.HTTP_400_BAD_REQUEST)
-        )
+        # Taux réellement déduit des primes du devis (production/reduction_flotte.py), et non plus celui de la tranche
+        # (fn_taux_reduction_flotte), que l'annexe imprimait alors qu'aucune réduction n'était appliquée
+        from .reduction_flotte import taux_applique
+
+        try:
+            with connection.cursor() as cursor:
+                taux, commercial = taux_applique(cursor, iddevis)
+        except Exception:
+            logger.exception("Taux de réduction flotte du devis %s illisible", iddevis)
+            return Response({"Status": "Echec", "TauxReduction": "-1"}, status=status.HTTP_400_BAD_REQUEST)
         return Response(
             {
-                "Status": statut_msg,
-                "TauxReduction": str(taux_reduction_flotte),
+                "Status": "Succès",
+                "TauxReduction": str(taux),
+                "TauxReductionCommerciale": str(commercial),
             },
-            status=statut_code,
+            status=status.HTTP_200_OK,
         )
 
 

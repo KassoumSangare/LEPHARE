@@ -2,7 +2,9 @@ import React, { useState } from 'react';
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import { Shield, Lock, User, ArrowRight, AlertTriangle, Loader2 } from 'lucide-react';
 import { useAuth } from '../../context/AuthContext';
+import { useToast } from '../../context/ToastContext';
 import { nomCabinet } from '../../utils/parametrage';
+import { messageBienvenue } from '../../utils/messageBienvenue';
 
 // Connexion avec le compte LE PHARE (mêmes identifiants que dans URANUS : adresse e-mail et mot de passe)
 const messageErreur = (err) => {
@@ -20,6 +22,7 @@ export const LoginPage = () => {
   const [erreur, setErreur] = useState('');
   const [envoi, setEnvoi] = useState(false);
   const { login } = useAuth();
+  const { success } = useToast();
   const navigate = useNavigate();
   const [params] = useSearchParams();
 
@@ -28,7 +31,8 @@ export const LoginPage = () => {
     setErreur('');
     setEnvoi(true);
     try {
-      await login(email, motDePasse);
+      const utilisateur = await login(email, motDePasse);
+      success(messageBienvenue(utilisateur), { titre: 'Bienvenue sur LE PHARE', duree: 9000 });
       const destination = params.get('next');
       const destinationInterne = destination?.startsWith('/')
         && !destination.startsWith('//')

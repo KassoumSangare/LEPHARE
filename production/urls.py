@@ -32,6 +32,7 @@ from . import renouvellement as renouvellement_views
 from . import courrier_renouvellement
 from . import minene_connexes, minene_package
 from . import incorporation as incorporation_views
+from . import bns_auto
 from . import suppression as suppression_views
 from . import views_archives
 from . import periode_contrat as periode_contrat_views
@@ -675,6 +676,8 @@ urlpatterns = [
     path("renouvellement/<int:pk>/", renouvellement_views.renouvellement, name="renouvellement-contrat"),
     # Courriers de renouvellement : destinataire et polices du client à une même échéance (modèles OREOLE du 2026-12-01)
     path("courrier-renouvellement/", courrier_renouvellement.courrier_renouvellement, name="courrier-renouvellement"),
+    # BNS Automobile de l'assuré selon son ancienneté sans sinistre (production/bns_auto.py)
+    path("auto/bns/", bns_auto.bns_client, name="auto-bns"),
     # Incorporation Automobile flotte : date d'effet distincte, échéance du contrat conservée
     path("incorporation/<int:pk>/", incorporation_views.incorporation, name="incorporation-flotte"),
     # Période et mode de tarification (prorata ou forfaitaire) d'un devis d'incorporation, pour l'écran Auto

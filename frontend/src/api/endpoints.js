@@ -884,6 +884,11 @@ export const quoteApi = {
   calculerPrimeGarantieAuto: async (payload, idSousGarantie) => (
     await apiClient.post('/auto/prime-garantie/', { ...payload, IdSousGarantie: Number(idSousGarantie) })
   ).data,
+  // GET /api/auto/bns/ : BNS de l'assuré selon son ancienneté sans sinistre à la date d'effet
+  // { Annee, LibelleAnnee, Taux, AuChoix, Bareme: [{ Annee, Taux, Libelle }] }
+  bnsAuto: async ({ client, assure, dateEffet }) => (
+    await apiClient.get('/auto/bns/', { params: { client: client || undefined, assure: assure || undefined, date_effet: dateEffet || undefined } })
+  ).data,
   // POST /api/auto/tarif-direct/ : primes du tarif à lecture directe de la compagnie (grille réglée dans l'admin)
   // applicable au véhicule, à l'offre et à la durée ; { Trouve: false, Motif } sinon
   chercherTarifDirectAuto: async (payload) => (await apiClient.post('/auto/tarif-direct/', payload)).data,

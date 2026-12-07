@@ -3,7 +3,7 @@ import re
 import unicodedata
 from collections import OrderedDict
 from datetime import date, datetime
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from itertools import chain
 
 from django.conf import settings
@@ -16,6 +16,7 @@ from production.models import ComplementDevisDetailSante, DataInsertionResult, D
 from production.reste_encaissement import reste_a_encaisser
 
 from .avenant import detail_avenant_modification
+from . import primes_couvertures
 
 from .models import (
     Adherent,
@@ -334,7 +335,9 @@ def import_insured(filename, user_id, id_devis, date_effet, id_filiale, derogati
 
 
 # Save quotation Santé
-def save_quotation_sante(user_id, input_data):
+def save_quotation_sante(user_id, input_data, avant=None):
+    """sp_creation_devis_sante dans une transaction ; avant(cursor) : écriture faite dans la même transaction, juste avant le
+    calcul (prime de chaque collège), défaite si le calcul est refusé."""
     sql_output = None
     error_occurred = False
     parametres = parametres_creation_devis_sante(user_id, input_data)
@@ -345,9 +348,10 @@ def save_quotation_sante(user_id, input_data):
     data_insertion_result_list = []
     queryset_vide = DataInsertionResult.objects.none()
     try:
-        with connection.cursor() as cursor:
+        with transaction.atomic(), connection.cursor() as cursor:
+            if avant:
+                avant(cursor)
             cursor.execute(SQL_CREATION_DEVIS_SANTE, parametres)
-            connection.commit()
             row = cursor.fetchone()
             sql_output = DataInsertionResult(
                 ObjectId=row[0], OutputMessage=row[1]
@@ -724,7 +728,8 @@ def bordereau_primes_sante(id_devis, periode=None):
         cursor.execute(
             """SELECT AF.idaffilie, AF.idadherent, TRIM(COALESCE(AF.lien, '')), AF.nom, AF.prenom, AF.datenaissance::date,
                       AF.sexe, NULLIF(TRIM(COALESCE(AF.matricule, '')), 'NA'), NULLIF(TRIM(COALESCE(AF.numerocmu, '')), 'NA'),
-                      AF.dateadhesion::date, COALESCE(AF.montantsurprime, 0), F.idoffresante, O.libelleoffre, SF.option
+                      AF.dateadhesion::date, COALESCE(AF.montantsurprime, 0), F.idoffresante, O.libelleoffre, SF.option,
+                      F.idcollege, F.idzonecouverture
                FROM stdaffilie AF
                JOIN stdadherent AD ON AD.idadherent = AF.idadherent AND AD.iddevis = AF.iddevis
                LEFT JOIN stdfiliale F ON F.idfiliale = AD.idfiliale
@@ -740,13 +745,30 @@ def bordereau_primes_sante(id_devis, periode=None):
                           prime_affilie, prime_globale, montant_surprime, accessoire_manuel, taux, None, None, None, None, None,
                           id_devis, None)
             familles = {f["IdAdherent"]: f for f in _familles_minene(cursor, parametres, par_operateur=False)}
+        # Hors MINENE : prime de chaque collège (sp_creation_devis_sante v17), la prime de la couverture de chaque personne ;
+        # une prime globale de collège n'est portée par personne, elle compte au récapitulatif
+        primes_colleges, colleges = {}, []
+        if not minene:
+            primes_colleges, _ = primes_couvertures.primes_resolues(cursor, id_devis)
+            if primes_couvertures.actives(primes_colleges):
+                colleges = primes_couvertures.couvertures(cursor, id_devis, facteur=1 - _decimal(taux) / 100)
+            else:
+                primes_colleges = {}
     # Réduction (taux positif) ou majoration (négatif) de l'année ; hors MINENE, appliquée aux primes saisies depuis
     # sp_creation_devis_sante v14 (prime globale : au récapitulatif seulement)
     facteur = 1 - _decimal(taux) / 100
     global_saisi = not minene and _decimal(prime_globale) > 0
+    globales_brutes = sum((Decimal(str(c["PrimeBrute"])) for c in colleges if c["Mode"] == "GLOBALE"), Decimal(0))
+    globales = sum((c["PrimeNette"] for c in colleges if c["Mode"] == "GLOBALE"), 0)
+    if primes_colleges:
+        # Surprime saisie pour tout le devis que ses personnes ne portent pas : au récapitulatif, comme les primes globales
+        # de collège (sp_creation_devis_sante v17 : ROUND(surprime x facteur) sur la garantie 99)
+        surprime_devis = max(_decimal(montant_surprime) - sum((_decimal(p[10]) for p in personnes), Decimal(0)), Decimal(0))
+        globales_brutes += surprime_devis
+        globales += float((surprime_devis * facteur).quantize(Decimal(1), rounding=ROUND_HALF_UP))
     lignes, deja = [], set()
     for (idaffilie, idadherent, lien, nom, prenom, naissance, sexe, carte, cmu, entree, surprime_personne, offre, libelle,
-         option) in personnes:
+         option, college, zone) in personnes:
         principal = idadherent not in deja
         deja.add(idadherent)
         base = age = affection = Decimal(0)
@@ -756,6 +778,13 @@ def bordereau_primes_sante(id_devis, periode=None):
             base = Decimal(f["PrimeBaseAvant"]) if principal else Decimal(0)
             age = Decimal(p.get("SurprimeAgeAvant", 0))
             affection = Decimal(p.get("SurprimeAffectionAvant", 0)) + (Decimal(f["SurprimeSaisieAvant"]) if principal else Decimal(0))
+        elif primes_colleges:
+            prime_college = primes_colleges.get((college, offre, zone)) or {}
+            if prime_college.get("primefamille", 0) > 0:
+                base = prime_college["primefamille"] if principal else Decimal(0)
+            elif prime_college.get("primeaffilie", 0) > 0:
+                base = prime_college["primeaffilie"]
+            affection = _decimal(surprime_personne)
         elif not minene:
             if _decimal(prime_famille) > 0:
                 base = _decimal(prime_famille) if principal else Decimal(0)
@@ -791,19 +820,20 @@ def bordereau_primes_sante(id_devis, periode=None):
         bruts = sum(l["PrimeBase"] + l["SurprimeAge"] + l["SurprimeAffection"] for l in lignes)
         if global_saisi:
             ajustement_global = round(reference) - round(_decimal(prime_globale) + _decimal(montant_surprime))
-        elif round(reference) == bruts:
+        elif round(reference) - globales == bruts:
             for l in lignes:
                 l["Ajustement"] = 0
         else:
-            reste = round(reference) - bruts - sum(l["Ajustement"] for l in lignes)
+            reste = round(reference) - globales - bruts - sum(l["Ajustement"] for l in lignes)
             if abs(reste) <= len(lignes):
                 lignes[0]["Ajustement"] += reste
     for l in lignes:
         l["PrimeNette"] = l["PrimeBase"] + l["SurprimeAge"] + l["SurprimeAffection"] + l["Ajustement"]
-    ajustement = ajustement_global if global_saisi else sum(l["Ajustement"] for l in lignes)
+    # Primes globales de collège : hors lignes, leur ajustement compte dans celui du devis
+    ajustement = ajustement_global if global_saisi else sum(l["Ajustement"] for l in lignes) + round(globales - float(globales_brutes))
     total_lignes = sum(l["PrimeNette"] for l in lignes)
-    avant_ajustement = round(reference) - ajustement if global_saisi else total_lignes - ajustement
-    ecart = round(reference) - total_lignes if (minene or not global_saisi) and lignes else 0
+    avant_ajustement = round(reference) - ajustement if global_saisi else total_lignes + globales - ajustement
+    ecart = round(reference) - total_lignes - globales if (minene or not global_saisi) and lignes else 0
     if avenant:
         avenant.update({"PrimeNette": float(pn or 0), "Accessoire": float(acc or 0), "Taxe": float(taxe or 0),
                         "FraisGestion": float(frais or 0), "PrimeTtc": float(ttc or 0)})
@@ -826,6 +856,7 @@ def bordereau_primes_sante(id_devis, periode=None):
         },
         "Avenant": avenant,
         "Etat": etat,
+        "Colleges": colleges,
     }
 
 
@@ -946,6 +977,10 @@ def _primes_saisies_avant_ajustement(cursor, parametres):
     adhérents et affiliés saisis par l'opérateur."""
     prime_famille, prime_affilie, prime_globale, surprime = (_decimal(parametres[i]) for i in (13, 14, 15, 16))
     user_id, id_devis = parametres[23], parametres[24]
+    # Prime de chaque collège (sp_creation_devis_sante v17) : somme des couvertures
+    par_couverture = primes_couvertures.prime_brute_totale(cursor, id_devis, user_id)
+    if par_couverture is not None:
+        return par_couverture + surprime
     if prime_famille > 0 or prime_affilie > 0:
         table = "stdadherent" if prime_famille > 0 else "stdaffilie"
         cursor.execute(f"SELECT COUNT(*) FROM {table} WHERE iddevis = %s AND idoperateur = %s", [id_devis, user_id])
@@ -970,6 +1005,9 @@ def apercu_devis_sante(user_id, input_data):
                 # MINENE : chaque famille dans la formule de sa taille, comme à l'enregistrement (rien n'est gardé : point de
                 # sauvegarde annulé) ; l'écran annonce le passage
                 rangements = ranger_familles(cursor, user_id, id_devis, retirer_vides=False)
+                # Hors MINENE : prime de chaque collège saisie à l'écran, écrite le temps du calcul
+                if "PrimesCouvertures" in input_data and int(parametres[3]) not in OFFRES_MINENE:
+                    primes_couvertures.enregistrer(cursor, id_devis, input_data.get("PrimesCouvertures"), user_id)
                 cursor.execute(SQL_CREATION_DEVIS_SANTE, parametres)
                 cursor.execute(
                     """SELECT primenette, accessoire, taxe, primettc, COALESCE(accessoiregestionnaire, 0),
@@ -993,7 +1031,7 @@ def apercu_devis_sante(user_id, input_data):
         except DatabaseError as error:
             transaction.savepoint_rollback(point)
             return message_erreur_base(error), None
-        except ErreurFormule as error:
+        except (ErreurFormule, primes_couvertures.ErreurPrimeCouverture) as error:
             transaction.savepoint_rollback(point)
             return str(error), None
         transaction.savepoint_rollback(point)

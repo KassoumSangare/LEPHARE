@@ -3469,6 +3469,8 @@ class GarantieVehiculeFlotteSerializer(serializers.Serializer):
     capital = serializers.DecimalField(
         max_digits=19, decimal_places=4, min_value=0, allow_null=True, required=False, default=None
     )
+    # Prime saisie à la main : gardée telle quelle, sans réduction flotte (production/reduction_flotte.py)
+    imposee = serializers.BooleanField(required=False, default=False)
 
 
 class GarantiesVehiculeFlotteSerializer(serializers.Serializer):

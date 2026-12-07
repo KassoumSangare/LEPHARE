@@ -2,16 +2,31 @@
 Les cas reprennent la feuille 2IST du classeur ENTREPRISES_STATISTIQUES AU 31-10-2026 et les feuilles des particuliers."""
 
 import datetime as dt
+import io
 from collections import Counter
 from decimal import Decimal
 
 from django.test import SimpleTestCase
-from openpyxl import Workbook
+from openpyxl import Workbook, load_workbook
 
 from .consommations_statistiques import (
     CGA, ENTREPRISE, PARTICULIER, _feuille_particulier, _feuille_societe, _nom_feuille, appliquer, construire, formule_bareme, mois_couverts,
     nature_souscripteur, option_famille, prime_famille, rapprocher, ressemblance, retenir, taux_bareme,
 )
+from .excel_resultats import Resultats
+
+
+def relire_sans_recalcul(classeur, resultats):
+    """Classeur enregistré puis relu comme Excel en mode protégé : formules, et résultats enregistrés sans recalcul."""
+    flux = io.BytesIO()
+    classeur.save(flux)
+    contenu = resultats.inscrire(flux.getvalue())
+    return load_workbook(io.BytesIO(contenu)), load_workbook(io.BytesIO(contenu), data_only=True)
+
+
+def formules_sans_resultat(formules, valeurs):
+    return [f"{ws.title}!{c.coordinate}" for ws in formules.worksheets for ligne in ws.iter_rows() for c in ligne
+            if isinstance(c.value, str) and c.value.startswith("=") and valeurs[ws.title][c.coordinate].value is None]
 
 ARRETE = dt.date(2026, 10, 31)
 D = Decimal
@@ -247,6 +262,34 @@ class Export(SimpleTestCase):
         self.assertEqual((ws["E4"].value, ws["F4"].value, ws["G4"].value, ws["L4"].value, ws["M4"].value),
                          (2920615, "=E4-6000-7500", "=F4/12*10", "=E4*K4", "=E4+L4"))
         self.assertEqual((ws["A5"].value, ws["E5"].value, ws["I5"].value), ("TOTAL", "=SUM(E4:E4)", "=IF(G5>0,H5/G5,0)"))
+
+    def test_primes_lisibles_sans_recalcul(self):
+        """Fichier téléchargé depuis le serveur, ouvert en mode protégé (aucun recalcul) : chaque formule porte son résultat."""
+        e = self.etat(ENTREPRISE, [self.ligne("a", "LOUKOU", 436800, 190816, sortie=True), self.ligne("b", "DJETTI", 436800, 400000),
+                                   self.ligne("c", "MATRICULE 9", 0, 5000, hors=True)])
+        p = self.etat(PARTICULIER, [self.ligne("d", "TEHUA APPOLINAIRE", 2920615, 838108)])
+        classeur, resultats = Workbook(), Resultats()
+        classeur.remove(classeur.worksheets[0])
+        _feuille_societe(classeur.create_sheet("2IST"), e, ARRETE, resultats)
+        _feuille_particulier(classeur.create_sheet("TEHUA"), p, ARRETE, resultats)
+        formules, valeurs = relire_sans_recalcul(classeur, resultats)
+        self.assertEqual(formules_sans_resultat(formules, valeurs), [])
+        self.assertEqual(formules["2IST"]["G4"].value, "=E4+F4")
+        s = valeurs["2IST"]
+        # Prime 436 800, part santé 423 300 (IA 6 000 et AFA 7 500), 10 mois : 352 750 ; famille sortante : majoration 50 %, prime 2027 à 0
+        self.assertEqual([s[f"{c}4"].value for c in "GHINS"], [436800, 423300, 352750, 218400, 0])
+        self.assertEqual([s[f"{c}5"].value for c in "GHINS"], [436800, 423300, 352750, 0, 436800])
+        self.assertAlmostEqual(s["K4"].value, 190816 / 352750)
+        self.assertEqual((s["L4"].value, s["L5"].value), ("0%", "50%"))
+        self.assertEqual([s[f"{c}7"].value for c in "CEFGHIJNS"], [10, 873600, 0, 873600, 846600, 705500, 595816, 218400, 436800])
+        self.assertEqual([s[f"{c}4"].value for c in "OPQ"], [846600, 705500, 595816])
+        self.assertAlmostEqual(s["R4"].value, 595816 / 705500)
+        self.assertAlmostEqual(s["K7"].value, 595816 / 705500)
+        t = valeurs["TEHUA"]
+        self.assertEqual([t[f"{c}4"].value for c in "EFHJLM"], [2920615, 2907115, 838108, "0%", 0, 2920615])
+        self.assertAlmostEqual(t["G4"].value, 2907115 / 12 * 10, places=4)
+        self.assertEqual([t[f"{c}5"].value for c in "EFHM"], [2920615, 2907115, 838108, 2920615])
+        self.assertAlmostEqual(t["I5"].value, 838108 / (2907115 / 12 * 10))
 
     def test_nom_de_feuille(self):
         pris = set()

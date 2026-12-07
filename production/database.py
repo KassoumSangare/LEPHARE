@@ -1348,6 +1348,13 @@ def save_quotation(input_data):
                 mode_tarif = mode_incorporation(cursor, IdDevis)
                 if mode_tarif:
                     controler_vehicule_incorpore(cursor, IdDevis, Matricule)
+        # BNS selon l'ancienneté sans sinistre de l'assuré : taux du barème imposé au-delà des années au choix, sinon
+        # un taux du barème (production/bns_auto.py)
+        if IdProduit == 1:
+            from .bns_auto import bns_a_appliquer
+
+            with connection.cursor() as cursor:
+                Bns = bns_a_appliquer(cursor, IdAssure or IdClient, DateEffet, Bns)
         with tarification_incorporation(mode_tarif), connection.cursor() as cursor:
             cursor.execute(
                 "CALL sp_creation_devis(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
@@ -1407,6 +1414,12 @@ def save_quotation(input_data):
             )
             connection.commit()
             row = cursor.fetchone()
+            # Flotte Automobile : véhicule tarifé au barème, soumis à la réduction flotte paramétrée (appliquée à la
+            # finalisation du devis, production/reduction_flotte.py)
+            if IdProduit == 1 and Flotte and row and row[1]:
+                from .reduction_flotte import marquer_bareme
+
+                marquer_bareme(cursor, row[0], row[1])
             sql_output = QuotationInsertionResult(
                 IdDevis=row[0],
                 IdDevisDetail=row[1],
@@ -1450,6 +1463,12 @@ def quotation_completion(input_data):
     queryset_vide = DataInsertionResult.objects.none()
     try:
         with connection.cursor() as cursor:
+            # Flotte Automobile : réduction flotte paramétrée (stdreductionflotte) sur les véhicules tarifés au barème,
+            # avant les totaux du devis (production/reduction_flotte.py)
+            if Flotte:
+                from .reduction_flotte import appliquer as appliquer_reduction_flotte
+
+                appliquer_reduction_flotte(cursor, IdDevis)
             cursor.execute(
                 "CALL sp_finalisation_devis(%s, %s, %s, %s, %s);",
                 (
@@ -3624,7 +3643,8 @@ def appliquer_garanties_vehicule_flotte(id_devis, id_devis_detail, garanties):
     Une garantie absente de la liste est supprimée : le serveur additionne toutes les lignes
     d'un véhicule, acquises ou non.
 
-    garanties : [{"id_garantie", "prime_annuelle", "prime_nette", "capital" (None = inchangé)}]
+    garanties : [{"id_garantie", "prime_annuelle", "prime_nette", "capital" (None = inchangé), "imposee"}]
+    « imposee » : prime saisie à la main, gardée sans réduction flotte (production/reduction_flotte.py).
     Renvoie les primes enregistrées du véhicule et du devis.
     """
     ids = [int(g["id_garantie"]) for g in garanties]
@@ -3693,6 +3713,12 @@ def appliquer_garanties_vehicule_flotte(id_devis, id_devis_detail, garanties):
                 " WHERE m.iddevisdet = dd.iddevisdetail;",
                 [id_devis_detail],
             )
+
+            # Réduction flotte : primes imposées gardées, primes du barème réduites selon la tranche de la flotte
+            from .reduction_flotte import appliquer as appliquer_reduction_flotte, noter_garanties_saisies
+
+            noter_garanties_saisies(cursor, id_devis_detail, garanties)
+            appliquer_reduction_flotte(cursor, id_devis)
 
             cursor.execute(
                 "CALL sp_finalisation_devis(%s, %s, %s, %s, %s);",

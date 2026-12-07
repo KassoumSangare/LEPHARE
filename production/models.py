@@ -4521,6 +4521,29 @@ class MineneFamille(models.Model):
         verbose_name_plural = "Réglages des familles MINENE"
 
 
+class PrimeCouvertureSante(models.Model):
+    """Santé hors MINENE : prime saisie pour une couverture d'un devis (collège, formule, zone), demande du 2026-12-07 : « en
+    santé classique lorsqu'on a plusieurs collèges permettre la saisie de la prime de chaque collège et faire l'addition de la
+    prime, faire facture unifiée ». Par famille, par affilié ou globale, une seule ; sp_creation_devis_sante v17 additionne les
+    primes des couvertures. Un devis sans ligne reprend celles du devis dont il est issu (fn_lephare_primes_couverture_sante).
+    Supprimée avec le devis (clé étrangère en cascade posée par la migration 0244) ; sante/primes_couvertures.py."""
+
+    iddevis = models.IntegerField(db_column="iddevis", db_index=True)
+    idcollege = models.IntegerField(null=True, blank=True, db_column="idcollege")
+    idoffresante = models.IntegerField(null=True, blank=True, db_column="idoffresante")
+    idzonecouverture = models.IntegerField(null=True, blank=True, db_column="idzonecouverture")
+    primefamille = models.DecimalField(max_digits=18, decimal_places=4, default=0, db_column="primefamille")
+    primeaffilie = models.DecimalField(max_digits=18, decimal_places=4, default=0, db_column="primeaffilie")
+    primeglobale = models.DecimalField(max_digits=18, decimal_places=4, default=0, db_column="primeglobale")
+    idoperateur = models.IntegerField(null=True, blank=True, db_column="idoperateur")
+    datemodification = models.DateTimeField(auto_now=True, db_column="datemodification")
+
+    class Meta:
+        db_table = "lephare_sante_prime_couverture"
+        verbose_name = "Prime d'une couverture Santé"
+        verbose_name_plural = "Primes des couvertures Santé"
+
+
 class CorrectionContrat(models.Model):
     """Correction d'un contrat par un fichier réimporté (Administration > Corrections, production/correction_fichier.py, demande
     du 2026-11-30) : devis du contrat rouvert dans l'écran de sa branche, puis reporté sur le contrat à la confirmation
@@ -4548,3 +4571,38 @@ class CorrectionContrat(models.Model):
         indexes = [models.Index(fields=["iddevis", "statut"], name="lephare_corr_devis_statut")]
         verbose_name = "Correction de contrat par fichier"
         verbose_name_plural = "Corrections de contrats par fichier"
+
+
+class ReductionFlotteVehicule(models.Model):
+    """Véhicule d'une flotte Automobile tarifé au barème (sp_creation_devis), dans le champ de la réduction flotte paramétrée
+    (stdreductionflotte), demande du 2026-12-07. Tranche retenue au dernier calcul du devis. Supprimé avec la ligne du véhicule
+    (clé étrangère en cascade posée par la migration 0245) ; production/reduction_flotte.py."""
+
+    iddevisdetail = models.IntegerField(primary_key=True, db_column="iddevisdetail")
+    iddevis = models.IntegerField(db_column="iddevis", db_index=True)
+    effectif = models.IntegerField(default=0, db_column="effectif")
+    tauxreduction = models.DecimalField(max_digits=5, decimal_places=2, default=0, db_column="tauxreduction")
+    tauxcommercial = models.DecimalField(max_digits=5, decimal_places=2, default=0, db_column="tauxcommercial")
+    datemodification = models.DateTimeField(auto_now=True, db_column="datemodification")
+
+    class Meta:
+        db_table = "lephare_auto_flotte_vehicule"
+        verbose_name = "Véhicule soumis à la réduction flotte"
+        verbose_name_plural = "Véhicules soumis à la réduction flotte"
+
+
+class ReductionFlotteGarantie(models.Model):
+    """Prime nette de base (barème) d'une garantie d'un véhicule de flotte et prime réduite enregistrée : la flotte qui change
+    de tranche est recalculée depuis la base. Fixe : prime imposée, jamais réduite. Supprimée avec la garantie (clé étrangère
+    en cascade, migration 0245) ; production/reduction_flotte.py."""
+
+    iddevisdetgarantie = models.IntegerField(primary_key=True, db_column="iddevisdetgarantie")
+    iddevisdetail = models.IntegerField(db_column="iddevisdetail", db_index=True)
+    primenettebase = models.DecimalField(max_digits=19, decimal_places=4, default=0, db_column="primenettebase")
+    primenette = models.DecimalField(max_digits=19, decimal_places=4, default=0, db_column="primenette")
+    fixe = models.BooleanField(default=False, db_column="fixe")
+
+    class Meta:
+        db_table = "lephare_auto_flotte_garantie"
+        verbose_name = "Garantie soumise à la réduction flotte"
+        verbose_name_plural = "Garanties soumises à la réduction flotte"

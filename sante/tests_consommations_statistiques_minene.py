@@ -12,6 +12,8 @@ from .consommations_statistiques_minene import (
     CLAUSE_DEFAUT, appliquer, arrete_par_defaut, construire, feuille_etat, lire_clause, meme_personne, nom_fichier, non_rattachees, option_etat,
     taux_de, tranche_clause,
 )
+from .excel_resultats import Resultats
+from .tests_consommations_statistiques import formules_sans_resultat, relire_sans_recalcul
 
 ARRETE = dt.date(2026, 9, 30)
 D = Decimal
@@ -171,6 +173,20 @@ class Export(SimpleTestCase):
         fusions = {str(m) for m in ws.merged_cells.ranges}
         self.assertTrue({"A1:Q1", "K5:L5", "K6:L6", "E10:L10", "H14:I14", "H15:I15", "H19:I19"} <= fusions)
         self.assertTrue(ws.print_area.endswith("$A$1:$Q$19"))
+
+    def test_primes_lisibles_sans_recalcul(self):
+        """Fichier téléchargé depuis le serveur, ouvert en mode protégé (aucun recalcul) : chaque formule porte son résultat."""
+        etats, _sans_etat = societe_de_petrole()
+        e = appliquer(etats[0], TRANCHES)
+        classeur, resultats = Workbook(), Resultats()
+        classeur.remove(classeur.worksheets[0])
+        feuille_etat(classeur.create_sheet("SPD"), e, ARRETE, resultats)
+        formules, valeurs = relire_sans_recalcul(classeur, resultats)
+        self.assertEqual(formules_sans_resultat(formules, valeurs), [])
+        v = valeurs["SPD"]
+        # Mêmes montants que l'écran et le classeur d'OREOLE : prime de la période 2 204 448,75, prime 2027 2 666 400, total 2 916 400
+        self.assertEqual([v[f"{c}6"].value for c in "INQ"], [2204448.75, 2666400, 2916400])
+        self.assertAlmostEqual(v["K6"].value, float(e["SP"]))
 
     def test_nom_du_fichier(self):
         etats, _sans_etat = societe_de_petrole()

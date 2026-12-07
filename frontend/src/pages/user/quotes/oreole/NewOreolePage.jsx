@@ -44,7 +44,9 @@ const SENS_AJUSTEMENT = [{ code: 'R', libelle: 'Réduction' }, { code: 'M', libe
 const POURCENT_MAX = { R: 99, M: 500 };
 const LIENS = [{ code: 'C', libelle: 'Conjoint' }, { code: 'E', libelle: 'Enfant' }];
 const ayantVide = (lien = 'E') => ({ cle: nouvelleCle(), Lien: lien, Nom: '', Prenoms: '', DateNaissance: '', Sexe: '' });
-const libelleOffre = (o) => `${fcfa(o.Cotisation)} F${!o.PartIA && !o.PartAFA ? ' - Santé seule' : ''}`;
+// Offres de même prix (850 000 F avec une IA de 6 000 ou de 17 000 F, 2026-12-04) : la part IA les distingue
+const distinctionIA = (o, offres) => (offres.some((x) => x.IdOffre !== o.IdOffre && x.Cible === o.Cible && x.Cotisation === o.Cotisation) ? ` - IA ${fcfa(o.PartIA)}` : '');
+const libelleOffre = (o, offres = []) => `${fcfa(o.Cotisation)} F${distinctionIA(o, offres)}${!o.PartIA && !o.PartAFA ? ' - Santé seule' : ''}`;
 // Famille enregistrée sans IA ou sans AFA (part à 0, produit non émis) : parts retirées et nature de sa cotisation imposée.
 // Depuis le 2026-11-12 la cotisation imposée est enregistrée nette des parts retirées ; avant (ou fichier sans colonnes IA et AFA),
 // elle les comprend déjà. Nette quand, parts de l'offre rajoutées, elle retombe sur le prix de l'offre (ou le prix négocié).
@@ -65,7 +67,7 @@ const erreursLigne = (l, effet) => {
   return erreurs;
 };
 
-const CarteOffre = ({ offre, choisie, onChoisir }) => (
+const CarteOffre = ({ offre, choisie, onChoisir, distinction }) => (
   <button type="button" onClick={onChoisir} aria-pressed={choisie} style={{
     display: 'flex', flexDirection: 'column', gap: '0.45rem', textAlign: 'left', padding: '0.9rem 1rem', borderRadius: 14, cursor: 'pointer', color: 'var(--text-primary)',
     border: `1px solid ${choisie ? COULEUR : 'var(--border-medium)'}`, background: choisie ? `color-mix(in srgb, ${COULEUR} 8%, transparent)` : 'var(--bg-surface)',
@@ -74,6 +76,7 @@ const CarteOffre = ({ offre, choisie, onChoisir }) => (
     <span style={{ display: 'flex', flexWrap: 'wrap', gap: '0.3rem', alignItems: 'center', fontSize: '0.7rem', fontWeight: 700, color: 'var(--text-muted)' }}>
       {offre.Nature === 'NEGOCIE' ? 'Prix négocié' : offre.Nature === 'GRILLE' ? 'Grille entreprises' : 'Particuliers'}
       {!offre.PartIA && !offre.PartAFA && <span style={{ color: 'var(--accent-amber)' }}>· Santé seule</span>}
+      {distinction && <span style={{ color: COULEUR }}>· {distinction.replace(/^ - /, '')}</span>}
       {choisie && <CheckCircle2 size={14} style={{ marginLeft: 'auto', color: COULEUR }} />}
     </span>
     <span style={{ fontSize: '1.3rem', fontWeight: 800, letterSpacing: '-0.01em' }}>{fcfa(offre.Cotisation)} <small style={{ fontSize: '0.68rem', fontWeight: 600, color: 'var(--text-muted)', letterSpacing: 0 }}>F par famille</small></span>
@@ -659,12 +662,12 @@ export default function NewOreolePage() {
                 <button type="button" className="btn btn-secondary" style={{ alignSelf: 'flex-start', fontSize: '0.8rem' }} onClick={() => setComparer((c) => !c)}>{comparer ? 'Masquer' : 'Comparer'} les barèmes</button>
               </div>
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 210px), 1fr))', gap: '0.7rem' }}>
-                {offresCible.map((o) => <CarteOffre key={o.IdOffre} offre={o} choisie={Number(idOffre) === o.IdOffre} onChoisir={() => { if (!lectureSeule) { setIdOffre(o.IdOffre); setPrixFamille(''); } }} />)}
+                {offresCible.map((o) => <CarteOffre key={o.IdOffre} offre={o} distinction={distinctionIA(o, offresCible)} choisie={Number(idOffre) === o.IdOffre} onChoisir={() => { if (!lectureSeule) { setIdOffre(o.IdOffre); setPrixFamille(''); } }} />)}
               </div>
               {comparer && (
                 <div className="tableau-defilant" style={{ overflowX: 'auto', marginTop: '0.9rem', border: '1px solid var(--border-subtle)', borderRadius: 10 }}>
                   <table className="data-table" style={{ minWidth: 640, fontSize: '0.8rem' }}>
-                    <thead><tr><th>Garantie, en F CFA</th>{offresCible.map((o) => <th key={o.IdOffre} style={{ textAlign: 'right', color: Number(idOffre) === o.IdOffre ? COULEUR : undefined }}>{fcfa(o.Cotisation)}</th>)}</tr></thead>
+                    <thead><tr><th>Garantie, en F CFA</th>{offresCible.map((o) => <th key={o.IdOffre} style={{ textAlign: 'right', color: Number(idOffre) === o.IdOffre ? COULEUR : undefined }}>{fcfa(o.Cotisation)}{distinctionIA(o, offresCible)}</th>)}</tr></thead>
                     <tbody>{LIGNES_BAREME.map(([l, f]) => <tr key={l}><td>{l}</td>{offresCible.map((o) => <td key={o.IdOffre} style={{ textAlign: 'right', fontWeight: Number(idOffre) === o.IdOffre ? 700 : 400 }}>{f(o)}</td>)}</tr>)}</tbody>
                   </table>
                 </div>
@@ -807,7 +810,7 @@ export default function NewOreolePage() {
                             <td>
                               <select className="form-control" style={{ padding: '0.25rem 0.3rem', fontSize: '0.78rem', minWidth: 96 }} aria-label="Offre" value={l.IdOffre || ''} disabled={lectureSeule || ajout} onChange={(e) => modifierLigne(l.cle, { IdOffre: Number(e.target.value), PartIA: undefined, PartAFA: undefined, PartFichier: false, CotisationImposee: 0 })}>
                                 <option value="">Choisir</option>
-                                {offres.filter((o) => o.Cible === cible || o.IdOffre === l.IdOffre).map((o) => <option key={o.IdOffre} value={o.IdOffre}>{libelleOffre(o)}</option>)}
+                                {offres.filter((o) => o.Cible === cible || o.IdOffre === l.IdOffre).map((o) => <option key={o.IdOffre} value={o.IdOffre}>{libelleOffre(o, offres)}</option>)}
                               </select>
                             </td>
                             <td style={{ textAlign: 'center' }}>
@@ -995,7 +998,7 @@ export default function NewOreolePage() {
           detail={incorporation ? 'Due en entier, sans prorata' : 'Forfait annuel, sans prorata ni ristourne'}
           lignes={[
             ['Souscripteur', souscripteur?.Nom],
-            !incorporation && ['Offre', offre ? `${fcfa(prixFamille || offre.Cotisation)} F` : null],
+            !incorporation && ['Offre', offre ? `${fcfa(prixFamille || offre.Cotisation)} F${distinctionIA(offre, offres)}` : null],
             ['Période', dateEffet ? `${dateFr(dateEffet)} au ${dateFr(dateExpiration)}` : null],
             [particulier ? 'Personnes' : 'Familles', particulier ? (lignes[0]?.Personnes || 1) : lignesServeur.length],
           ]}>

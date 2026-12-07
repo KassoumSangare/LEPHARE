@@ -44,7 +44,7 @@ from production.minene_package import preparer as preparer_package_minene
 from production.models import Devis
 from production.periode_contrat import periode_contrat
 
-from . import import_classique
+from . import import_classique, primes_couvertures
 from .avenant import DROIT_DEROGATION_AGE, detail_avenant_modification
 from .formules_minene import (IMPOSABLES, LIBELLES, ErreurFormule, choisir_formule, imposer_montants, ranger_familles,
                              reglages_familles, texte as texte_rangement)
@@ -485,10 +485,21 @@ def importer_classique(request):
         texte = next((m.get("message") for m in messages if isinstance(m, dict) and m.get("message")), "")
         return Response({"error": f"Import interrompu : {texte or 'erreur inattendue'}."}, status=status.HTTP_400_BAD_REQUEST)
     compte = lambda statut: sum(1 for d in details if d["Statut"] == statut)  # noqa: E731
+    # Prime de chaque collège (demande du 2026-12-07) : prime nette du fichier pour chacune de ses couvertures, reprise par
+    # l'écran quand le devis a plusieurs couvertures ; surprime du devis = celle de toutes ses personnes (fichiers successifs)
+    primes_colleges = [
+        {"IdFiliale": couvertures[(c["IdOffre"], c["IdZone"], c["IdCollege"])], "PrimeGlobale": round(c["PrimeNette"])}
+        for c in analyse["Couvertures"] if (c["IdOffre"], c["IdZone"], c["IdCollege"]) in couvertures
+    ]
+    with connection.cursor() as cursor:
+        cursor.execute("""SELECT COALESCE(SUM(montantsurprime), 0) FROM stdaffilie
+                          WHERE iddevis = %s AND COALESCE(surprimeappliquee, FALSE)""", [devis])
+        surprime_devis = float(cursor.fetchone()[0] or 0)
     return Response({
         **reponse, "DateEffet": effet, "DateExpiration": expiration, "Derogation": derogation,
         "Importes": compte("importé") + compte("dérogation"), "Derogations": compte("dérogation"),
         "Refuses": compte("refusé"), "Ignores": compte("ignoré"), "Lignes": details,
+        "PrimesColleges": primes_colleges, "SurprimeDevis": round(surprime_devis),
     })
 
 
@@ -692,7 +703,13 @@ def enregistrer_devis_sante(request):
                       "habilité (« Déroger à la limite d'âge ») peut enregistrer ce devis."},
             status=status.HTTP_400_BAD_REQUEST,
         )
-    err, lignes = save_quotation_sante(request.user.id, data)
+    # Hors MINENE : prime de chaque collège saisie à l'écran, écrite dans la transaction du calcul (sp_creation_devis_sante v17
+    # les additionne) : défaite si le devis est refusé ; contrôles du devis et de l'opérateur dans primes_couvertures.enregistrer
+    avant = None
+    if "PrimesCouvertures" in request.data and _entier(data.get("IdOffre")) not in OFFRES_MINENE:
+        def avant(cursor):
+            primes_couvertures.enregistrer(cursor, _entier(data["IdDevis"]), request.data.get("PrimesCouvertures"), request.user.id)
+    err, lignes = save_quotation_sante(request.user.id, data, avant=avant)
     ligne = (list(lignes) or [None])[0]
     if err or not ligne or not ligne.ObjectId:
         return Response(
@@ -1103,6 +1120,8 @@ def lire_devis_sante(request, iddevis):
         avenant = detail_avenant_modification(cursor, iddevis)
         # MINENE : formules choisies à la main, primes imposées et formules des offres commerciales du devis
         familles_minene = reglages_familles(cursor, iddevis)
+        # Hors MINENE : prime de chaque collège (couverture), reprise du devis d'origine tant que le devis n'a pas les siennes
+        primes_colleges = primes_couvertures.couvertures(cursor, iddevis)
     for personne in adherents + affilies:
         personne["fichierpiece"] = _url_fichier(personne.get("fichierpiece"))
     for cle in ("primenette", "taxe", "accessoire", "primettc"):
@@ -1119,5 +1138,6 @@ def lire_devis_sante(request, iddevis):
             "garanties": garanties,
             "avenant": avenant,
             "familles_minene": familles_minene,
+            "primes_colleges": primes_colleges,
         }
     )

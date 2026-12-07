@@ -2834,6 +2834,8 @@ const STYLES_FACTURE_RC = `
   .fp-filigrane { position: absolute; z-index: 0; left: 50%; top: 55%; width: 170mm; transform: translate(-50%, -50%); opacity: 0.06; }
   .fp-table th { font-weight: 400; white-space: nowrap; }
   .fp-montants tr:first-child th { border-top: none; }
+  .fp-colleges tr:first-child th { border-top: none; }
+  .fp-colleges td.college { text-align: left; padding-left: 2mm; }
   .fp-montants.serre th { font-size: 10pt; }
   .fp-montants.serre td.v { font-size: 10.5pt; }
 `;
@@ -2922,10 +2924,10 @@ const montantsFacture = (q, { idProduit, nsia, primeImposee = false, fraisGestio
 };
 
 // objet : objet imposé (Facture Oréole MINENE) ; effetPolice : début de la période quand la facture est celle d'un avenant ;
-// primeImposee, fraisGestion : voir montantsFacture
+// primeImposee, fraisGestion : voir montantsFacture ; colleges : Santé à prime par collège, [[libellé, assurés, prime nette]]
 export const buildFacturePrime = (q, {
   contrat = true, idProduit = null, flotte = false, nsia = false, dateFait = null, objet: objetImpose = null, effetPolice = null,
-  primeImposee = false, fraisGestion = null,
+  primeImposee = false, fraisGestion = null, colleges = null,
 } = {}) => {
   const e = echapperHtml;
   const f = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/ /g, ' ');
@@ -2978,6 +2980,12 @@ export const buildFacturePrime = (q, {
         <td class="v">${e(dateCourte(q.DateExpiration))}</td></tr>
       <tr><td class="blanc" colspan="${colonnes}"></td></tr>
     </table>
+    ${colleges?.length ? `<table class="fp-table fp-colleges">
+      <colgroup><col style="width:58%"/><col style="width:17%"/><col style="width:25%"/></colgroup>
+      <tr><th>COLLÈGE</th><th>ASSURÉS</th><th>PRIME NETTE</th></tr>
+      ${colleges.map(([libelle, assures, montant]) => `<tr><td class="v college">${e(libelle)}</td><td class="v">${e(assures ?? '')}</td>
+        <td class="v">${f(montant)}</td></tr>`).join('')}
+    </table>` : ''}
     <table class="fp-table fp-montants${lignesMontants.length > 4 ? ' serre' : ''}">
       <colgroup>${poids.map((p) => `<col style="width:${((p / totalPoids) * 100).toFixed(2)}%"/>`).join('')}</colgroup>
       <tr>${lignesMontants.map(([libelle]) => `<th>${libelle}</th>`).join('')}</tr>
@@ -2987,6 +2995,26 @@ export const buildFacturePrime = (q, {
     <div class="fp-fait">Fait à ${e(villeSignature())}, le ${e(fait)}</div>
     <div class="fp-signe">Pour la société${espaceSignatureManuscrite()}</div>
   </div>`;
+};
+
+// Santé à prime par collège (demande du 2026-12-07 : « faire facture unifiée ») : une seule facture pour le devis, la prime nette
+// de chaque collège détaillée (bordereau des primes, sp_creation_devis_sante v17), la surprime du devis à part ; rien pour un
+// avenant ni quand le détail ne retombe pas sur la prime nette de la quittance
+const collegesFacture = async (q) => {
+  if (!q.IdDevis) return null;
+  try {
+    const b = await impressionSanteApi.bordereau(q.IdDevis);
+    const liste = (b?.Colleges || []).filter((c) => Number(c.Familles) > 0);
+    if (b?.Minene || b?.Avenant || liste.length < 2) return null;
+    const lignes = liste.map((c) => [c.Libelle, Number(c.Personnes) || 0, Math.round(Number(c.PrimeNette) || 0)]);
+    const somme = lignes.reduce((s, [, , m]) => s + m, 0);
+    const pn = Math.round(Number(q.PrimeNetteHorsFga ?? q.PrimeNette) || 0);
+    if (somme > pn) return null;
+    if (pn > somme) lignes.push(['Surprime', '', pn - somme]);
+    return lignes;
+  } catch {
+    return null;
+  }
 };
 
 /** Facture de prime d'un contrat, ou facture proforma d'un devis, au modèle OREOLE (toutes branches sauf MRP). */
@@ -3003,6 +3031,7 @@ export const printFacturePrime = async (quote) => {
     if (!q.IdDevis && !q.IdContrat) throw new Error('Quittance introuvable.');
     const idProduit = idProduitImpression(quote) || (/AUTOMOBILE/i.test(q.LibelleProduit || '') ? 1 : null);
     const numero = contrat ? (q.NumeroFacture || q.NumeroPolice) : q.NumeroDevis;
+    const colleges = idProduit === 5 ? await collegesFacture(q) : null;
     openPrintWindow(`${contrat ? 'Facture de prime' : 'Devis'} ${numero || ''}`.trim(), buildFacturePrime(q, {
       contrat,
       idProduit,
@@ -3012,6 +3041,7 @@ export const printFacturePrime = async (quote) => {
       dateFait: estAvenantIncorporation(quote) ? q.DateEffet : null,
       primeImposee: primeImposeeImpression(quote),
       fraisGestion: fraisGestionImpression(quote),
+      colleges,
     }), fenetre);
   } catch (err) {
     console.error('Erreur facture :', err);

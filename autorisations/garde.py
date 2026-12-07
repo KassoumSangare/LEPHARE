@@ -396,6 +396,8 @@ REGLES = [
              r"assureiainfo|assureiapardevis|adherents-sante-pour-devis-ia|saisiesanteencours|numerosaisiesante|"
              r"(adherent|affilie|filiale)(liste)?ensaisie|listeaffiliesante|ayantdroitia|ayantdroitminene|mrh/devis|"
              r"brouillons|devisdetgarantie|valeursusuelles)(/|$)", "devis.view"),
+    # BNS Automobile d'un assuré selon son ancienneté sans sinistre (calcul sans enregistrement, production/bns_auto.py)
+    R("GET", r"auto/bns/?$", "devis.view"),
     # ---- contrats
     R("GET", r"renouvellement/\d+/?$", "contrats.view"),
     R("GET", r"courrier-renouvellement/?$", "clients.view"),
