@@ -65,9 +65,9 @@ class PaiementCommission(models.Model):
     
     created_at = models.DateTimeField(auto_now_add=True)
     updated_at = models.DateTimeField(auto_now=True)
-    # Règlement de la commission par l'assureur (chèque ou virement) et bordereau de réclamation
-    # auquel il répond
-    MODES_PAIEMENT = [('CHQ', 'Chèque'), ('VIR', 'Virement')]
+    # Règlement de la commission par l'assureur (chèque, virement, espèces ou paiement mobile : demande du
+    # 2026-12-08) et bordereau de réclamation auquel il répond
+    MODES_PAIEMENT = [('CHQ', 'Chèque'), ('VIR', 'Virement'), ('ESP', 'Espèces'), ('PYM', 'Paiement mobile')]
     mode_paiement = models.CharField(max_length=3, choices=MODES_PAIEMENT, default='VIR')
     reference_paiement = models.CharField(max_length=50, blank=True, default='')
     banque = models.ForeignKey(

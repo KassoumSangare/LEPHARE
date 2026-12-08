@@ -1,8 +1,15 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { saisirTexte } from '../../../utils/dialogue';
-import { Ban, CheckCircle2, ClipboardList, Coins, FileSpreadsheet, FileText, Loader2, Mail, Printer, RefreshCw, Send, Wallet } from 'lucide-react';
+import {
+  Ban, Banknote, CalendarDays, CheckCircle2, ClipboardList, Coins, FileSpreadsheet, FileText, Hourglass, Inbox, Loader2, Mail,
+  Printer, RefreshCw, Send, Wallet,
+} from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
+import {
+  Anime, Detail, francs, heureMaj, Jauge, MiniBarres, nombre, pluriel, pourcent, Repartition, Section, Tuile,
+} from '../../../components/common/Cockpit';
 import { Modal } from '../../../components/common/Modal';
+import { SqueletteLignes } from '../../../components/common/Squelette';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { useToast } from '../../../context/ToastContext';
 import { exportToExcel, exportToPdf } from '../../../utils/exportUtils';
@@ -10,6 +17,7 @@ import { aujourdhui, bornesMois, dateFr, fcfa, messageErreurApi } from '../../..
 import { imprimerCourrierReclamation, imprimerEtatRecapitulatifCommissions, imprimerRecapitulatifReclamation } from '../../../utils/impressionsFinance';
 import { documentsCompagnie } from '../../../utils/parametrage';
 import { trierParLibelle } from '../../../utils/sortUtils';
+import { useActualisationAuto } from '../../../utils/useActualisationAuto';
 
 // Commissions du cabinet (son chiffre d'affaires, pas les émissions). Après le reversement de la
 // prime entière à la compagnie, les quittances reversées sont cochées dans un bordereau
@@ -17,30 +25,44 @@ import { trierParLibelle } from '../../../utils/sortUtils';
 // ou virement (encaissement imputé sur les lignes du bordereau). États des commissions payées et
 // non payées, état récapitulatif (payées / en attente de paiement, par compagnie et par mois, imprimable
 // et en Excel). Les apporteurs ont leur module : pages/admin/apporteurs/ApporteursPage.jsx.
+// Demande du 2026-12-08 (« dynamisme des commissions encaissées ») : les indicateurs portent sur toutes les quittances de
+// la compagnie et de la période (Synthese de GET finance/commissions/), quel que soit le filtre du tableau ; chiffres relus
+// à chaque changement de filtre, chaque minute et après chaque règlement, sans bouton « Afficher ».
 const COULEURS = { A_RECLAMER: 'blue', RECLAMEE: 'amber', PARTIELLE: 'amber', PAYEE: 'emerald', EMISE: 'amber', ANNULEE: 'rose' };
+// Filtres du tableau : valeur du paramètre statut, libellé, compteur de la synthèse
 const FILTRES_STATUT = [
-  ['A_RECLAMER', 'À réclamer'], ['NON_PAYEES', 'Non payées'], ['PAYEES', 'Payées'], ['', 'Toutes les quittances reversées'],
+  ['A_RECLAMER', 'À réclamer', 'A_RECLAMER'], ['RECLAMEES', 'Réclamées, en attente', 'RECLAMEES'],
+  ['PAYEES', 'Encaissées', 'PAYEES'], ['', 'Toutes', 'TOUTES'],
 ];
+// Raccourcis de période (date du reversement)
+const PERIODES = [['mois', 'Ce mois'], ['precedent', 'Mois précédent'], ['annee', 'Cette année'], ['tout', 'Tout']];
+const bornesPeriode = (cle) => {
+  const jour = aujourdhui();
+  const [a, m] = jour.split('-').map(Number);
+  if (cle === 'mois') return bornesMois(jour);
+  if (cle === 'precedent') return bornesMois(m === 1 ? `${a - 1}-12-01` : `${a}-${String(m - 1).padStart(2, '0')}-01`);
+  if (cle === 'annee') return [`${a}-01-01`, `${a}-12-31`];
+  return ['', ''];
+};
+const mouvementReduit = () => Boolean(window.matchMedia?.('(prefers-reduced-motion: reduce)').matches);
+// Où en sont les commissions dues (barre empilée, même teinte que les tuiles) : encaissées, réclamées, à réclamer
+const LEGENDE_AVANCEMENT = [
+  { serie: 3, libelle: 'Encaissées', cle: 'CommissionPayee' },
+  { serie: 2, libelle: 'Réclamées, en attente', cle: 'EnAttenteReclamee' },
+  { serie: 1, libelle: 'À réclamer', cle: 'EnAttenteAReclamer' },
+];
+const partsAvancement = (g) => LEGENDE_AVANCEMENT.map(({ serie, libelle, cle }) => ({ serie, libelle, valeur: Number(g[cle]) || 0 }));
 
-const Onglet = ({ actif, onClick, icone: Icone, children }) => (
-  <button type="button" role="tab" aria-selected={actif} className={`btn ${actif ? 'btn-primary' : 'btn-secondary'}`}
-    onClick={onClick} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-    <Icone size={15} /> {children}
+const Onglet = ({ actif, onClick, icone: Icone, compte, children }) => (
+  <button type="button" role="tab" aria-selected={actif} className={actif ? 'actif' : ''} onClick={onClick}>
+    <Icone size={15} aria-hidden="true" /> {children}
+    {compte !== undefined && <span className="cm-compte">{nombre(compte)}</span>}
   </button>
-);
-
-const Carte = ({ libelle, valeur, detail, couleur = 'var(--text-primary)' }) => (
-  <div className="glass-panel" style={{ padding: '1rem 1.1rem' }}>
-    <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', fontWeight: 700, color: 'var(--text-muted)' }}>{libelle}</div>
-    <div style={{ fontSize: '1.3rem', fontWeight: 900, color: couleur, marginTop: '0.2rem' }}>{valeur}</div>
-    {detail && <div style={{ fontSize: '0.78rem', color: 'var(--text-secondary)', marginTop: '0.15rem' }}>{detail}</div>}
-  </div>
 );
 
 // ------------------------------------------------------------------ état récapitulatif
 const DROITE = { textAlign: 'right' };
 const libelleMois = (cle) => (cle ? new Date(`${cle}-01T00:00:00`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }) : '-');
-const pourcent = (v) => `${Number(v || 0).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} %`;
 // Ancienneté d'une commission en attente : au-delà de 30 jours à relancer, au-delà de 60 jours en retard
 const Anciennete = ({ jours }) => (jours === null || jours === undefined ? null
   : <StatusBadge label={`${jours} j`} color={jours > 60 ? 'rose' : jours > 30 ? 'amber' : 'blue'} />);
@@ -70,15 +92,7 @@ const SyntheseCommissions = ({ libelle, groupes, total }) => (
   </div>
 );
 
-const Section = ({ titre, detail, children }) => (
-  <div className="glass-panel" style={{ padding: '1rem 1.1rem' }}>
-    <div style={{ fontWeight: 800, marginBottom: detail ? '0.15rem' : '0.5rem' }}>{titre}</div>
-    {detail && <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', marginBottom: '0.6rem' }}>{detail}</div>}
-    {children}
-  </div>
-);
-
-const Vide = ({ children }) => <div style={{ color: 'var(--text-muted)', fontSize: '0.88rem', padding: '0.4rem 0' }}>{children}</div>;
+const Vide = ({ children }) => <div className="cockpit-rien"><Inbox size={18} aria-hidden="true" /><span>{children}</span></div>;
 
 const EtatRecapitulatif = ({ recap }) => {
   const t = recap.Total;
@@ -88,11 +102,17 @@ const EtatRecapitulatif = ({ recap }) => {
   const somme = (liste, cle) => liste.reduce((s, x) => s + (Number(x[cle]) || 0), 0);
   return (
     <>
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.75rem' }}>
-        <Carte libelle="Commissions dues" valeur={`${fcfa(t.CommissionDue)} F`} detail={`${t.Nombre} quittance(s) - ${fcfa(t.PrimesReversees)} F de primes reversées`} />
-        <Carte libelle="Commissions payées" valeur={`${fcfa(t.CommissionPayee)} F`} couleur="var(--accent-emerald)" detail={`Recouvré : ${pourcent(t.TauxRecouvrement)}`} />
-        <Carte libelle="En attente : réclamées" valeur={`${fcfa(t.EnAttenteReclamee)} F`} couleur="var(--accent-amber)" detail={`${reclamations.length} bordereau(x) en attente du règlement de l'assureur`} />
-        <Carte libelle="En attente : non réclamées" valeur={`${fcfa(t.EnAttenteAReclamer)} F`} couleur="var(--accent-amber)" detail="Bordereau récapitulatif à émettre" />
+      <div className="cockpit-tuiles">
+        <Tuile titre="Commissions dues" icone={Coins} couleur="purple" valeur={<Anime valeur={t.CommissionDue} format={francs} />}
+          lignes={[`${pluriel(t.Nombre, 'quittance', 'quittances')} - ${francs(t.PrimesReversees)} de primes reversées`]} />
+        <Tuile titre="Commissions payées" icone={Wallet} couleur="emerald" valeur={<Anime valeur={t.CommissionPayee} format={francs} />}
+          lignes={[`Recouvré : ${pourcent(t.TauxRecouvrement)}`]}>
+          <Jauge taux={t.TauxRecouvrement} libelle="Taux de recouvrement des commissions" />
+        </Tuile>
+        <Tuile titre="En attente : réclamées" icone={Hourglass} couleur="amber" valeur={<Anime valeur={t.EnAttenteReclamee} format={francs} />}
+          lignes={[`${pluriel(reclamations.length, 'bordereau', 'bordereaux')} en attente du règlement de l'assureur`]} />
+        <Tuile titre="En attente : non réclamées" icone={Send} couleur="blue" valeur={<Anime valeur={t.EnAttenteAReclamer} format={francs} />}
+          lignes={['Bordereau récapitulatif à émettre']} />
       </div>
 
       {recap.ParCompagnie.length > 1 && (
@@ -107,11 +127,11 @@ const EtatRecapitulatif = ({ recap }) => {
       )}
 
       <Section titre="Commissions payées - règlements reçus des assureurs"
-        detail="Montant de chaque règlement et part imputée sur les quittances de la période (leur total est celui des commissions payées).">
+        sousTitre="Montant de chaque règlement et part imputée sur les quittances de la période (leur total est celui des commissions payées).">
         {reglements.length ? (
           <div className="table-wrapper">
             <table className="data-table">
-              <thead><tr><th>Date</th><th>Compagnie</th><th>N° du règlement</th><th>Bordereau réclamé</th><th>Mode</th><th>N° chèque / virement</th><th>Banque</th><th style={DROITE}>Quittances</th><th style={DROITE}>Montant du règlement</th><th style={DROITE}>Commissions réglées</th></tr></thead>
+              <thead><tr><th>Date</th><th>Compagnie</th><th>N° du règlement</th><th>Bordereau réclamé</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={DROITE}>Quittances</th><th style={DROITE}>Montant du règlement</th><th style={DROITE}>Commissions réglées</th></tr></thead>
               <tbody>
                 {reglements.map((p) => (
                   <tr key={p.IdPaiement}>
@@ -128,7 +148,7 @@ const EtatRecapitulatif = ({ recap }) => {
       </Section>
 
       <Section titre="En attente de paiement - commissions réclamées à l'assureur"
-        detail="Bordereaux récapitulatifs émis dont le règlement n'est pas reçu en totalité ; ancienneté depuis leur émission.">
+        sousTitre="Bordereaux récapitulatifs émis dont le règlement n'est pas reçu en totalité ; ancienneté depuis leur émission.">
         {reclamations.length ? (
           <div className="table-wrapper">
             <table className="data-table">
@@ -149,7 +169,7 @@ const EtatRecapitulatif = ({ recap }) => {
       </Section>
 
       <Section titre="En attente de paiement - commissions non encore réclamées"
-        detail="Primes reversées dont la commission n'est sur aucun bordereau récapitulatif : à réclamer depuis l'onglet « État des commissions ».">
+        sousTitre="Primes reversées dont la commission n'est sur aucun bordereau récapitulatif : à réclamer depuis l'onglet « État des commissions ».">
         {nonReclamees.length ? (
           <div className="table-wrapper">
             <table className="data-table">
@@ -171,7 +191,148 @@ const EtatRecapitulatif = ({ recap }) => {
   );
 };
 
+// ------------------------------------------------------------------ indicateurs de l'état des commissions
+// s : Synthese de GET finance/commissions/ (toutes les quittances de la compagnie et de la période)
+const IndicateursCommissions = ({ s, voirStatut }) => {
+  const enc = s.Encaissements || { ParMois: [], Derniers: [], CeMois: 0, NombreReglements: 0 };
+  const dernier = enc.Derniers?.[0];
+  const aReclamer = s.Compteurs?.A_RECLAMER?.Nombre || 0;
+  return (
+    <div className="cockpit-tuiles cm-indicateurs">
+      <Tuile
+        vedette
+        titre="Commissions encaissées"
+        icone={Wallet}
+        couleur="emerald"
+        action={() => voirStatut('PAYEES')}
+        aide="Commissions réglées par les assureurs sur les quittances reversées de la sélection"
+        valeur={<Anime valeur={s.CommissionPayee} format={francs} />}
+        evolution={<span className="cm-taux"><strong>{pourcent(s.TauxRecouvrement)}</strong> des commissions dues</span>}
+      >
+        <Jauge taux={s.TauxRecouvrement} libelle="Part des commissions dues déjà encaissée" />
+        <dl className="cockpit-chiffres-cles">
+          <div><dt>Ce mois-ci</dt><dd>{francs(enc.CeMois)}</dd><dd className="aide">{libelleMois(aujourdhui().slice(0, 7))}</dd></div>
+          <div>
+            <dt>Dernier règlement</dt>
+            <dd>{dernier ? francs(dernier.Montant) : '-'}</dd>
+            <dd className="aide">{dernier ? `${dateFr(dernier.DatePaiement)} - ${dernier.Compagnie}` : 'aucun'}</dd>
+          </div>
+          <div><dt>Règlements reçus</dt><dd>{nombre(enc.NombreReglements)}</dd><dd className="aide">chèques et virements</dd></div>
+        </dl>
+        {enc.ParMois?.length > 0 && (
+          <div className="cm-encaissees">
+            <MiniBarres titre="Encaissées" valeurs={enc.ParMois.map((m) => m.Montant)} libelles={enc.ParMois.map((m) => libelleMois(m.Mois))} />
+          </div>
+        )}
+      </Tuile>
+      <Tuile
+        titre="Commissions dues"
+        icone={Coins}
+        couleur="purple"
+        action={() => voirStatut('')}
+        valeur={<Anime valeur={s.CommissionDue} format={francs} />}
+        lignes={[
+          <Detail libelle="Primes reversées aux compagnies" valeur={francs(s.PrimesReversees)} />,
+          <Detail libelle="Quittances reversées" valeur={nombre(s.Nombre)} />,
+        ]}
+      >
+        <Repartition libelle="Commissions dues" parts={partsAvancement(s)} />
+      </Tuile>
+      <Tuile
+        titre="Réclamées, en attente de règlement"
+        icone={Hourglass}
+        couleur="amber"
+        action={() => voirStatut('RECLAMEES')}
+        valeur={<Anime valeur={s.EnAttenteReclamee} format={francs} />}
+        lignes={s.BordereauxEnAttente ? [
+          `${pluriel(s.BordereauxEnAttente, 'bordereau', 'bordereaux')} chez les assureurs`,
+          <span className="cm-anciennete">Plus ancien émis le {dateFr(s.PlusAncienneReclamation)} <Anciennete jours={s.AncienneteMax} /></span>,
+        ] : ['Aucun bordereau en attente de règlement']}
+      />
+      <Tuile
+        titre="À réclamer"
+        icone={Send}
+        couleur="blue"
+        action={() => voirStatut('A_RECLAMER')}
+        valeur={<Anime valeur={s.EnAttenteAReclamer} format={francs} />}
+        lignes={[aReclamer ? `${pluriel(aReclamer, 'quittance', 'quittances')} à mettre sur un bordereau` : 'Toutes les commissions sont réclamées']}
+      />
+    </div>
+  );
+};
+
+// Avancement des commissions de chaque compagnie ; un clic sur la compagnie filtre l'écran sur elle
+const AvancementCompagnies = ({ compagnies, filtree, onChoisir }) => (
+  <>
+    <div className="table-wrapper">
+      <table className="cockpit-branches">
+        <thead>
+          <tr><th>Compagnie</th><th className="nombre">Dues</th><th className="nombre">Encaissées</th><th>Avancement</th></tr>
+        </thead>
+        <tbody>
+          {compagnies.map((g) => (
+            <tr key={g.IdCompagnie ?? g.Compagnie}>
+              <td>
+                {filtree || !g.IdCompagnie ? <strong>{g.Compagnie}</strong> : (
+                  <button type="button" className="cm-lien" onClick={() => onChoisir(g.IdCompagnie)} title={`N'afficher que ${g.Compagnie}`}>{g.Compagnie}</button>
+                )}
+                <span className="secondaire">{pluriel(g.Nombre, 'quittance', 'quittances')}</span>
+              </td>
+              <td className="nombre montant">{francs(g.CommissionDue)}</td>
+              <td className="nombre montant cm-encaisse">{francs(g.CommissionPayee)}</td>
+              <td>
+                <div className="part">
+                  <div className="cockpit-barre cm-pile" role="img"
+                    aria-label={`${g.Compagnie} : ${partsAvancement(g).map((p) => `${p.libelle} ${francs(p.valeur)}`).join(', ')}`}>
+                    {g.CommissionDue > 0 && partsAvancement(g).filter((p) => p.valeur > 0).map((p) => (
+                      <span key={p.serie} className={`serie-${p.serie}`} style={{ width: `${(p.valeur * 100) / g.CommissionDue}%` }} title={`${p.libelle} : ${francs(p.valeur)}`} />
+                    ))}
+                  </div>
+                  <span>{pourcent(g.TauxRecouvrement)}</span>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+    <ul className="cockpit-repartition-legende cm-legende">
+      {LEGENDE_AVANCEMENT.map((p) => (
+        <li key={p.serie}><span className={`cockpit-cle serie-${p.serie}`} aria-hidden="true" /><span className="libelle">{p.libelle}</span></li>
+      ))}
+    </ul>
+  </>
+);
+
+// Derniers règlements des assureurs (part imputée sur les quittances de la sélection) ; ouvre le bordereau réglé
+const DerniersReglements = ({ reglements, onOuvrir }) => (reglements.length ? (
+  <ul className="cm-reglements">
+    {reglements.map((p) => (
+      <li key={p.IdPaiement}>
+        <button type="button" onClick={() => onOuvrir(p.IdReclamation)} disabled={!p.IdReclamation}
+          title={p.MontantReglement !== p.Montant ? `Règlement de ${francs(p.MontantReglement)}` : undefined}>
+          <span className="icone" aria-hidden="true"><Banknote size={16} /></span>
+          <span className="texte">
+            <strong>{p.Compagnie}</strong>
+            <span>{[dateFr(p.DatePaiement), [p.Mode, p.Banque].filter(Boolean).join(' '), p.Reclamation].filter(Boolean).join(' - ')}</span>
+          </span>
+          <span className="montant">{francs(p.Montant)}</span>
+        </button>
+      </li>
+    ))}
+  </ul>
+) : <Vide>Aucun règlement reçu sur ces quittances.</Vide>);
+
 // ------------------------------------------------------------------ règlement de l'assureur
+// Modes de règlement d'une commission (production/views_finance.MODES_REGLEMENT_COMMISSION). Demande du 2026-12-08 : espèces
+// et paiement mobile en plus du virement et du chèque ; sans banque ; en espèces, le n° du reçu est facultatif.
+const MODES_REGLEMENT = [
+  { code: 'VIR', libelle: 'Virement', reference: 'Référence du virement', banque: true },
+  { code: 'CHQ', libelle: 'Chèque', reference: 'N° du chèque', banque: true },
+  { code: 'ESP', libelle: 'Espèces', reference: 'N° du reçu', facultatif: true },
+  { code: 'PYM', libelle: 'Paiement mobile', reference: "N° du reçu de l'opérateur", indication: 'Orange Money, MTN, Moov, Wave…' },
+];
+
 const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const { success, error: toastError } = useToast();
   const [saisie, setSaisie] = useState({});
@@ -180,6 +341,12 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
     if (reclamation) setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '' });
   }, [reclamation]);
   const champ = (cle) => (e) => setSaisie((s) => ({ ...s, [cle]: e.target.value }));
+  const mode = MODES_REGLEMENT.find((m) => m.code === saisie.Mode) || MODES_REGLEMENT[0];
+  // Espèces, paiement mobile : la banque choisie avant le changement de mode est retirée
+  const choisirMode = (e) => {
+    const suivant = MODES_REGLEMENT.find((m) => m.code === e.target.value);
+    setSaisie((s) => ({ ...s, Mode: suivant.code, IdBanque: suivant.banque ? s.IdBanque : '' }));
+  };
 
   const enregistrer = async (e) => {
     e.preventDefault();
@@ -202,26 +369,28 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
         <form onSubmit={enregistrer} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.8rem' }}>
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="rg-mode">Mode de règlement</label>
-            <select id="rg-mode" className="form-control" value={saisie.Mode} onChange={champ('Mode')}>
-              <option value="VIR">Virement</option>
-              <option value="CHQ">Chèque</option>
+            <select id="rg-mode" className="form-control" value={mode.code} onChange={choisirMode}>
+              {MODES_REGLEMENT.map((m) => <option key={m.code} value={m.code}>{m.libelle}</option>)}
             </select>
           </div>
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="rg-date">Date du règlement</label>
             <input id="rg-date" type="date" className="form-control" required value={saisie.DatePaiement || ''} onChange={champ('DatePaiement')} />
           </div>
+          {mode.banque && (
+            <div className="form-group" style={{ margin: 0 }}>
+              <label className="form-label" htmlFor="rg-banque">Banque{mode.code === 'CHQ' ? ' du chèque' : ''}</label>
+              {/* Tout chèque porte sa banque (demande du 2026-10-21) */}
+              <select id="rg-banque" className="form-control" required={mode.code === 'CHQ'} value={saisie.IdBanque || ''} onChange={champ('IdBanque')}>
+                <option value="">{mode.code === 'CHQ' ? 'Choisir' : 'Facultatif'}</option>
+                {banques.map((b) => <option key={b.idbanque} value={b.idbanque}>{b.libelle}</option>)}
+              </select>
+            </div>
+          )}
           <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" htmlFor="rg-banque">Banque{saisie.Mode === 'CHQ' ? ' du chèque' : ''}</label>
-            {/* Tout chèque porte sa banque (demande du 2026-10-21) */}
-            <select id="rg-banque" className="form-control" required={saisie.Mode === 'CHQ'} value={saisie.IdBanque || ''} onChange={champ('IdBanque')}>
-              <option value="">{saisie.Mode === 'CHQ' ? 'Choisir' : 'Facultatif'}</option>
-              {banques.map((b) => <option key={b.idbanque} value={b.idbanque}>{b.libelle}</option>)}
-            </select>
-          </div>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" htmlFor="rg-ref">{saisie.Mode === 'CHQ' ? 'N° du chèque' : 'Référence du virement'}</label>
-            <input id="rg-ref" className="form-control" required maxLength={50} value={saisie.ReferencePaiement || ''} onChange={champ('ReferencePaiement')} />
+            <label className="form-label" htmlFor="rg-ref">{mode.reference}</label>
+            <input id="rg-ref" className="form-control" required={!mode.facultatif} maxLength={50} value={saisie.ReferencePaiement || ''}
+              onChange={champ('ReferencePaiement')} placeholder={mode.facultatif ? 'Facultatif' : mode.indication} />
           </div>
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="rg-montant">Montant reçu (F)</label>
@@ -284,7 +453,7 @@ const ReclamationModal = ({ reclamation, onClose, onRegler, onAnnuler }) => (
           <>
             <div style={{ fontWeight: 800, margin: '1rem 0 0.4rem' }}>Règlements reçus de l'assureur</div>
             <table className="data-table">
-              <thead><tr><th>Référence</th><th>Date</th><th>Mode</th><th>N° chèque / virement</th><th>Banque</th><th style={{ textAlign: 'right' }}>Montant</th></tr></thead>
+              <thead><tr><th>Référence</th><th>Date</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={{ textAlign: 'right' }}>Montant</th></tr></thead>
               <tbody>
                 {reclamation.Paiements.map((p) => (
                   <tr key={p.IdPaiement}><td>{p.Reference}</td><td>{dateFr(p.DatePaiement)}</td><td>{p.Mode}</td><td>{p.ReferencePaiement}</td><td>{p.Banque}</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(p.Montant)}</td></tr>
@@ -325,52 +494,92 @@ export const CommissionDashboardPage = () => {
   const [reclamations, setReclamations] = useState([]);
   const [detail, setDetail] = useState(null);
   const [aRegler, setARegler] = useState(null);
-  const [chargement, setChargement] = useState(false);
+  const [chargement, setChargement] = useState(true);
   const [envoi, setEnvoi] = useState(false);
   const [recap, setRecap] = useState(null);
   const [chargementRecap, setChargementRecap] = useState(false);
   const [telechargement, setTelechargement] = useState(false);
+  const [majLe, setMajLe] = useState(null);
+  // Numéro de la dernière lecture : une réponse arrivée après un changement de filtre est écartée
+  const lectureEtat = useRef(0);
+  const lectureRecap = useRef(0);
+  const tableau = useRef(null);
 
   useEffect(() => {
     settingsApi.getCompanies().then((l) => setCompagnies(Array.isArray(l) ? l : [])).catch(() => {});
     settingsApi.getBanques().then((l) => setBanques(Array.isArray(l) ? l : [])).catch(() => {});
   }, []);
 
-  const chargerEtat = () => {
-    setChargement(true);
-    const params = Object.fromEntries(Object.entries(filtres).filter(([, v]) => v !== ''));
-    financeApi.commissions(params)
-      .then((r) => { setEtat(r); setSelection(new Set()); })
-      .catch((err) => toastError(`État des commissions indisponible : ${messageErreurApi(err)}`))
-      .finally(() => setChargement(false));
+  // silencieux : relecture automatique, sans atténuer les chiffres ni message en cas d'échec (ils restent en place)
+  const chargerEtat = async ({ silencieux = false } = {}) => {
+    const numero = ++lectureEtat.current;
+    if (!silencieux) setChargement(true);
+    try {
+      const r = await financeApi.commissions(Object.fromEntries(Object.entries(filtres).filter(([, v]) => v !== '')));
+      if (numero !== lectureEtat.current) return;
+      setEtat(r);
+      // Cases cochées gardées tant que leur quittance est encore à réclamer (relecture automatique pendant la préparation)
+      const encore = new Set((r.Lignes || []).filter((l) => l.Statut === 'A_RECLAMER').map((l) => l.IdDetailReversement));
+      setSelection((s) => (s.size ? new Set([...s].filter((id) => encore.has(id))) : s));
+      setMajLe(Date.now());
+    } catch (err) {
+      if (!silencieux && numero === lectureEtat.current) toastError(`État des commissions indisponible : ${messageErreurApi(err)}`);
+    } finally {
+      if (numero === lectureEtat.current) setChargement(false);
+    }
   };
   // État récapitulatif : compagnie et période de reversement des filtres (le statut ne s'y applique pas)
   const paramsRecap = () => Object.fromEntries(['compagnie', 'du', 'au'].filter((c) => filtres[c] !== '').map((c) => [c, filtres[c]]));
-  const chargerRecap = () => {
-    setChargementRecap(true);
-    financeApi.recapitulatifCommissions(paramsRecap())
-      .then(setRecap)
-      .catch((err) => toastError(`État récapitulatif indisponible : ${messageErreurApi(err)}`))
-      .finally(() => setChargementRecap(false));
+  const chargerRecap = async ({ silencieux = false } = {}) => {
+    const numero = ++lectureRecap.current;
+    if (!silencieux) setChargementRecap(true);
+    try {
+      const r = await financeApi.recapitulatifCommissions(paramsRecap());
+      if (numero === lectureRecap.current) setRecap(r);
+    } catch (err) {
+      if (!silencieux && numero === lectureRecap.current) toastError(`État récapitulatif indisponible : ${messageErreurApi(err)}`);
+    } finally {
+      if (numero === lectureRecap.current) setChargementRecap(false);
+    }
   };
   const telechargerRecap = async () => {
     setTelechargement(true);
     try {
-      const periode = [filtres.du && `du ${dateFr(filtres.du)}`, filtres.au && `au ${dateFr(filtres.au)}`].filter(Boolean).join(' ') || 'toutes périodes';
+      const periodeRecap = [filtres.du && `du ${dateFr(filtres.du)}`, filtres.au && `au ${dateFr(filtres.au)}`].filter(Boolean).join(' ') || 'toutes périodes';
       await financeApi.telechargerRecapitulatifCommissions(paramsRecap(),
-        `Etat recapitulatif des commissions ${recap?.Compagnie || 'toutes compagnies'} ${periode}.xlsx`.replace(/\//g, '-'));
+        `Etat recapitulatif des commissions ${recap?.Compagnie || 'toutes compagnies'} ${periodeRecap}.xlsx`.replace(/\//g, '-'));
     } catch (err) {
       toastError(`Excel non téléchargé : ${messageErreurApi(err)}`);
     } finally {
       setTelechargement(false);
     }
   };
-  const chargerReclamations = () => financeApi.reclamations(filtres.compagnie ? { compagnie: filtres.compagnie } : {})
+  const chargerReclamations = ({ silencieux = false } = {}) => financeApi.reclamations(filtres.compagnie ? { compagnie: filtres.compagnie } : {})
     .then((r) => setReclamations(r.Reclamations || []))
-    .catch((err) => toastError(`Bordereaux indisponibles : ${messageErreurApi(err)}`));
-  useEffect(() => { chargerEtat(); chargerReclamations(); }, []); // eslint-disable-line react-hooks/exhaustive-deps
+    .catch((err) => { if (!silencieux) toastError(`Bordereaux indisponibles : ${messageErreurApi(err)}`); });
+
+  // Chiffres relus dès qu'un filtre change ; une date tapée au clavier est lue une fois la frappe finie
+  useEffect(() => {
+    const minuterie = setTimeout(() => chargerEtat(), 250);
+    return () => clearTimeout(minuterie);
+  }, [filtres.compagnie, filtres.du, filtres.au, filtres.statut]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => { chargerReclamations(); }, [filtres.compagnie]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (onglet !== 'recapitulatif') return undefined;
+    const minuterie = setTimeout(() => chargerRecap(), 250);
+    return () => clearTimeout(minuterie);
+  }, [onglet, filtres.compagnie, filtres.du, filtres.au]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  const actualiser = (options) => {
+    chargerEtat(options);
+    chargerReclamations(options);
+    if (onglet === 'recapitulatif') chargerRecap(options);
+  };
+  // Aucun montant figé : relus chaque minute tant que l'écran est affiché, et au retour sur l'onglet
+  useActualisationAuto(() => actualiser({ silencieux: true }), majLe);
 
   const lignes = etat?.Lignes || [];
+  const synthese = etat?.Synthese;
   const reclamables = lignes.filter((l) => l.Statut === 'A_RECLAMER');
   const cochees = lignes.filter((l) => selection.has(l.IdDetailReversement));
   const compagniesCochees = new Set(cochees.map((l) => l.IdCompagnie));
@@ -380,10 +589,24 @@ export const CommissionDashboardPage = () => {
     return suivant;
   });
   const champ = (cle) => (e) => setFiltres((f) => ({ ...f, [cle]: e.target.value }));
+  const periodeActive = PERIODES.find(([cle]) => {
+    const [du, au] = bornesPeriode(cle);
+    return du === filtres.du && au === filtres.au;
+  })?.[0];
+  const choisirPeriode = (cle) => {
+    const [du, au] = bornesPeriode(cle);
+    setFiltres((f) => ({ ...f, du, au }));
+  };
+  // Clic sur un indicateur : le tableau montre ses quittances
+  const voirStatut = (statut) => {
+    setFiltres((f) => ({ ...f, statut }));
+    requestAnimationFrame(() => tableau.current?.scrollIntoView({ behavior: mouvementReduit() ? 'auto' : 'smooth', block: 'start' }));
+  };
+  const ouvrirBordereau = (id) => financeApi.reclamation(id).then(setDetail)
+    .catch((err) => toastError(`Bordereau indisponible : ${messageErreurApi(err)}`));
 
-  // Chiffre d'affaires du cabinet = commissions (dues sur les primes reversées, encaissées, restant dues)
+  // Lignes du tableau (filtre de statut) : export Excel / PDF
   const totaux = etat?.Total;
-  const reclameesNonPayees = useMemo(() => reclamations.filter((r) => r.Statut !== 'ANNULEE').reduce((s, r) => s + r.Reste, 0), [reclamations]);
 
   const emettre = async () => {
     if (compagniesCochees.size !== 1) {
@@ -398,6 +621,7 @@ export const CommissionDashboardPage = () => {
       });
       success(`Bordereau ${rc.Reference} émis : ${fcfa(rc.MontantCommissions)} F de commissions réclamées à ${rc.Compagnie}.`);
       setDetail(rc);
+      setSelection(new Set());
       chargerEtat();
       chargerReclamations();
     } catch (err) {
@@ -449,92 +673,126 @@ export const CommissionDashboardPage = () => {
   };
 
   return (
-    <div style={{ display: 'flex', flexDirection: 'column', gap: '1.25rem', paddingBottom: '2rem' }}>
-      <div>
-        <h1 className="title-xl" style={{ display: 'flex', alignItems: 'center', gap: '0.65rem', margin: 0 }}>
-          <Coins size={26} style={{ color: 'var(--primary-500)' }} /> Commissions du cabinet
-        </h1>
-        <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', margin: '0.3rem 0 0', maxWidth: 920 }}>
-          Le chiffre d'affaires du cabinet est le montant de ses commissions. Elles sont réclamées à chaque compagnie par un bordereau
-          récapitulatif des quittances reversées, puis encaissées à réception du chèque ou du virement de l'assureur.
-        </p>
+    <div className="cockpit" style={{ paddingBottom: '2rem' }}>
+      <div className="glass-panel cockpit-entete">
+        <div>
+          <span className="cockpit-surtitre">
+            <CalendarDays size={13} aria-hidden="true" />
+            Chiffre d'affaires du cabinet{majLe ? ` - à jour à ${heureMaj(majLe)}` : ''}
+          </span>
+          <h1 className="title-xl">Commissions du cabinet</h1>
+          <p>
+            Réclamées à chaque compagnie par un bordereau récapitulatif des quittances reversées, puis encaissées à réception
+            du règlement de l'assureur.
+          </p>
+        </div>
+        <div className="cockpit-raccourcis">
+          <button type="button" className="btn btn-secondary" onClick={() => actualiser()} aria-busy={chargement} title="Relire les chiffres">
+            <RefreshCw size={16} className={chargement ? 'spin' : undefined} /><span>Actualiser</span>
+          </button>
+        </div>
       </div>
 
-      <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }} role="tablist">
+      <div className="cockpit-segments cm-onglets" role="tablist" aria-label="Commissions du cabinet">
         <Onglet actif={onglet === 'etat'} onClick={() => setOnglet('etat')} icone={Coins}>État des commissions</Onglet>
-        <Onglet actif={onglet === 'recapitulatif'} onClick={() => { setOnglet('recapitulatif'); chargerRecap(); }} icone={ClipboardList}>État récapitulatif (payées / en attente)</Onglet>
-        <Onglet actif={onglet === 'bordereaux'} onClick={() => setOnglet('bordereaux')} icone={FileText}>Bordereaux de réclamation ({reclamations.length})</Onglet>
+        <Onglet actif={onglet === 'recapitulatif'} onClick={() => setOnglet('recapitulatif')} icone={ClipboardList}>État récapitulatif payées / en attente</Onglet>
+        <Onglet actif={onglet === 'bordereaux'} onClick={() => setOnglet('bordereaux')} icone={FileText} compte={reclamations.length}>Bordereaux de réclamation</Onglet>
+      </div>
+
+      <div className="glass-panel cm-filtres">
+        <div className="form-group cm-compagnie">
+          <label className="form-label" htmlFor="cm-cie">Compagnie</label>
+          <select id="cm-cie" className="form-control" value={filtres.compagnie} onChange={champ('compagnie')}>
+            <option value="">Toutes les compagnies</option>
+            {trierParLibelle(compagnies, (c) => c.RaisonSociale).map((c) => <option key={c.IdCompagnie ?? c.id} value={c.IdCompagnie ?? c.id}>{c.RaisonSociale}</option>)}
+          </select>
+        </div>
+        {onglet !== 'bordereaux' && (
+          <>
+            <div className="form-group">
+              <label className="form-label" htmlFor="cm-du">Primes reversées du</label>
+              <input id="cm-du" type="date" className="form-control" value={filtres.du} onChange={champ('du')} />
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="cm-au">au</label>
+              <input id="cm-au" type="date" className="form-control" value={filtres.au} onChange={champ('au')} />
+            </div>
+            <div className="cockpit-segments" role="group" aria-label="Période de reversement">
+              {PERIODES.map(([cle, libelle]) => (
+                <button key={cle} type="button" aria-pressed={periodeActive === cle} className={periodeActive === cle ? 'actif' : ''} onClick={() => choisirPeriode(cle)}>
+                  {libelle}
+                </button>
+              ))}
+            </div>
+          </>
+        )}
+        {onglet === 'recapitulatif' && (
+          <div className="cm-actions">
+            <button type="button" className="btn btn-secondary" onClick={() => imprimerEtatRecapitulatifCommissions(recap)} disabled={!recap || chargementRecap}>
+              <Printer size={15} /> Imprimer
+            </button>
+            <button type="button" className="btn btn-secondary" onClick={telechargerRecap} disabled={!recap || telechargement}>
+              {telechargement ? <Loader2 size={15} className="spin" /> : <FileSpreadsheet size={15} />} Excel
+            </button>
+          </div>
+        )}
       </div>
 
       {onglet === 'etat' && (
         <>
-          <div className="glass-panel" style={{ padding: '1rem 1.25rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))', gap: '0.75rem', alignItems: 'end' }}>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="cm-cie">Compagnie</label>
-              <select id="cm-cie" className="form-control" value={filtres.compagnie} onChange={champ('compagnie')}>
-                <option value="">Toutes les compagnies</option>
-                {trierParLibelle(compagnies, (c) => c.RaisonSociale).map((c) => <option key={c.IdCompagnie ?? c.id} value={c.IdCompagnie ?? c.id}>{c.RaisonSociale}</option>)}
-              </select>
-            </div>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="cm-du">Reversées du</label>
-              <input id="cm-du" type="date" className="form-control" value={filtres.du} onChange={champ('du')} />
-            </div>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="cm-au">au</label>
-              <input id="cm-au" type="date" className="form-control" value={filtres.au} onChange={champ('au')} />
-            </div>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="cm-statut">Commissions</label>
-              <select id="cm-statut" className="form-control" value={filtres.statut} onChange={champ('statut')}>
-                {FILTRES_STATUT.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-              </select>
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem' }}>
-              <button type="button" className="btn btn-primary" onClick={() => { chargerEtat(); chargerReclamations(); }} disabled={chargement} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                {chargement ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />} Afficher
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={() => exporterEtat('excel')} disabled={!etat} title="Excel"><FileSpreadsheet size={15} /></button>
-              <button type="button" className="btn btn-secondary" onClick={() => exporterEtat('pdf')} disabled={!etat} title="PDF"><FileText size={15} /></button>
-            </div>
-          </div>
-
-          {totaux && (
-            <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.75rem' }}>
-              <Carte libelle="Commissions dues (sélection)" valeur={`${fcfa(totaux.CommissionDue)} F`} detail={`${totaux.Nombre} quittance(s) - ${fcfa(totaux.PrimesReversees)} F de primes reversées`} />
-              <Carte libelle="Commissions encaissées" valeur={`${fcfa(totaux.CommissionPayee)} F`} couleur="var(--accent-emerald)" detail="Chiffre d'affaires encaissé" />
-              <Carte libelle="Reste dû par les assureurs" valeur={`${fcfa(totaux.Reste)} F`} couleur="var(--accent-amber)" />
-              <Carte libelle="Réclamé, en attente de règlement" valeur={`${fcfa(reclameesNonPayees)} F`} detail="Tous les bordereaux émis" />
+          {synthese && (
+            <div className={`cockpit${chargement ? ' cockpit-chargement' : ''}`} aria-busy={chargement}>
+              <IndicateursCommissions s={synthese} voirStatut={voirStatut} />
+              <div className="cm-colonnes">
+                <Section
+                  titre="Avancement par compagnie"
+                  icone={Coins}
+                  action={filtres.compagnie && (
+                    <button type="button" className="btn btn-secondary cockpit-voir" onClick={() => setFiltres((f) => ({ ...f, compagnie: '' }))}>
+                      Toutes les compagnies
+                    </button>
+                  )}
+                >
+                  {synthese.ParCompagnie?.length ? (
+                    <AvancementCompagnies compagnies={synthese.ParCompagnie} filtree={Boolean(filtres.compagnie)}
+                      onChoisir={(id) => setFiltres((f) => ({ ...f, compagnie: String(id) }))} />
+                  ) : <Vide>Aucune quittance reversée pour ces critères.</Vide>}
+                </Section>
+                <Section titre="Derniers règlements reçus" icone={Banknote}>
+                  <DerniersReglements reglements={synthese.Encaissements?.Derniers || []} onOuvrir={ouvrirBordereau} />
+                </Section>
+              </div>
             </div>
           )}
 
-          {etat?.ParCompagnie?.length > 1 && (
-            <div className="glass-panel" style={{ padding: '1rem 1.1rem' }}>
-              <div style={{ fontWeight: 800, marginBottom: '0.5rem' }}>Par compagnie</div>
-              <table className="data-table">
-                <thead><tr><th>Compagnie</th><th style={{ textAlign: 'right' }}>Quittances</th><th style={{ textAlign: 'right' }}>Primes reversées</th><th style={{ textAlign: 'right' }}>Commissions dues</th><th style={{ textAlign: 'right' }}>Encaissées</th><th style={{ textAlign: 'right' }}>Reste</th></tr></thead>
-                <tbody>
-                  {etat.ParCompagnie.map((g) => (
-                    <tr key={g.Compagnie}><td>{g.Compagnie}</td><td style={{ textAlign: 'right' }}>{g.Nombre}</td><td style={{ textAlign: 'right' }}>{fcfa(g.PrimesReversees)}</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(g.CommissionDue)}</td><td style={{ textAlign: 'right' }}>{fcfa(g.CommissionPayee)}</td><td style={{ textAlign: 'right' }}>{fcfa(g.Reste)}</td></tr>
-                  ))}
-                </tbody>
-              </table>
+          <section ref={tableau} className="glass-panel cockpit-section cm-tableau">
+            <div className="cm-tableau-entete">
+              <div className="cockpit-segments cm-statuts" role="group" aria-label="Commissions affichées">
+                {FILTRES_STATUT.map(([valeur, libelle, cle]) => (
+                  <button key={cle} type="button" aria-pressed={filtres.statut === valeur} className={filtres.statut === valeur ? 'actif' : ''}
+                    onClick={() => setFiltres((f) => ({ ...f, statut: valeur }))}>
+                    {libelle}
+                    {synthese?.Compteurs?.[cle] && <span className="cm-compte">{nombre(synthese.Compteurs[cle].Nombre)}</span>}
+                  </button>
+                ))}
+              </div>
+              <div className="cm-actions">
+                <button type="button" className="btn btn-secondary" onClick={() => exporterEtat('excel')} disabled={!etat} title="Excel"><FileSpreadsheet size={15} /> Excel</button>
+                <button type="button" className="btn btn-secondary" onClick={() => exporterEtat('pdf')} disabled={!etat} title="PDF"><FileText size={15} /> PDF</button>
+              </div>
             </div>
-          )}
-
-          <div className="glass-panel" style={{ padding: '1rem 1.1rem' }}>
             <div className="table-wrapper" style={{ maxHeight: '55vh', overflow: 'auto' }}>
-              <table className="data-table">
+              <table className={`data-table${chargement && etat ? ' cockpit-chargement' : ''}`} aria-busy={chargement}>
                 <thead>
                   <tr>
                     <th aria-label="Sélection" />
                     <th>Compagnie</th><th>N° Police</th><th>Quittance</th><th>Client</th><th>Branche</th><th>Reversement</th>
-                    <th style={{ textAlign: 'right' }}>Prime reversée</th><th style={{ textAlign: 'right' }}>Commission due</th>
-                    <th style={{ textAlign: 'right' }}>Encaissée</th><th style={{ textAlign: 'right' }}>Reste</th><th>Statut</th>
+                    <th style={DROITE}>Prime reversée</th><th style={DROITE}>Commission due</th>
+                    <th style={DROITE}>Encaissée</th><th style={DROITE}>Reste</th><th>Statut</th>
                   </tr>
                 </thead>
                 <tbody>
-                  {lignes.map((l) => (
+                  {!etat && chargement ? <SqueletteLignes colonnes={12} lignes={6} /> : lignes.map((l) => (
                     <tr key={l.IdDetailReversement} style={selection.has(l.IdDetailReversement) ? { background: 'var(--primary-glow)' } : undefined}>
                       <td>{l.Statut === 'A_RECLAMER' && (
                         <input type="checkbox" checked={selection.has(l.IdDetailReversement)} onChange={() => basculer(l)} aria-label={`Réclamer ${l.NumeroQuittance}`} />
@@ -542,13 +800,14 @@ export const CommissionDashboardPage = () => {
                       <td>{l.Compagnie}</td><td>{l.NumeroPolice}</td>
                       <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8rem' }}>{l.NumeroQuittance}</td>
                       <td>{l.Client}</td><td>{l.Branche}</td><td>{l.NumeroReversement} du {dateFr(l.DateReversement)}</td>
-                      <td style={{ textAlign: 'right' }}>{fcfa(l.MontantReverse)}</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(l.CommissionDue)}</td>
-                      <td style={{ textAlign: 'right' }}>{fcfa(l.CommissionPayee)}</td><td style={{ textAlign: 'right' }}>{fcfa(l.Reste)}</td>
+                      <td style={DROITE}>{fcfa(l.MontantReverse)}</td><td style={{ ...DROITE, fontWeight: 700 }}>{fcfa(l.CommissionDue)}</td>
+                      <td style={{ ...DROITE, color: l.CommissionPayee > 0 ? 'var(--accent-emerald)' : undefined, fontWeight: l.CommissionPayee > 0 ? 700 : undefined }}>{fcfa(l.CommissionPayee)}</td>
+                      <td style={DROITE}>{fcfa(l.Reste)}</td>
                       <td title={l.Reclamation || undefined}><StatusBadge label={l.LibelleStatut} color={COULEURS[l.Statut]} /></td>
                     </tr>
                   ))}
-                  {!lignes.length && <tr><td colSpan={12} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
-                    {chargement ? 'Chargement…' : 'Aucune quittance reversée (et payée à la compagnie) pour ces critères.'}
+                  {etat && !lignes.length && <tr><td colSpan={12} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
+                    Aucune quittance reversée (et payée à la compagnie) pour ces critères.
                   </td></tr>}
                 </tbody>
               </table>
@@ -575,57 +834,33 @@ export const CommissionDashboardPage = () => {
                 </button>
               </div>
             )}
-          </div>
+          </section>
         </>
       )}
 
       {onglet === 'recapitulatif' && (
         <>
-          <div className="glass-panel" style={{ padding: '1rem 1.25rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 170px), 1fr))', gap: '0.75rem', alignItems: 'end' }}>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="rcm-cie">Compagnie</label>
-              <select id="rcm-cie" className="form-control" value={filtres.compagnie} onChange={champ('compagnie')}>
-                <option value="">Toutes les compagnies</option>
-                {trierParLibelle(compagnies, (c) => c.RaisonSociale).map((c) => <option key={c.IdCompagnie ?? c.id} value={c.IdCompagnie ?? c.id}>{c.RaisonSociale}</option>)}
-              </select>
-            </div>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="rcm-du">Primes reversées du</label>
-              <input id="rcm-du" type="date" className="form-control" value={filtres.du} onChange={champ('du')} />
-            </div>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="rcm-au">au</label>
-              <input id="rcm-au" type="date" className="form-control" value={filtres.au} onChange={champ('au')} />
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-primary" onClick={chargerRecap} disabled={chargementRecap} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                {chargementRecap ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />} Afficher
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={() => imprimerEtatRecapitulatifCommissions(recap)} disabled={!recap || chargementRecap} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                <Printer size={15} /> Imprimer
-              </button>
-              <button type="button" className="btn btn-secondary" onClick={telechargerRecap} disabled={!recap || telechargement} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-                {telechargement ? <Loader2 size={15} className="spin" /> : <FileSpreadsheet size={15} />} Excel
-              </button>
-            </div>
-          </div>
           <p style={{ margin: 0, fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
             Commissions des primes reversées sur la période, situation au {dateFr(recap?.Situation || aujourdhui())} :
             commissions dues = payées + en attente de paiement (réclamées à l'assureur ou pas encore réclamées).
           </p>
-          {recap && <EtatRecapitulatif recap={recap} />}
+          {recap && (
+            <div className={`cockpit${chargementRecap ? ' cockpit-chargement' : ''}`} aria-busy={chargementRecap}>
+              <EtatRecapitulatif recap={recap} />
+            </div>
+          )}
           {!recap && chargementRecap && <Vide>Chargement…</Vide>}
         </>
       )}
 
       {onglet === 'bordereaux' && (
-        <div className="glass-panel" style={{ padding: '1rem 1.1rem' }}>
+        <div className="glass-panel cockpit-section">
           <div className="table-wrapper">
             <table className="data-table">
               <thead>
                 <tr>
-                  <th>Référence</th><th>Compagnie</th><th>Période</th><th>Émis le</th><th style={{ textAlign: 'right' }}>Quittances</th>
-                  <th style={{ textAlign: 'right' }}>Commissions</th><th style={{ textAlign: 'right' }}>Réglé</th><th style={{ textAlign: 'right' }}>Reste</th><th>Statut</th><th aria-label="Actions" />
+                  <th>Référence</th><th>Compagnie</th><th>Période</th><th>Émis le</th><th style={DROITE}>Quittances</th>
+                  <th style={DROITE}>Commissions</th><th style={DROITE}>Réglé</th><th style={DROITE}>Reste</th><th>Statut</th><th aria-label="Actions" />
                 </tr>
               </thead>
               <tbody>
@@ -633,11 +868,11 @@ export const CommissionDashboardPage = () => {
                   <tr key={r.IdReclamation}>
                     <td style={{ fontFamily: 'var(--font-mono)' }}>{r.Reference}</td><td>{r.Compagnie}</td>
                     <td>{dateFr(r.PeriodeDebut)} – {dateFr(r.PeriodeFin)}</td><td>{dateFr(r.DateEmission)}</td>
-                    <td style={{ textAlign: 'right' }}>{r.NombreQuittances}</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(r.MontantCommissions)}</td>
-                    <td style={{ textAlign: 'right' }}>{fcfa(r.MontantPaye)}</td><td style={{ textAlign: 'right' }}>{fcfa(r.Reste)}</td>
+                    <td style={DROITE}>{r.NombreQuittances}</td><td style={{ ...DROITE, fontWeight: 700 }}>{fcfa(r.MontantCommissions)}</td>
+                    <td style={{ ...DROITE, color: r.MontantPaye > 0 ? 'var(--accent-emerald)' : undefined }}>{fcfa(r.MontantPaye)}</td><td style={DROITE}>{fcfa(r.Reste)}</td>
                     <td><StatusBadge label={r.LibelleStatut} color={COULEURS[r.Statut]} /></td>
                     <td style={{ whiteSpace: 'nowrap', textAlign: 'right' }}>
-                      <button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.55rem' }} onClick={() => financeApi.reclamation(r.IdReclamation).then(setDetail)}>Détail</button>{' '}
+                      <button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.55rem' }} onClick={() => ouvrirBordereau(r.IdReclamation)}>Détail</button>{' '}
                       {r.Reste > 0 && r.Statut !== 'ANNULEE' && (
                         <button type="button" className="btn btn-primary" style={{ padding: '0.25rem 0.55rem' }} onClick={() => setARegler(r)}>Encaisser</button>
                       )}
@@ -651,10 +886,9 @@ export const CommissionDashboardPage = () => {
         </div>
       )}
 
-
       <ReclamationModal reclamation={detail} onClose={() => setDetail(null)} onRegler={(r) => { setDetail(null); setARegler(r); }} onAnnuler={annuler} />
       <ReglementModal reclamation={aRegler} banques={banques} onClose={() => setARegler(null)}
-        onEnregistre={(r) => { setARegler(null); setDetail(r); chargerEtat(); chargerReclamations(); }} />
+        onEnregistre={(r) => { setARegler(null); setDetail(r); chargerEtat(); chargerReclamations(); if (onglet === 'recapitulatif') chargerRecap(); }} />
     </div>
   );
 };

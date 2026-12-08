@@ -442,7 +442,7 @@ export const imprimerEtatRecapitulatifCommissions = (r) => {
     : '';
   const payees = `<div class="rcm-section"><h2>COMMISSIONS PAYÉES - RÈGLEMENTS REÇUS DES ASSUREURS</h2>${reglements.length
     ? tableEtat(
-      [['Date', 7.5], ['Compagnie', 15], ['N° du règlement', 12], ['Bordereau réclamé', 12], ['Mode', 7], ['N° chèque / virement', 12],
+      [['Date', 7.5], ['Compagnie', 15], ['N° du règlement', 12], ['Bordereau réclamé', 12], ['Mode', 7], ['Référence du règlement', 12],
         ['Banque', 11], ['Quittances', 6.5], ['Montant du règlement', 8.5], ['Commissions réglées', 8.5]],
       reglements.map((p) => `<tr><td>${jma(p.DatePaiement)}</td><td class="g">${e(p.Compagnie)}</td><td>${e(p.Reference)}</td>
         <td>${e(p.Reclamation)}</td><td>${e(p.Mode)}</td><td>${e(p.ReferencePaiement)}</td><td>${e(p.Banque)}</td><td>${p.Nombre}</td>

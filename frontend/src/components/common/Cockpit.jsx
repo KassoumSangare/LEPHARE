@@ -78,26 +78,32 @@ export const Anime = ({ valeur, format = nombre, duree = 700, entier = true }) =
   );
 };
 
-// Tuile d'indicateur : ouvre l'écran détaillé quand une destination est donnée ; vedette : indicateur principal (chiffre
-// d'affaires du cabinet), plus large et mis en avant. couleur : blue, emerald, amber, purple, rose (teinte du thème).
+// Tuile d'indicateur : ouvre l'écran détaillé quand une destination est donnée (vers), ou fait une action de la page
+// (action : filtrer un tableau…) ; vedette : indicateur principal (chiffre d'affaires du cabinet), plus large et mis en
+// avant. couleur : blue, emerald, amber, purple, rose (teinte du thème).
 export const Tuile = ({
-  titre, valeur, icone: Icone, couleur = 'blue', lignes = [], vers, aide, vedette = false, evolution = null, children,
+  titre, valeur, icone: Icone, couleur = 'blue', lignes = [], vers, action, aide, vedette = false, evolution = null, children,
 }) => {
   const navigate = useNavigate();
-  const ouvrir = vers ? () => navigate(vers) : undefined;
+  const ouvrir = vers ? () => navigate(vers) : action;
   return (
     <div
-      className={`metric-card cockpit-tuile ton-${couleur}${vers ? ' cliquable' : ''}${vedette ? ' vedette' : ''}`}
-      role={vers ? 'link' : undefined}
-      tabIndex={vers ? 0 : undefined}
+      className={`metric-card cockpit-tuile ton-${couleur}${ouvrir ? ' cliquable' : ''}${vedette ? ' vedette' : ''}`}
+      role={vers ? 'link' : (action ? 'button' : undefined)}
+      tabIndex={ouvrir ? 0 : undefined}
       onClick={ouvrir}
-      onKeyDown={vers ? (e) => { if (e.key === 'Enter') ouvrir(); } : undefined}
+      onKeyDown={ouvrir ? (e) => {
+        if (e.key === 'Enter' || (!vers && e.key === ' ')) {
+          e.preventDefault();
+          ouvrir();
+        }
+      } : undefined}
       title={aide}
     >
       <div className="cockpit-tuile-entete">
         <span className="cockpit-tuile-icone" aria-hidden="true"><Icone size={vedette ? 20 : 17} /></span>
         <span className="cockpit-tuile-titre">{titre}</span>
-        {vers && <ArrowUpRight size={16} className="cockpit-tuile-ouvrir" aria-hidden="true" />}
+        {ouvrir && <ArrowUpRight size={16} className="cockpit-tuile-ouvrir" aria-hidden="true" />}
       </div>
       <div className="metric-value">{valeur}</div>
       {evolution && <div className="cockpit-tuile-evolution">{evolution}</div>}

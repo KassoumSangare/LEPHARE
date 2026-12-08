@@ -3661,6 +3661,83 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
   .cockpit .cockpit-tuile.cliquable:hover, .cockpit-a-traiter button:hover { transform: none; }
 }
 
+/* Commissions du cabinet (pages/admin/commissions/CommissionDashboardPage.jsx) : pièces du cockpit, filtres en une ligne,
+   avancement des commissions dues (encaissées / réclamées / à réclamer : séries 3, 2, 1, comme les tuiles) */
+.cm-onglets { align-self: flex-start; }
+.cm-onglets button, .cm-statuts button { display: inline-flex; align-items: center; gap: 0.4rem; }
+.cm-compte {
+  display: inline-grid; place-items: center; min-width: 1.45rem; height: 1.25rem; padding: 0 0.4rem; border-radius: var(--radius-full);
+  font-size: 0.7rem; font-weight: 700; font-variant-numeric: tabular-nums; color: var(--text-secondary);
+  background: color-mix(in srgb, var(--text-muted) 16%, transparent);
+}
+.cockpit-segments button.actif .cm-compte { color: var(--primary-500); background: color-mix(in srgb, var(--primary-500) 15%, transparent); }
+.cm-filtres { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem 1rem; padding: 1rem 1.25rem; }
+.cm-filtres .form-group { margin: 0; flex: 1 1 150px; max-width: 200px; }
+.cm-filtres .form-group.cm-compagnie { flex: 2 1 220px; max-width: 320px; }
+.cm-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-left: auto; }
+.cm-actions .btn { display: inline-flex; align-items: center; gap: 0.4rem; }
+/* Indicateurs : encaissées à gauche sur deux rangées ; dues en haut à droite ; réclamées et à réclamer dessous */
+.cockpit .cm-indicateurs { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr) minmax(0, 1fr); }
+.cockpit .cm-indicateurs .cockpit-tuile.vedette { grid-column: auto; grid-row: span 2; }
+.cockpit .cm-indicateurs > :nth-child(2) { grid-column: span 2; }
+@media (max-width: 1100px) {
+  .cockpit .cm-indicateurs { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .cockpit .cm-indicateurs .cockpit-tuile.vedette { grid-column: 1 / -1; grid-row: auto; }
+}
+@media (max-width: 640px) {
+  .cockpit .cm-indicateurs { grid-template-columns: minmax(0, 1fr); }
+  .cockpit .cm-indicateurs > :nth-child(2) { grid-column: auto; }
+}
+.cm-taux { font-size: 0.8rem; color: var(--text-secondary); }
+.cm-taux strong { color: var(--accent-emerald); font-variant-numeric: tabular-nums; }
+.cm-encaissees .cockpit-mini-barres .barre { background: var(--accent-emerald); }
+.cm-anciennete { display: inline-flex; align-items: center; gap: 0.4rem; flex-wrap: wrap; }
+.cm-colonnes { display: grid; grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); gap: 1.25rem; align-items: start; }
+@media (max-width: 1100px) { .cm-colonnes { grid-template-columns: minmax(0, 1fr); } }
+.cockpit-barre.cm-pile { display: flex; gap: 2px; }
+.cockpit-barre.cm-pile span { min-width: 3px; border-radius: 0; }
+.cockpit-barre.cm-pile span.serie-1 { background: var(--ca-1); }
+.cockpit-barre.cm-pile span.serie-2 { background: var(--ca-2); }
+.cockpit-barre.cm-pile span.serie-3 { background: var(--ca-3); }
+.cockpit-branches td.cm-encaisse { color: var(--accent-emerald); font-weight: 700; }
+.cm-legende { margin-top: 0.75rem; }
+.cm-lien {
+  background: none; border: none; padding: 0; font: inherit; font-weight: 600; color: var(--text-primary); cursor: pointer; text-align: left;
+  transition: color var(--transition-fast);
+}
+.cm-lien:hover { color: var(--primary-500); text-decoration: underline; }
+.cm-lien:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; border-radius: 4px; }
+.cm-reglements { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.5rem; }
+.cm-reglements li { animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+.cm-reglements li:nth-child(2) { animation-delay: 40ms; }
+.cm-reglements li:nth-child(3) { animation-delay: 80ms; }
+.cm-reglements li:nth-child(n+4) { animation-delay: 120ms; }
+.cm-reglements button {
+  width: 100%; display: flex; align-items: center; gap: 0.75rem; text-align: left; cursor: pointer;
+  padding: 0.65rem 0.75rem; border-radius: 12px; color: var(--text-primary); border: 1px solid var(--cockpit-ligne);
+  background: color-mix(in srgb, var(--accent-emerald) 4%, var(--cockpit-carte));
+  transition: border-color var(--transition-normal), transform var(--transition-normal), background var(--transition-normal);
+}
+.cm-reglements button:hover:not(:disabled) {
+  transform: translateX(3px); border-color: color-mix(in srgb, var(--accent-emerald) 45%, var(--cockpit-ligne));
+  background: color-mix(in srgb, var(--accent-emerald) 8%, var(--cockpit-carte));
+}
+.cm-reglements button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.cm-reglements button:disabled { cursor: default; }
+.cm-reglements .icone {
+  flex: none; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 9px;
+  color: var(--accent-emerald); background: color-mix(in srgb, var(--accent-emerald) 14%, transparent);
+}
+.cm-reglements .texte { flex: 1; min-width: 0; }
+.cm-reglements .texte strong { display: block; font-size: 0.85rem; }
+.cm-reglements .texte span { display: block; font-size: 0.74rem; color: var(--text-muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cm-reglements .montant { flex: none; font-family: var(--font-mono); font-weight: 700; font-size: 0.85rem; color: var(--accent-emerald); white-space: nowrap; }
+.cm-tableau { scroll-margin-top: 1rem; }
+.cm-tableau-entete { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin-bottom: 0.9rem; }
+@media (prefers-reduced-motion: reduce) {
+  .cm-reglements button:hover:not(:disabled) { transform: none; }
+}
+
 /* Graphique mensuel (components/common/GraphiqueMensuel.jsx) : palette validée en sombre et en clair
    (production de l'exercice / de l'an dernier : deux pas d'un même bleu ; encaissements : orange) */
 .graphique-mensuel {

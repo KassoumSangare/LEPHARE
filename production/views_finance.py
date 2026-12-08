@@ -10,7 +10,7 @@ Flux financiers du cabinet après l'encaissement des primes (Code CIMA) :
    Client, Branche, Police, Quittance, Avenant, dates, prime nette, accessoire, taxe, TTC, commission).
 3. Réclamation des commissions : bordereau récapitulatif (en général mensuel) des quittances
    reversées cochées, qui réclame à l'assureur la commission due au cabinet.
-4. Encaissement des commissions : règlement de l'assureur (chèque ou virement) imputé sur les
+4. Encaissement des commissions : règlement de l'assureur (chèque, virement, espèces, paiement mobile) imputé sur les
    lignes du bordereau ; états des commissions payées et non payées (chiffre d'affaires du
    cabinet = commissions, pas émissions).
 
@@ -922,26 +922,78 @@ def _totaux_commissions(lignes):
     }
 
 
+# Regroupements du filtre « statut » de l'état des commissions (en plus des statuts de LIBELLES_COMMISSION)
+FILTRES_COMMISSION = {
+    "PAYEES": lambda l: l["CommissionPayee"] > 0,
+    "NON_PAYEES": lambda l: l["Reste"] > 0,
+    # Réclamées à l'assureur, pas encore payées en totalité (bordereau récapitulatif émis)
+    "RECLAMEES": lambda l: bool(l["IdReclamation"]) and l["Reste"] > 0,
+}
+
+
+def _tableau_commissions(lignes, jour):
+    """Situation des commissions de toutes les quittances de la sélection (compagnie et période), quel que soit le filtre
+    de statut du tableau : synthèse, nombre et montant par filtre, synthèse par compagnie, règlements des assureurs imputés
+    sur ces quittances (par mois du règlement, ce mois-ci, derniers reçus) et bordereaux en attente de règlement."""
+    compteurs = {"A_RECLAMER": [l for l in lignes if l["Statut"] == "A_RECLAMER"], "TOUTES": lignes}
+    compteurs.update({cle: [l for l in lignes if retenue(l)] for cle, retenue in FILTRES_COMMISSION.items()})
+    montant = {"PAYEES": "CommissionPayee", "TOUTES": "CommissionDue"}
+
+    par_compagnie = OrderedDict()
+    for l in lignes:
+        par_compagnie.setdefault((l["IdCompagnie"], l["Compagnie"]), []).append(l)
+    compagnies = [{"IdCompagnie": i, "Compagnie": c, **_synthese_commissions(ls)} for (i, c), ls in par_compagnie.items()]
+    compagnies.sort(key=lambda g: (-g["CommissionDue"], g["Compagnie"]))
+
+    reglements = _reglements_commissions([l["IdDetailReversement"] for l in lignes if l["CommissionPayee"]])
+    par_mois = {}
+    for p in reglements:
+        cle = (p["DatePaiement"] or "")[:7]
+        par_mois[cle] = par_mois.get(cle, 0) + p["Montant"]
+    # Douze derniers mois, jusqu'au mois du jour (mois sans règlement à 0)
+    mois = [date(jour.year + (jour.month - 1 - k) // 12, (jour.month - 1 - k) % 12 + 1, 1).strftime("%Y-%m") for k in range(11, -1, -1)]
+
+    en_attente = [l for l in compteurs["RECLAMEES"] if l["DateReclamation"]]
+    plus_ancienne = min((l["DateReclamation"] for l in en_attente), default=None)
+    return {
+        **_synthese_commissions(lignes),
+        "Compteurs": {
+            cle: {"Nombre": len(ls), "Montant": round(sum(l[montant.get(cle, "Reste")] for l in ls), 2)}
+            for cle, ls in compteurs.items()
+        },
+        "ParCompagnie": compagnies,
+        "Encaissements": {
+            "ParMois": [{"Mois": m, "Montant": round(par_mois.get(m, 0), 2)} for m in mois],
+            "CeMois": round(par_mois.get(jour.strftime("%Y-%m"), 0), 2),
+            "NombreReglements": len(reglements),
+            "Derniers": sorted(reglements, key=lambda p: (p["DatePaiement"] or "", p["IdPaiement"]), reverse=True)[:5],
+        },
+        "BordereauxEnAttente": len({l["IdReclamation"] for l in compteurs["RECLAMEES"]}),
+        "PlusAncienneReclamation": plus_ancienne,
+        "AncienneteMax": _jours(plus_ancienne, jour),
+    }
+
+
 @api_view(["GET"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def etat_commissions(request):
     """GET /api/finance/commissions/?compagnie=&du=&au=&statut= : quittances reversées et leur commission.
-    statut : A_RECLAMER, RECLAMEE, PARTIELLE, PAYEE ou PAYEES / NON_PAYEES (regroupements)."""
+    statut : A_RECLAMER, RECLAMEE, PARTIELLE, PAYEE ou PAYEES / NON_PAYEES / RECLAMEES (regroupements).
+    Lignes, Total et ParCompagnie suivent le statut ; Synthese porte sur toutes les quittances de la compagnie et de la
+    période (commissions encaissées, en attente, à réclamer), situation au jour."""
     try:
-        du = _date(request.query_params.get("du"), "Du", obligatoire=False)
-        au = _date(request.query_params.get("au"), "Au", obligatoire=False)
+        id_compagnie, du, au = _filtres_recapitulatif(request)
     except ErreurFinance as erreur:
         return _erreur(erreur)
-    id_compagnie = int(request.query_params.get("compagnie") or 0) or None
-    lignes = _commissions(id_compagnie, du, au)
+    toutes = _commissions(id_compagnie, du, au)
     statut = request.query_params.get("statut")
-    if statut == "PAYEES":
-        lignes = [l for l in lignes if l["CommissionPayee"] > 0]
-    elif statut == "NON_PAYEES":
-        lignes = [l for l in lignes if l["Reste"] > 0]
+    if statut in FILTRES_COMMISSION:
+        lignes = [l for l in toutes if FILTRES_COMMISSION[statut](l)]
     elif statut:
-        lignes = [l for l in lignes if l["Statut"] == statut]
+        lignes = [l for l in toutes if l["Statut"] == statut]
+    else:
+        lignes = toutes
     par_compagnie = {}
     for l in lignes:
         groupe = par_compagnie.setdefault(l["Compagnie"], [])
@@ -950,6 +1002,8 @@ def etat_commissions(request):
         "Lignes": lignes,
         "Total": _totaux_commissions(lignes),
         "ParCompagnie": [{"Compagnie": c, **_totaux_commissions(ls)} for c, ls in sorted(par_compagnie.items())],
+        "Synthese": _tableau_commissions(toutes, date.today()),
+        "Situation": date.today().isoformat(),
     })
 
 
@@ -995,6 +1049,44 @@ def _jours(depuis, jour):
     return (jour - date.fromisoformat(depuis[:10])).days if depuis else None
 
 
+# Modes du règlement d'une commission par l'assureur (commissions.models.PaiementCommission.MODES_PAIEMENT)
+MODES_REGLEMENT_COMMISSION = {"CHQ": "Chèque", "VIR": "Virement", "ESP": "Espèces", "PYM": "Paiement mobile"}
+
+
+def _reglements_commissions(ids):
+    """Règlements des assureurs imputés sur ces lignes de reversement (iddetailreversement), du plus ancien au plus récent :
+    montant du règlement et part imputée sur ces lignes (Montant), dont le total est celui de leurs commissions payées."""
+    if not ids:
+        return []
+    return [
+        {
+            "IdPaiement": p["id"], "Reference": p["reference"], "DatePaiement": _iso(p["date_paiement"]),
+            "Compagnie": (p["compagnie"] or "").strip(), "IdReclamation": p["reclamation_id"], "Reclamation": p["reclamation"] or "",
+            "Mode": MODES_REGLEMENT_COMMISSION.get(p["mode_paiement"], "Virement"),
+            "ReferencePaiement": p["reference_paiement"] or "", "Banque": p["banque"] or "",
+            "Nombre": p["nombre"], "MontantReglement": _nombre(p["montant_total"]), "Montant": _nombre(p["impute"]),
+        }
+        for p in _lignes(
+            """
+            SELECT pc.id, pc.reference, pc.date_paiement, pc.mode_paiement, pc.reference_paiement, pc.montant_total, pc.reclamation_id,
+                   CASE WHEN UPPER(TRIM(COALESCE(bq.libelle, ''))) IN ('', 'NEANT', 'AUCUNE', 'AUCUN') THEN NULL
+                        ELSE TRIM(bq.libelle) END AS banque,
+                   x.reference AS reclamation, cie.raisonsociale AS compagnie,
+                   SUM(dp.montant_commission_paye) AS impute, COUNT(DISTINCT dp.detail_reversement_id) AS nombre
+            FROM std_detail_paiement_commission dp
+            JOIN std_paiement_commission pc ON pc.id = dp.paiement_id
+            LEFT JOIN std_reclamation_commission x ON x.id = pc.reclamation_id
+            LEFT JOIN stdcompagnie cie ON cie.idcompagnie = pc.compagnie_id
+            LEFT JOIN stdbanque bq ON bq.idbanque = pc.idbanque
+            WHERE dp.detail_reversement_id = ANY(%s) AND NOT dp.est_annule
+            GROUP BY pc.id, bq.libelle, x.reference, cie.raisonsociale
+            ORDER BY pc.date_paiement, pc.id
+            """,
+            [list(ids)],
+        )
+    ]
+
+
 def recapitulatif_commissions(id_compagnie=None, du=None, au=None, jour=None):
     """État récapitulatif des commissions des primes reversées du … au … (date du reversement), situation au jour :
     synthèse par compagnie et par mois, règlements reçus des assureurs, bordereaux réclamés en attente de règlement
@@ -1035,34 +1127,7 @@ def recapitulatif_commissions(id_compagnie=None, du=None, au=None, jour=None):
             "Anciennete": _jours(plus_ancien, jour),
         })
 
-    reglements = []
-    ids = [l["IdDetailReversement"] for l in lignes if l["CommissionPayee"]]
-    if ids:
-        for p in _lignes(
-            """
-            SELECT pc.id, pc.reference, pc.date_paiement, pc.mode_paiement, pc.reference_paiement, pc.montant_total,
-                   CASE WHEN UPPER(TRIM(COALESCE(bq.libelle, ''))) IN ('', 'NEANT', 'AUCUNE', 'AUCUN') THEN NULL
-                        ELSE TRIM(bq.libelle) END AS banque,
-                   x.reference AS reclamation, cie.raisonsociale AS compagnie,
-                   SUM(dp.montant_commission_paye) AS impute, COUNT(DISTINCT dp.detail_reversement_id) AS nombre
-            FROM std_detail_paiement_commission dp
-            JOIN std_paiement_commission pc ON pc.id = dp.paiement_id
-            LEFT JOIN std_reclamation_commission x ON x.id = pc.reclamation_id
-            LEFT JOIN stdcompagnie cie ON cie.idcompagnie = pc.compagnie_id
-            LEFT JOIN stdbanque bq ON bq.idbanque = pc.idbanque
-            WHERE dp.detail_reversement_id = ANY(%s) AND NOT dp.est_annule
-            GROUP BY pc.id, bq.libelle, x.reference, cie.raisonsociale
-            ORDER BY pc.date_paiement, pc.id
-            """,
-            [ids],
-        ):
-            reglements.append({
-                "IdPaiement": p["id"], "Reference": p["reference"], "DatePaiement": _iso(p["date_paiement"]),
-                "Compagnie": (p["compagnie"] or "").strip(), "Reclamation": p["reclamation"] or "",
-                "Mode": "Chèque" if p["mode_paiement"] == "CHQ" else "Virement",
-                "ReferencePaiement": p["reference_paiement"] or "", "Banque": p["banque"] or "",
-                "Nombre": p["nombre"], "MontantReglement": _nombre(p["montant_total"]), "Montant": _nombre(p["impute"]),
-            })
+    reglements = _reglements_commissions([l["IdDetailReversement"] for l in lignes if l["CommissionPayee"]])
 
     nom = ""
     if id_compagnie:
@@ -1253,7 +1318,7 @@ def annuler_reclamation(request, id_reclamation):
 @permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
 def encaisser_commission(request, id_reclamation):
     """POST /api/finance/commissions/reclamations/<id>/paiements/ : règlement de l'assureur.
-    { DatePaiement, Mode: CHQ|VIR, IdBanque, ReferencePaiement, Montant, Notes } ; le montant est
+    { DatePaiement, Mode: CHQ|VIR|ESP|PYM, IdBanque, ReferencePaiement, Montant, Notes } ; le montant est
     imputé sur les lignes du bordereau, dans l'ordre, jusqu'à leur commission restante."""
     from commissions.models import DetailPaiementCommission, PaiementCommission, ReclamationCommission
     from configuration_api.models import Banque
@@ -1262,12 +1327,17 @@ def encaisser_commission(request, id_reclamation):
     try:
         donnees = request.data
         mode = str(donnees.get("Mode") or "").upper()
-        if mode not in ("CHQ", "VIR"):
-            raise ErreurFinance("Mode de règlement : chèque ou virement.")
+        if mode not in MODES_REGLEMENT_COMMISSION:
+            raise ErreurFinance("Mode de règlement : chèque, virement, espèces ou paiement mobile.")
         reference_paiement = str(donnees.get("ReferencePaiement") or "").strip()[:50]
-        if not reference_paiement:
-            raise ErreurFinance("Référence du règlement (n° de chèque ou de virement) : à renseigner.")
-        id_banque = _entier(donnees.get("IdBanque"), "Banque", obligatoire=False)
+        # Espèces : n° du reçu facultatif ; chèque, virement, paiement mobile : référence obligatoire
+        if not reference_paiement and mode != "ESP":
+            raise ErreurFinance({
+                "CHQ": "Le n° du chèque est à renseigner.", "VIR": "La référence du virement est à renseigner.",
+                "PYM": "Le n° du reçu de l'opérateur de paiement mobile est à renseigner.",
+            }[mode])
+        # Espèces et paiement mobile : sans banque
+        id_banque = _entier(donnees.get("IdBanque"), "Banque", obligatoire=False) if mode in ("CHQ", "VIR") else 0
         # Tout chèque porte sa banque (demande du 2026-10-21) ; 1 = « NEANT »
         if mode == "CHQ" and id_banque <= 1:
             raise ErreurFinance("La banque du chèque est à renseigner.")
@@ -1282,9 +1352,9 @@ def encaisser_commission(request, id_reclamation):
                 raise ErreurFinance("Bordereau de réclamation introuvable.")
             if objet.statut == "ANNULEE":
                 raise ErreurFinance("Ce bordereau est annulé.")
-            # Même règlement saisi deux fois (référence de chèque ou de virement déjà imputée sur ce bordereau)
-            if PaiementCommission.objects.filter(reclamation=objet, mode_paiement=mode,
-                                                 reference_paiement__iexact=reference_paiement).exists():
+            # Même règlement saisi deux fois (référence déjà imputée sur ce bordereau) ; espèces sans n° de reçu : pas de contrôle
+            if reference_paiement and PaiementCommission.objects.filter(reclamation=objet, mode_paiement=mode,
+                                                                        reference_paiement__iexact=reference_paiement).exists():
                 raise ErreurFinance(f"Le règlement {reference_paiement} est déjà enregistré sur ce bordereau.")
             lignes = [l for l in _commissions(id_reclamation=objet.id) if l["Reste"] > 0]
             reste_total = sum(Decimal(str(l["Reste"])) for l in lignes)

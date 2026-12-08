@@ -1022,8 +1022,15 @@ def tableau_reversement(id_compagnie, du, au):
         cheques_commission = OrderedDict()
         for c in payes:
             banque = f"{c['banque']} " if c["banque"] else ""
-            cheques_commission[c["id"]] = (f"{'CHQ' if c['mode_paiement'] == 'CHQ' else 'VIR'} {banque}N°{c['reference_paiement']} "
-                                           f"du {_jma(c['date_paiement'])} de FCFA {_f(c['montant_total'])}")
+            # Espèces (n° de reçu facultatif) et paiement mobile : sans banque, comme les règlements des clients (_instrument)
+            reference = c["reference_paiement"] or ""
+            if c["mode_paiement"] == "ESP":
+                instrument = f"Espèces N°{reference}" if reference else "Espèces"
+            elif c["mode_paiement"] == "PYM":
+                instrument = f"Paiement mobile N°{reference}"
+            else:
+                instrument = f"{'CHQ' if c['mode_paiement'] == 'CHQ' else 'VIR'} {banque}N°{reference}"
+            cheques_commission[c["id"]] = f"{instrument} du {_jma(c['date_paiement'])} de FCFA {_f(c['montant_total'])}"
         ttc = part_compagnie(q["primettc"] or ZERO, q["partcompagnie"])
         reste = reste_a_encaisser(ttc, reverse)
         observations = []
@@ -1592,7 +1599,7 @@ def _classeur_recapitulatif_commissions(r, nom):
     ws = feuille("COMMISSIONS PAYEES", [15, 30, 21, 21, 12, 22, 22, 12, 18, 20],
                  "ETAT DES COMMISSIONS PAYEES - REGLEMENTS RECUS DES ASSUREURS")
     entetes(ws, 6, ["DATE DU REGLEMENT", "COMPAGNIE", "N° DU REGLEMENT", "BORDEREAU DE RECLAMATION", "MODE",
-                    "N° DU CHEQUE / DU VIREMENT", "BANQUE", "QUITTANCES", "MONTANT DU REGLEMENT",
+                    "REFERENCE DU REGLEMENT", "BANQUE", "QUITTANCES", "MONTANT DU REGLEMENT",
                     "COMMISSIONS REGLEES (PERIODE)"])
     rangee = 6
     for p in r["Reglements"]:
