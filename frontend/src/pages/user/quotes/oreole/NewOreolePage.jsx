@@ -13,6 +13,7 @@ import { AmountInput } from '../../../../components/common/AmountInput';
 import { Modal } from '../../../../components/common/Modal';
 import { QuickAddClientModal } from '../../clients/QuickAddClientModal';
 import { messageErreurApi } from '../../../../utils/financeUtils';
+import { confirmer } from '../../../../utils/dialogue';
 import { imprimerOreole } from '../../../../utils/impressionsOreole';
 import {
   BarreRepartition, COULEUR, LegendeRepartition, PRODUITS, RESEAUX, RESEAU_PHARMACIES, ageAu, carte, dateFr, echeanceAnnuelle, fcfa, grille, ligneDepuisImport, ligneDetail,
@@ -27,7 +28,7 @@ import {
    ?edit=<iddevis>           : devis du package à modifier
    ?contrat=<id>&acte=REN    : renouvellement des polices liées
    ?contrat=<id>&acte=INC    : incorporation, prime complémentaire
-   ?cible=P | E              : famille ou groupe
+   ?cible=P | E              : famille ou groupe, modifiable tant que le devis d'affaire nouvelle n'est pas émis (2026-12-08)
    ========================================================================= */
 
 const ENFANTS_FORFAIT = 4;
@@ -44,6 +45,14 @@ const SENS_AJUSTEMENT = [{ code: 'R', libelle: 'Réduction' }, { code: 'M', libe
 const POURCENT_MAX = { R: 99, M: 500 };
 const LIENS = [{ code: 'C', libelle: 'Conjoint' }, { code: 'E', libelle: 'Enfant' }];
 const ayantVide = (lien = 'E') => ({ cle: nouvelleCle(), Lien: lien, Nom: '', Prenoms: '', DateNaissance: '', Sexe: '' });
+// Composition d'une famille (écran « Famille ») d'après sa ligne : enfants nommés, ou forfait de 4 plus les enfants en plus
+const familleDe = (ligne) => {
+  const ayants = ligne?.Ayants || [];
+  const enPlus = Number(ligne?.EnfantsEnPlus) || 0;
+  return { conjoint: ayants.some((x) => x.Lien === 'C'), enfants: Math.max(ayants.filter((x) => x.Lien === 'E').length, enPlus ? ENFANTS_FORFAIT + enPlus : 0) };
+};
+// Nouvelle offre d'une ligne : ses parts IA et AFA et sa cotisation imposée suivaient l'ancienne, elles sont recalculées
+const remiseOffre = (idOffre) => ({ IdOffre: idOffre, PartIA: undefined, PartAFA: undefined, PartFichier: false, CotisationImposee: 0 });
 // Offres de même prix (850 000 F avec une IA de 6 000 ou de 17 000 F, 2026-12-04) : la part IA les distingue
 const distinctionIA = (o, offres) => (offres.some((x) => x.IdOffre !== o.IdOffre && x.Cible === o.Cible && x.Cotisation === o.Cotisation) ? ` - IA ${fcfa(o.PartIA)}` : '');
 const libelleOffre = (o, offres = []) => `${fcfa(o.Cotisation)} F${distinctionIA(o, offres)}${!o.PartIA && !o.PartAFA ? ' - Santé seule' : ''}`;
@@ -170,6 +179,10 @@ export default function NewOreolePage() {
   const offresCible = useMemo(() => offres.filter((o) => o.Cible === cible), [offres, cible]);
   const offre = useMemo(() => offres.find((o) => o.IdOffre === Number(idOffre)) || null, [offres, idOffre]);
   const offresParId = useMemo(() => Object.fromEntries(offres.map((o) => [o.IdOffre, o])), [offres]);
+  // Famille ou groupe : au choix jusqu'à l'émission d'une affaire nouvelle ; le renouvellement et l'incorporation gardent ceux de la police.
+  // Devis enregistré passé dans l'autre catégorie : le souscripteur se choisit de nouveau (entreprise ou assuré principal)
+  const cibleModifiable = !incorporation && !renouvellement && !lectureSeule;
+  const souscripteurFige = incorporation || renouvellement || (Boolean(idEdition) && cible === devisLu?.Cible);
   const etapes = useMemo(() => (incorporation
     ? [{ num: 1, libelle: 'Incorporation', icone: UserPlus }, { num: 3, libelle: 'Personnes', icone: Users }, { num: 4, libelle: 'Trois polices', icone: BadgeCheck }]
     : [{ num: 1, libelle: 'Souscripteur', icone: User }, { num: 2, libelle: 'Offre', icone: Rows3 }, { num: 3, libelle: particulier ? 'Famille' : 'Adhérents', icone: Users }, { num: 4, libelle: 'Trois polices', icone: BadgeCheck }]),
@@ -223,9 +236,7 @@ export default function NewOreolePage() {
             Ayants: (a.Ayants || []).map((x) => ({ ...x, cle: nouvelleCle() })),
           }));
           setLignes(repris);
-          if (d.Cible === 'P' && repris[0]) {
-            setFamille({ conjoint: repris[0].Ayants.some((x) => x.Lien === 'C'), enfants: Math.max(repris[0].Ayants.filter((x) => x.Lien === 'E').length, 0) + (repris[0].EnfantsEnPlus && !repris[0].Ayants.length ? ENFANTS_FORFAIT + repris[0].EnfantsEnPlus : 0) });
-          }
+          if (d.Cible === 'P' && repris[0]) setFamille(familleDe(repris[0]));
           setEtape(d.Confirme ? 4 : 2);
         } else if (idContratBase && (acteDemande === 'REN' || acteDemande === 'INC')) {
           const b = await oreoleApi.preparation(idContratBase, acteDemande);
@@ -443,6 +454,70 @@ export default function NewOreolePage() {
   const retirerLigne = (cle) => setLignes((avant) => avant.filter((l) => l.cle !== cle));
   const ajouterLigne = () => setLignes((avant) => [...avant, ligneVide({ IdOffre: Number(idOffre) || null })]);
 
+  // Offre choisie sur une carte : les familles qui suivaient l'offre précédente passent à la nouvelle (modification d'un devis
+  // de groupe comprise) ; une famille qui a son offre propre la garde
+  const choisirOffre = (id) => {
+    if (lectureSeule) return;
+    const precedente = Number(idOffre) || 0;
+    setIdOffre(id);
+    setPrixFamille('');
+    if (!precedente || precedente === id) return;
+    const suivantes = lignes.filter((l) => !l.IdAdherentBase && Number(l.IdOffre) === precedente).length;
+    setLignes((avant) => avant.map((l) => (!l.IdAdherentBase && Number(l.IdOffre) === precedente ? { ...l, ...remiseOffre(id) } : l)));
+    if (!particulier && suivantes) success(`${suivantes} famille${suivantes > 1 ? 's passent' : ' passe'} à l'offre de ${fcfa(offresParId[id]?.Cotisation)} F.`);
+  };
+
+  // Famille ou groupe. Saisie neuve : tout repart de zéro. Devis enregistré (modification) : la saisie est gardée, les familles
+  // dont l'offre est de l'autre catégorie attendent l'offre choisie ; une famille ne garde que son assuré principal.
+  const changerCible = async (code) => {
+    if (code === cible || !cibleModifiable) return;
+    if (!idEdition && !package_?.IdDevis) {
+      setCible(code); setIdOffre(null); setPrixFamille(''); setLignes([]); setFamille({ conjoint: false, enfants: 0 });
+      return;
+    }
+    const autreCategorie = (id) => offresParId[Number(id)]?.Cible !== code;
+    let gardees = lignes;
+    if (code === 'P') {
+      const premiere = lignesServeur[0];
+      if (lignesServeur.length > 1) {
+        const autres = lignesServeur.length - 1;
+        const accord = await confirmer({
+          titre: 'Passer à une famille',
+          message: `Une famille n'a qu'un assuré principal : ${`${premiere.Nom} ${premiere.Prenoms}`.trim()} est gardé avec ses ayants droit.`,
+          consequences: `${autres} autre${autres > 1 ? 's familles sortent' : ' famille sort'} du devis à son enregistrement.`,
+          confirmer: 'Garder une famille', ton: 'attention',
+        });
+        if (!accord) return;
+      }
+      gardees = premiere ? [premiere] : [];
+    }
+    gardees = gardees.map((l) => (autreCategorie(l.IdOffre) ? { ...l, ...remiseOffre(null) } : l));
+    setLignes(gardees);
+    setCible(code);
+    setPrixFamille('');
+    setDetail(null);
+    if (autreCategorie(idOffre)) setIdOffre(null);
+    if (code === 'P') setFamille(familleDe(gardees[0]));
+    // Retour à la catégorie enregistrée : son souscripteur revient ; passage à une famille : l'assuré principal s'il a sa fiche client
+    if (devisLu && code === devisLu.Cible) setSouscripteur({ IdClient: devisLu.IdClient, Nom: devisLu.Client });
+    else if (code === 'P') {
+      const principal = gardees[0];
+      setSouscripteur(principal?.IdClient ? { IdClient: principal.IdClient, Nom: `${principal.Nom} ${principal.Prenoms}`.trim(), DateNaissance: principal.DateNaissance } : null);
+    }
+  };
+  const choixCible = () => (
+    <div role="group" aria-label="Une famille ou un groupe" style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 9, border: '1px solid var(--border-medium)', background: 'var(--bg-surface-elevated)' }}>
+      {[['P', 'Une famille', User], ['E', 'Un groupe', Users]].map(([code, libelle, Icone]) => (
+        <button key={code} type="button" aria-pressed={cible === code} onClick={() => changerCible(code)}
+          style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.9rem', borderRadius: 7, border: 0, cursor: 'pointer', fontWeight: 600, fontSize: '0.84rem',
+            background: cible === code ? 'var(--bg-surface)' : 'transparent', color: cible === code ? 'var(--text-primary)' : 'var(--text-secondary)', boxShadow: cible === code ? 'var(--shadow-sm)' : 'none',
+            transition: 'background 0.15s, color 0.15s, box-shadow 0.15s' }}>
+          <Icone size={14} /> {libelle}
+        </button>
+      ))}
+    </div>
+  );
+
   const lireFichier = async (fichier) => {
     if (!fichier) return;
     setAnalyse(true);
@@ -613,25 +688,15 @@ export default function NewOreolePage() {
           {etape === 1 && (
             <section className="glass-panel" style={carte}>
               <h2 style={titreCarte}>{particulier ? <User size={18} color={COULEUR} /> : <Building2 size={18} color={COULEUR} />} {incorporation ? 'La police et la date' : 'Qui souscrit ?'}</h2>
-              {!incorporation && !renouvellement && !idEdition && (
-                <div role="group" aria-label="Type de souscripteur" style={{ display: 'inline-flex', gap: 2, padding: 2, borderRadius: 9, border: '1px solid var(--border-medium)', background: 'var(--bg-surface-elevated)', marginBottom: '1rem' }}>
-                  {[['P', 'Une famille', User], ['E', 'Un groupe', Users]].map(([code, libelle, Icone]) => (
-                    <button key={code} type="button" onClick={() => { setCible(code); setIdOffre(null); setPrixFamille(''); setLignes([]); setFamille({ conjoint: false, enfants: 0 }); }}
-                      style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', padding: '0.4rem 0.9rem', borderRadius: 7, border: 0, cursor: 'pointer', fontWeight: 600, fontSize: '0.84rem',
-                        background: cible === code ? 'var(--bg-surface)' : 'transparent', color: cible === code ? 'var(--text-primary)' : 'var(--text-secondary)', boxShadow: cible === code ? 'var(--shadow-sm)' : 'none' }}>
-                      <Icone size={14} /> {libelle}
-                    </button>
-                  ))}
-                </div>
-              )}
+              {cibleModifiable && <div style={{ marginBottom: '1rem' }}>{choixCible()}</div>}
               <div style={grille}>
                 <div style={{ gridColumn: '1 / -1' }}>
-                  {incorporation || renouvellement || idEdition ? (
+                  {souscripteurFige ? (
                     <Champ label="Souscripteur"><div className="form-control" aria-readonly="true">{souscripteur?.Nom}</div></Champ>
                   ) : (
                     <>
                       <RechercheClient label={particulier ? 'Assuré principal (client)' : 'Entreprise (client)'} personne={souscripteur} onChoisir={setSouscripteur} onNouveau={() => setNouveauClient(true)} />
-                      {souscripteur && <div style={{ marginTop: '0.7rem' }}><FichePersonne personne={souscripteur} /></div>}
+                      {souscripteur?.Telephone !== undefined && <div style={{ marginTop: '0.7rem' }}><FichePersonne personne={souscripteur} /></div>}
                     </>
                   )}
                 </div>
@@ -661,8 +726,9 @@ export default function NewOreolePage() {
                 </div>
                 <button type="button" className="btn btn-secondary" style={{ alignSelf: 'flex-start', fontSize: '0.8rem' }} onClick={() => setComparer((c) => !c)}>{comparer ? 'Masquer' : 'Comparer'} les barèmes</button>
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 210px), 1fr))', gap: '0.7rem' }}>
-                {offresCible.map((o) => <CarteOffre key={o.IdOffre} offre={o} distinction={distinctionIA(o, offresCible)} choisie={Number(idOffre) === o.IdOffre} onChoisir={() => { if (!lectureSeule) { setIdOffre(o.IdOffre); setPrixFamille(''); } }} />)}
+              {cibleModifiable && <div style={{ marginBottom: '0.9rem' }}>{choixCible()}</div>}
+              <div key={cible} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(min(100%, 210px), 1fr))', gap: '0.7rem', animation: 'mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards' }}>
+                {offresCible.map((o) => <CarteOffre key={o.IdOffre} offre={o} distinction={distinctionIA(o, offresCible)} choisie={Number(idOffre) === o.IdOffre} onChoisir={() => choisirOffre(o.IdOffre)} />)}
               </div>
               {comparer && (
                 <div className="tableau-defilant" style={{ overflowX: 'auto', marginTop: '0.9rem', border: '1px solid var(--border-subtle)', borderRadius: 10 }}>

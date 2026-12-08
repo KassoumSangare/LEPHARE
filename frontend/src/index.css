@@ -4419,6 +4419,12 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .cs-st-ligne-hors td { color: var(--text-muted); font-style: italic; }
 .cs-st-ligne-sortie td { color: var(--text-secondary); }
 .cs-st-ligne-sortie td:first-child { box-shadow: inset 3px 0 0 var(--cs-attenue); }
+/* observations MINENE (conditions particulières : tiers payant, plafond, quotas d'alerte, résiliation pour ordre) */
+.cs-st-obs { margin: 0; padding: 0; list-style: none; display: flex; flex-direction: column; gap: 0.2rem; min-width: 15rem; }
+.cs-st-obs li {
+  padding: 0.1rem 0.45rem; border-radius: var(--radius-sm); font-size: 0.72rem; line-height: 1.3; color: var(--text-primary);
+  background: color-mix(in srgb, var(--cs-statut-attention) 12%, transparent); box-shadow: inset 2px 0 0 var(--cs-statut-attention);
+}
 .cs-depenses-cellule { display: flex; align-items: center; justify-content: flex-end; gap: 0.6rem; }
 .cs-depenses-cellule > span { display: flex; flex-direction: column; align-items: flex-end; }
 .cs-cellule-jauge { min-width: 190px; }

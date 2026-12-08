@@ -1,6 +1,7 @@
-"""État détaillé des consommations MINENE Santé et son classeur (consommations_statistiques_minene.py, demande du 2026-12-02). Sans base de
-données. Le cas principal reprend le classeur d'OREOLE « ETAT DES CONSOMMATIONS 2026 - SOCIETE DE PETROLE ET DERIVES » : polices 206P
-(renouvellement et modification) et 248V, dépenses des relevés de janvier, avril à septembre 2026."""
+"""État détaillé des consommations MINENE Santé et son classeur (consommations_statistiques_minene.py, demandes du 2026-12-02 et du
+2026-12-08 : fichier au modèle des statistiques Oreole Santé, règles des conditions particulières MINENE). Sans base de données.
+Le cas société reprend les polices du classeur d'OREOLE « ETAT DES CONSOMMATIONS 2026 - SOCIETE DE PETROLE ET DERIVES » : 206P
+(renouvellement et modification) et 248V ; le cas particulier est fictif (une famille, police renouvelée en avril)."""
 
 import datetime as dt
 from decimal import Decimal
@@ -9,8 +10,9 @@ from django.test import SimpleTestCase
 from openpyxl import Workbook
 
 from .consommations_statistiques_minene import (
-    CLAUSE_DEFAUT, appliquer, arrete_par_defaut, construire, feuille_etat, lire_clause, meme_personne, nom_fichier, non_rattachees, option_etat,
-    taux_de, tranche_clause,
+    CLAUSE_DEFAUT, ENTREPRISE, PARTICULIER, REGLES_DEFAUT, TIERS_PAYANT, _feuille_particulier, _feuille_societe, appliquer, arrete_par_defaut,
+    construire, formule_clause, lire_clause, meme_personne, nom_fichier, non_rattachees, repartir, seuils_atteints, taux_de, texte_taux,
+    tranche_clause,
 )
 from .excel_resultats import Resultats
 from .tests_consommations_statistiques import formules_sans_resultat, relire_sans_recalcul
@@ -21,24 +23,26 @@ TRANCHES = lire_clause(CLAUSE_DEFAUT)
 PRIMES = {"FAMILLE": D(543556), "FAMILLE PLUS": D(728741), "SOLO": D(349148)}
 
 
-def police(numero, acte, effet, prime_nette, prime_ttc, composition, client="SOCIETE DE PETROLE ET DERIVES", idclient=2015, mouvements=(), ia=True, rc=True):
-    return {"idcontrat": composition, "iddevis": composition, "police": numero, "codeavenant": acte, "effet": effet, "echeance": dt.date(2026, 12, 31),
+def police(numero, acte, effet, prime_nette, prime_ttc, composition, client="SOCIETE DE PETROLE ET DERIVES", idclient=2015, mouvements=(), ia=True, rc=True,
+           echeance=dt.date(2026, 12, 31), typepersonne=None):
+    return {"idcontrat": composition, "iddevis": composition, "police": numero, "codeavenant": acte, "effet": effet, "echeance": echeance,
             "idclient": idclient, "idcompagnie": 1, "primenette": D(prime_nette), "primettc": D(prime_ttc), "client": client, "idoffre": 21,
+            "typepersonne": typepersonne,
             "periode": {"Totaux": {"PrimeNette": float(prime_nette), "PrimeTtc": float(prime_ttc)}, "Mouvements": [{"Avenant": m} for m in mouvements]},
             "composition": composition, "choix": {"IA": ia, "RC": rc}, "taux_taxe": D(8), "unitaire_ia": D(25000), "unitaire_rc": D(25000)}
 
 
-def personne(iddevis, idadherent, idaffilie, lien, nom, prenoms, matricule="N/A", option="FAMILLE", sexe="M", naissance=dt.date(1980, 1, 1)):
+def personne(iddevis, idadherent, idaffilie, lien, nom, prenoms, matricule="N/A", option="FAMILLE", sexe="M", naissance=dt.date(1980, 1, 1), plafond=None):
     return {"iddevis": iddevis, "idadherent": idadherent, "idaffilie": idaffilie, "lien": lien, "nom": nom, "prenoms": prenoms, "sexe": sexe,
-            "naissance": naissance, "matricule": matricule, "idoffre": 21, "option": option, "primebase": PRIMES[option],
-            "accessoire": D(9000) if option == "SOLO" else D(12000)}
+            "naissance": naissance, "adhesion": None, "matricule": matricule, "idoffre": 21, "option": option, "primebase": PRIMES[option],
+            "plafond": plafond, "accessoire": D(9000) if option == "SOLO" else D(12000)}
 
 
 def prestation(famille, montant, statut="A", beneficiaire=None, soins=dt.date(2026, 6, 10), cloture=dt.date(2026, 6, 30),
-               souscripteur="SOCIETE DE PETROLE ET DERIVES", assure=""):
+               souscripteur="SOCIETE DE PETROLE ET DERIVES", assure="", patient="", poste="CONSULTATION"):
     return {"numero_prest": None, "date_cloture": cloture, "date_soins_retenue": soins, "mt_rembourse": D(montant),
             "matricule_beneficiaire": beneficiaire or famille * 100 + 1, "matricule_assure": famille, "npol": 1571, "souscripteur": souscripteur,
-            "police": souscripteur, "statut": statut, "assure": assure}
+            "police": souscripteur, "statut": statut, "assure": assure, "beneficiaire": patient, "famille": poste}
 
 
 def societe_de_petrole():
@@ -60,6 +64,19 @@ def societe_de_petrole():
     return construire(polices, familles, {}, prestations, ARRETE)
 
 
+def particulier():
+    """Police renouvelée le 16/04/2026 (prime nette 1 408 897), une famille de trois personnes à 175 % de sa prime de la période."""
+    nom = "KOUASSI ALAIN"
+    polices = [police("1186123263999C", "REN", dt.date(2026, 4, 16), 1408897, 1547530, 30001, client=nom, idclient=3001,
+                      echeance=dt.date(2027, 4, 15))]
+    familles = {30001: [personne(30001, 900, 1, "A", "KOUASSI", "ALAIN", plafond=D(1000000)), personne(30001, 900, 2, "C", "YAO", "AMENAN"),
+                        personne(30001, 900, 3, "E", "KOUASSI", "JUNIOR")]}
+    prestations = ([prestation(31000001, 60000, "C", 3100000102, souscripteur=nom, assure=nom, patient="YAO AMENAN") for _ in range(15)]
+                   + [prestation(31000001, 210000, "E", 3100000103, souscripteur=nom, assure=nom, patient="KOUASSI JUNIOR", poste="PHARMACIE"),
+                      prestation(31000001, 20000, souscripteur=nom, assure=nom, patient="KOUASSI ALAIN")])
+    return construire(polices, familles, {}, prestations, ARRETE)
+
+
 class Clause(SimpleTestCase):
     def test_taux_des_lignes(self):
         self.assertEqual(taux_de("Réduction de 10%"), D("-0.1"))
@@ -68,18 +85,41 @@ class Clause(SimpleTestCase):
         self.assertIsNone(taux_de("Perte du bénéfice du tiers payant"))
         self.assertIsNone(taux_de("Résiliation pour ordre de la police"))
 
-    def test_tranches_de_la_clause(self):
-        self.assertEqual([(t["Min"], t["Max"]) for t in TRANCHES],
-                         [(None, 50), (51, 65), (66, 70), (71, 80), (81, 90), (91, 100), (101, 110), (111, 115), (116, None)])
+    def test_tranches_et_seuil_de_la_clause(self):
+        # « à 50 % » : seuil de la perte du tiers payant (conditions particulières), pas une tranche de prime
+        self.assertEqual([(t["Min"], t["Max"], t["Seuil"]) for t in TRANCHES],
+                         [(50, None, True), (51, 65, False), (66, 70, False), (71, 80, False), (81, 90, False), (91, 100, False), (101, 110, False),
+                          (111, 115, False), (116, None, False)])
         self.assertEqual(tranche_clause(D("0.5462"), TRANCHES)["Taux"], D("-0.1"))
         self.assertEqual(tranche_clause(D("0.5095"), TRANCHES)["Taux"], D("-0.1"))
-        self.assertIsNone(tranche_clause(D("0.504"), TRANCHES)["Taux"])
+        self.assertIsNone(tranche_clause(D("0.504"), TRANCHES))
+        self.assertIsNone(tranche_clause(D("0.30"), TRANCHES))
         self.assertEqual(tranche_clause(D("0.656"), TRANCHES)["Taux"], D(0))
         self.assertEqual(tranche_clause(D("0.7049"), TRANCHES)["Taux"], D(0))
         self.assertEqual(tranche_clause(D("0.705"), TRANCHES)["Taux"], D("0.15"))
         self.assertEqual(tranche_clause(D("1.15"), TRANCHES)["Taux"], D("0.45"))
         self.assertTrue(tranche_clause(D("1.156"), TRANCHES)["Libelle"].startswith("Résiliation"))
         self.assertIsNone(tranche_clause(None, TRANCHES))
+        self.assertEqual(lire_clause("moins de 40 % | Réduction de 20%\njusqu'à 60 % | Aucune modification")[0:2],
+                         [{"Min": None, "Max": 39, "Taux": D("-0.2"), "Libelle": "Réduction de 20%", "Seuil": False},
+                          {"Min": None, "Max": 60, "Taux": D(0), "Libelle": "Aucune modification", "Seuil": False}])
+
+    def test_seuil_du_tiers_payant(self):
+        self.assertEqual([t["Libelle"] for t in seuils_atteints(D("0.50"), TRANCHES)], [TIERS_PAYANT])
+        self.assertEqual(seuils_atteints(D("0.4999"), TRANCHES), [])
+        self.assertEqual(seuils_atteints(None, TRANCHES), [])
+
+    def test_formule_excel_de_la_clause(self):
+        r = "ROUND(K4*100,0)"
+        self.assertEqual(formule_clause("K4", TRANCHES),
+                         f'=IF({r}<51,"0%",IF({r}<=65,"-10%",IF({r}<=70,"0%",IF({r}<=80,"15%",IF({r}<=90,"20%",IF({r}<=100,"30%",'
+                         f'IF({r}<=110,"35%",IF({r}<=115,"45%","RESILIATION"))))))))')
+        self.assertEqual([texte_taux(tranche_clause(D(sp), TRANCHES)) for sp in ("0.2", "0.55", "0.68", "0.75", "1.2")],
+                         ["0%", "-10%", "0%", "15%", "RESILIATION"])
+        # Tranches discontinues : un S/P entre deux tranches n'a pas d'ajustement, comme tranche_clause
+        trous = lire_clause("de 60 % à 70 % | 10% de majoration\nde 80 % à 90 % | 20% de majoration")
+        self.assertEqual(formule_clause("A1", trous),
+                         '=IF(ROUND(A1*100,0)<60,"0%",IF(ROUND(A1*100,0)<=70,"10%",IF(ROUND(A1*100,0)<80,"0%",IF(ROUND(A1*100,0)<=90,"20%","0%"))))')
 
     def test_arrete_par_defaut(self):
         self.assertEqual(arrete_par_defaut(dt.date(2026, 10, 31)), dt.date(2026, 9, 30))
@@ -108,87 +148,148 @@ class Rattachement(SimpleTestCase):
         prestations = [prestation(24690002, 400000, souscripteur=souscripteur, assure="DIOP MAMADOU"),
                        prestation(24690002, 38202, "C", 2469000202, souscripteur=souscripteur, assure="DIOP MAMADOU"),
                        prestation(24690004, 103708, "C", 2469000402, souscripteur=souscripteur, assure="KASSI KONAN HERMANN"),
-                       prestation(24690007, 10129, souscripteur=souscripteur, assure="KONAN  YAO CESAR")]
+                       prestation(24690007, 10129, souscripteur=souscripteur, assure="KONAN  YAO CESAR"),
+                       # Famille du gestionnaire au nom du souscripteur, absente du contrat
+                       prestation(24690009, 7000, souscripteur=souscripteur, assure="KOFFI ERIC")]
         etats, sans_etat = construire(polices, familles, {}, prestations, ARRETE)
         e = etats[0]
-        self.assertEqual(sans_etat, [])
-        self.assertEqual(e["Option"], "2 FAMILLE PLUS, 1 SOLO")
-        self.assertEqual([(f["Nom"], f["Code"], f["Matricule"], f["Depenses"]) for f in e["Familles"]],
-                         [("DIOP", 24690002, 2469000201, D(438202)), ("KASSI", 24690004, 2469000401, D(103708)), ("YAO", 24690007, 2469000701, D(10129))])
-        self.assertEqual((e["Depenses"], e["NonAttribuees"]), (D(552039), D(0)))
-        self.assertEqual(e["Mois"], D("7.93"))
+        self.assertEqual((sans_etat, e["Nature"]), ([], ENTREPRISE))
+        self.assertEqual([(l["Nom"], l["Code"], l["Matricule"], l["Depenses"], l["HorsContrat"]) for l in e["Lignes"]],
+                         [("DIOP", 24690002, 2469000201, D(438202), False), ("KASSI", 24690004, 2469000401, D(103708), False),
+                          ("YAO", 24690007, 2469000701, D(10129), False), ("KOFFI ERIC", 24690009, 2469000901, D(7000), True)])
+        self.assertEqual(e["Lignes"][0]["Mois"], D("7.93"))
+        appliquer(e, TRANCHES)
+        self.assertEqual(e["Lignes"][3]["Observations"], ["Absente du contrat"])
+        self.assertEqual(e["Totaux"]["Depenses"], D(559039))
 
 
 class Etat(SimpleTestCase):
-    def test_classeur_de_la_societe_de_petrole(self):
+    def test_primes_nettes_emises_reparties_sur_les_familles(self):
+        familles = [{"IdAdherent": 1, "PrimeCalculee": D(543556)}, {"IdAdherent": 2, "PrimeCalculee": D(543556)},
+                    {"IdAdherent": 3, "PrimeCalculee": D(543556)}, {"IdAdherent": 4, "PrimeCalculee": D(728741)}]
+        repartir(familles, D("2132986.6"))
+        self.assertEqual([f["Prime"] for f in familles], [D(491393), D(491393), D(491393), D(658808)])
+        repartir(familles, D(0))
+        self.assertEqual([f["Prime"] for f in familles], [D(543556), D(543556), D(543556), D(728741)])
+
+    def test_societe_une_ligne_par_famille(self):
         etats, sans_etat = societe_de_petrole()
         self.assertEqual(len(etats), 1)
         e = appliquer(etats[0], TRANCHES)
-        self.assertEqual((e["Nombre"], e["Option"]), (5, "4 FAMILLE, 1 FAMILLE PLUS"))
-        self.assertEqual((e["PrimeBase"], e["PrimeHT"], e["PrimeTTC"], e["Mois"]), (D(2902965), D(2676543), D(2939265), D(9)))
-        self.assertEqual(e["PrimePeriode"], D("2204448.75"))
-        self.assertEqual(e["Depenses"], D(1123212))
-        self.assertEqual(round(e["SP"], 4), D("0.5095"))
-        self.assertEqual((e["Taux"], e["Accessoire"], e["PrimeSanteSuivante"]), (D("-0.1"), D(60000), D(2666400)))
-        self.assertEqual((e["PrimeIA"], e["PrimeRC"], e["TotalSuivant"]), (D(125000), D(125000), D(2916400)))
-        self.assertEqual([(f["Code"], f["Matricule"], f["Nom"]) for f in e["Familles"]],
-                         [(15710001, 1571000101, "DIOKOURI"), (15710002, 1571000201, "YEBOUA"), (15710003, 1571000301, "AKA"),
-                          (15710004, 1571000401, "ASSIRI"), (15710006, 1571000601, "BENGALY")])
-        self.assertEqual([f["Personnes"] for f in e["Familles"]], [1, 2, 1, 2, 1])
+        self.assertEqual(e["Nature"], ENTREPRISE)
+        self.assertEqual([(l["Code"], l["Matricule"], l["Nom"], l["Beneficiaires"], l["Option"]) for l in e["Lignes"]],
+                         [(15710001, 1571000101, "DIOKOURI", 1, "FAMILLE"), (15710002, 1571000201, "YEBOUA", 2, "FAMILLE PLUS"),
+                          (15710003, 1571000301, "AKA", 1, "FAMILLE"), (15710004, 1571000401, "ASSIRI", 2, "FAMILLE"),
+                          (15710006, 1571000601, "BENGALY", 1, "FAMILLE")])
+        # P de la clause : primes nettes émises (contrat et avenants), sans taxes ni frais
+        self.assertEqual([l["Prime"] for l in e["Lignes"]], [D(491393), D(658808), D(491393), D(491393), D(543556)])
+        self.assertEqual((e["Totaux"]["Prime"], e["Totaux"]["PrimeBase"] + e["Totaux"]["Majoration"]), (D(2676543), D(2676543)))
+        self.assertEqual([l["Mois"] for l in e["Lignes"]], [D(9), D(9), D(9), D(9), D("5.33")])
+        self.assertEqual([l["PrimeSantePeriode"] for l in e["Lignes"]], [D("368544.75"), D(494106), D("368544.75"), D("368544.75"), D("241429.46")])
+        self.assertEqual(e["Totaux"]["Depenses"], D(1123212))
+        # S/P du contrat 61 % : réduction de 10 %, taux à titre commercial de chaque famille
+        self.assertEqual(round(e["Totaux"]["SP"], 4), D("0.6101"))
+        self.assertEqual((e["Totaux"]["TauxClause"], e["Totaux"]["Mesure"]), (D("-0.1"), None))
+        self.assertEqual([l["TauxClause"] for l in e["Lignes"]], [D(0), D("0.35"), D(0), D("0.15"), D("0.35")])
+        self.assertEqual({l["TauxCommercial"] for l in e["Lignes"]}, {D("-0.1")})
+        yeboua = e["Lignes"][1]
+        self.assertEqual((yeboua["Montant"], yeboua["PrimeSuivante"], yeboua["PrimeSanteSuivante"], yeboua["TotalSuivant"]),
+                         (D("-65880.80"), D("592927.20"), D(653321), D(703321)))
+        self.assertEqual([l["Observations"] for l in e["Lignes"]], [[], [TIERS_PAYANT], [], [TIERS_PAYANT], [TIERS_PAYANT]])
+        self.assertEqual((e["Totaux"]["IA"], e["Totaux"]["RC"], e["Totaux"]["Alertes"]), (D(125000), D(125000), 3))
         self.assertEqual(non_rattachees(sans_etat), [{"Souscripteur": "INCONNUE SA", "Police": "1571", "Familles": 1, "Prestations": 1, "Depenses": D(5000)}])
 
     def test_taux_saisi_et_produits_decoches(self):
         etats, _sans_etat = societe_de_petrole()
-        e = appliquer(etats[0], TRANCHES, "0.15")
-        self.assertEqual((e["TauxClause"], e["Taux"], e["PrimeSanteSuivante"]), (D("-0.1"), D("0.15"), D(3389066)))
-        e = appliquer(etats[0], TRANCHES, "x")
-        self.assertEqual(e["Taux"], D("-0.1"))
+        cle = etats[0]["Lignes"][1]["Cle"]
+        e = appliquer(etats[0], TRANCHES, {cle: "0.15", etats[0]["Lignes"][0]["Cle"]: "x"})
+        self.assertEqual((e["Lignes"][1]["TauxCommercial"], e["Lignes"][1]["PrimeSanteSuivante"]), (D("0.15"), D(831199)))
+        self.assertEqual(e["Lignes"][0]["TauxCommercial"], D("-0.1"))
         polices = [police("P1", "AFN", dt.date(2026, 1, 1), 543556, 600000, 1, ia=False)]
         etats, _sans_etat = construire(polices, {1: [personne(1, 1, 1, "A", "KONE", "ALI")]}, {}, [], ARRETE)
         e = appliquer(etats[0], TRANCHES)
-        self.assertEqual((e["SP"], e["Taux"], e["PrimeIA"], e["PrimeRC"]), (D(0), D(0), D(0), D(25000)))
+        l = e["Lignes"][0]
+        self.assertEqual((l["SP"], l["TauxCommercial"], l["IA"], l["RC"], l["TotalSuivant"]), (D(0), D(0), D(0), D(25000), D(625000)))
 
-    def test_option_de_l_etat(self):
-        self.assertEqual(option_etat([{"Option": "FAMILLE"}, {"Option": "FAMILLE"}]), "FAMILLE")
-        self.assertEqual(option_etat([{"Option": "SOLO"}, {"Option": "FAMILLE PLUS"}, {"Option": "FAMILLE PLUS"}]), "2 FAMILLE PLUS, 1 SOLO")
+    def test_particulier_aux_conditions_particulieres(self):
+        etats, sans_etat = particulier()
+        e = appliquer(etats[0], TRANCHES, regles=REGLES_DEFAUT)
+        l = e["Lignes"][0]
+        self.assertEqual((sans_etat, e["Nature"], len(e["Lignes"]), l["Code"], l["Beneficiaires"]), ([], PARTICULIER, 1, 31000001, 3))
+        self.assertEqual((l["Prime"], l["Mois"], l["PrimeSantePeriode"], l["Depenses"]), (D(1408897), D("5.5"), D("645744.46"), D(1130000)))
+        # Au-delà de 115 % : résiliation pour ordre (aucun taux), perte du tiers payant, plafond et quotas d'alerte du barème
+        self.assertEqual(round(l["SP"], 4), D("1.7499"))
+        self.assertEqual((l["TauxClause"], l["TauxCommercial"], e["Totaux"]["Mesure"][:11]), (D(0), D(0), "Résiliation"))
+        self.assertEqual(l["Observations"], [TIERS_PAYANT, "Plafond annuel de 1 000 000 F atteint",
+                                             "Quota d'alerte : 15 bons de prise en charge, YAO AMENAN",
+                                             "Quota d'alerte : 210 000 F de pharmacie, KOUASSI JUNIOR"])
+        self.assertEqual((l["PrimeSanteSuivante"], l["TotalSuivant"]), (D(1534569), D(1584569)))
 
 
 class Export(SimpleTestCase):
-    def test_feuille_au_modele_oreole(self):
+    def test_feuille_societe_au_modele_oreole(self):
         etats, _sans_etat = societe_de_petrole()
         e = appliquer(etats[0], TRANCHES)
         ws = Workbook().worksheets[0]
-        feuille_etat(ws, e, ARRETE)
+        _feuille_societe(ws, e, ARRETE, TRANCHES)
         self.assertEqual(ws["A1"].value, "ETAT DETAILLE DES CONSOMMATIONS AU 30/09/2026 P/C SOCIETE DE PETROLE ET DERIVES")
-        self.assertEqual([ws[f"{c}5"].value for c in "GHIJKMNQ"],
-                         [" PRIME HT  SANTE 2026", "PRIME SANTE TTC 2026", "PRIME SANTE  Au 30/09/2026", "DEPENSES  Au 30/09/2026", "S/P Au 30/09/2026",
-                          "TAUX D'AJUSTEMENT A APPLIQUER", "PRIME MINENE SANTE 2027", "PRIME MINENE SANTE 2027"])
-        self.assertEqual([ws[f"{c}6"].value for c in "ABCDEFGHIJ"],
-                         ["SOCIETE DE PETROLE ET DERIVES", 5, "4 FAMILLE, 1 FAMILLE PLUS", 2902965, 0, 0, 2676543, 2939265, "=H6/12*9", 1123212])
-        self.assertEqual([ws[f"{c}6"].value for c in "KMNOPQ"],
-                         ["=IF(I6>0,J6/I6,0)", -0.1, "=ROUND((ROUND(G6*(1+M6),0)+60000)*1.08,0)", 25000 * 5, 25000 * 5, "=SUM(N6:P6)"])
-        self.assertEqual(ws["E10"].value, "LISTE DES ASSURES - Police SANTE P/C SOCIETE DE PETROLE ET DERIVES")
-        self.assertEqual([ws[f"{c}19"].value for c in "EFGHJK"], [15710006, 1571000601, "BENGALY", "ISSA", "M", "A"])
-        self.assertEqual(ws["L19"].value.date() if hasattr(ws["L19"].value, "date") else ws["L19"].value, dt.date(1980, 1, 1))
+        self.assertEqual([ws.cell(3, c).value for c in range(1, 25)],
+                         ["N°", "ASSURES", "NBRE BENE", "OPTION", "PRIME DE BASE", "MAJORATION OU SURPRIME", "PRIME 2026", "PRIME SANTE",
+                          "PRIME SANTE AU 30/09/2026", "DEPENSES AU 30/09/2026", "S/P AU 30/09/2026", "TAUX D'AJUSTEMENT PROVISOIRE A APPLIQUER",
+                          "TAUX D'AJUSTEMENT PROVISOIRE APPLIQUER A TITRE COMMERCIAL", "MONTANT DE LA MAJORATION", "PRIME TOTALE SANTE",
+                          "PRIME TOTALE DE LA PERIODE DU 01-01 AU 30/09/2026", "DEPENSES TOTALES DE LA PERIODE DU 01-01 AU 30/09/2026", "S/P",
+                          "PRIME 2027", "PRIME MINENE SANTE TTC 2027", "PRIME INDIVIDUELLE ACCIDENTS", "PRIME RC CHEF DE FAMILLE", "PRIME MINENE 2027",
+                          "OBSERVATIONS"])
+        self.assertEqual([ws[f"{c}5"].value for c in ("B", "C", "D", "E", "G", "H", "I", "J", "K", "M", "N", "S", "T", "U", "V", "W", "X")],
+                         ["YEBOUA IBRAGO AMAN ELODIE", 2, "FAMILLE PLUS", 728741, "=E5+F5", "=G5", "=H5/12*9", 538752, "=IF(I5>0,J5/I5,0)", -0.1,
+                          "=G5*M5", "=G5+N5", "=ROUND((ROUND(S5,0)+12000)*1.08,0)", 25000, 25000, "=SUM(T5:V5)", TIERS_PAYANT])
+        self.assertEqual(ws["L5"].value, formule_clause("K5", TRANCHES))
+        self.assertEqual(ws["I8"].value, "=H8/12*5.33")
+        self.assertEqual([ws[f"{c}9"].value for c in ("A", "C", "G", "K", "S", "W")],
+                         ["TOTAL", "=SUM(C4:C8)", "=SUM(G4:G8)", "=IF(I9>0,J9/I9,0)", "=SUM(S4:S8)", "=SUM(W4:W8)"])
+        self.assertEqual(ws["L9"].value, formule_clause("K9", TRANCHES))
         fusions = {str(m) for m in ws.merged_cells.ranges}
-        self.assertTrue({"A1:Q1", "K5:L5", "K6:L6", "E10:L10", "H14:I14", "H15:I15", "H19:I19"} <= fusions)
-        self.assertTrue(ws.print_area.endswith("$A$1:$Q$19"))
+        self.assertTrue({"A1:X1", "O4:O8", "P4:P8", "Q4:Q8", "R4:R8", "A9:B9"} <= fusions)
+
+    def test_feuille_particulier(self):
+        etats, _sans_etat = particulier()
+        e = appliquer(etats[0], TRANCHES)
+        ws = Workbook().worksheets[0]
+        _feuille_particulier(ws, e, ARRETE, TRANCHES)
+        self.assertEqual(ws["A1"].value, "ETAT DETAILLE DES CONSOMMATIONS AU 30/09/2026 / KOUASSI ALAIN")
+        self.assertEqual([ws.cell(3, c).value for c in range(1, 19)],
+                         ["N°", "ASSURES", "NBRE BENE", "OPTION", "PRIME 2026", "PRIME SANTE", "PRIME SANTE AU 30/09/2026", "DEPENSES AU 30/09/2026",
+                          "S/P AU 30/09/2026", "TAUX D'AJUSTEMENT PROVISOIRE A APPLIQUER", "TAUX D'AJUSTEMENT PROVISOIRE APPLIQUER A TITRE COMMERCIAL",
+                          "MONTANT DE LA MAJORATION", "PRIME  2027", "PRIME MINENE SANTE TTC 2027", "PRIME INDIVIDUELLE ACCIDENTS",
+                          "PRIME RC CHEF DE FAMILLE", "PRIME MINENE 2027", "OBSERVATIONS"])
+        self.assertEqual([ws[f"{c}4"].value for c in "BCDEFGHIJKLMNQ"],
+                         ["KOUASSI ALAIN", 3, "FAMILLE", 1408897, "=E4", "=F4/12*5.5", 1130000, "=IF(G4>0,H4/G4,0)", formule_clause("I4", TRANCHES), 0,
+                          "=E4*K4", "=E4+L4", "=ROUND((ROUND(M4,0)+12000)*1.08,0)", "=SUM(N4:P4)"])
+        self.assertEqual(ws["R4"].value.split("\n")[:2], [TIERS_PAYANT, "Plafond annuel de 1 000 000 F atteint"])
+        self.assertTrue(ws["R5"].value.startswith("Résiliation pour ordre"))
 
     def test_primes_lisibles_sans_recalcul(self):
         """Fichier téléchargé depuis le serveur, ouvert en mode protégé (aucun recalcul) : chaque formule porte son résultat."""
-        etats, _sans_etat = societe_de_petrole()
-        e = appliquer(etats[0], TRANCHES)
         classeur, resultats = Workbook(), Resultats()
         classeur.remove(classeur.worksheets[0])
-        feuille_etat(classeur.create_sheet("SPD"), e, ARRETE, resultats)
+        etats, _sans_etat = societe_de_petrole()
+        e = appliquer(etats[0], TRANCHES)
+        _feuille_societe(classeur.create_sheet("SPD"), e, ARRETE, TRANCHES, resultats)
+        etats, _sans_etat = particulier()
+        p = appliquer(etats[0], TRANCHES)
+        _feuille_particulier(classeur.create_sheet("KA"), p, ARRETE, TRANCHES, resultats)
         formules, valeurs = relire_sans_recalcul(classeur, resultats)
         self.assertEqual(formules_sans_resultat(formules, valeurs), [])
         v = valeurs["SPD"]
-        # Mêmes montants que l'écran et le classeur d'OREOLE : prime de la période 2 204 448,75, prime 2027 2 666 400, total 2 916 400
-        self.assertEqual([v[f"{c}6"].value for c in "INQ"], [2204448.75, 2666400, 2916400])
-        self.assertAlmostEqual(v["K6"].value, float(e["SP"]))
+        self.assertEqual([v[f"{c}5"].value for c in "GILSTW"], [658808, 494106, "35%", 592927.2, 653321, 703321])
+        self.assertEqual([v[f"{c}9"].value for c in "GLW"], [2676543, "-10%", e["Totaux"]["TotalSuivant"]])
+        self.assertAlmostEqual(v["K9"].value, float(e["Totaux"]["SP"]))
+        k = valeurs["KA"]
+        self.assertEqual([k[f"{c}4"].value for c in "FJNQ"], [1408897, "RESILIATION", 1534569, 1584569])
 
     def test_nom_du_fichier(self):
         etats, _sans_etat = societe_de_petrole()
-        self.assertEqual(nom_fichier(ARRETE, etats), "ETAT DES CONSOMMATIONS 2026 - SOCIETE DE PETROLE ET DERIVES.xlsx")
-        self.assertEqual(nom_fichier(ARRETE, etats * 2), "ETAT DES CONSOMMATIONS 2026 - MINENE SANTE.xlsx")
+        particuliers, _sans_etat = particulier()
+        self.assertEqual(nom_fichier(ARRETE, etats), "STATISTIQUES MINENE SANTE AU 30-09-2026 SOCIETE DE PETROLE ET DERIVES.xlsx")
+        self.assertEqual(nom_fichier(ARRETE, etats * 2), "STATISTIQUES MINENE SANTE AU 30-09-2026 ENTREPRISES.xlsx")
+        self.assertEqual(nom_fichier(ARRETE, etats + particuliers), "STATISTIQUES MINENE SANTE AU 30-09-2026.xlsx")
