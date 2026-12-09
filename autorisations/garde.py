@@ -205,6 +205,24 @@ def _correction(droit):
     return exige
 
 
+def _lecture_devis_ou_contrat(request, view):
+    """Pièce consultée depuis un devis ou depuis la fiche d'un contrat."""
+    return "devis.view" if a_le_droit(request.user, "devis.view") else "contrats.view"
+
+
+def _piece_devis(request, view):
+    """Pièce jointe au devis : par qui modifie les devis, ou par qui le crée (pièces envoyées à son enregistrement)."""
+    return "devis.update" if a_le_droit(request.user, "devis.update") else "devis.create"
+
+
+def _modification_devis_ou_contrat(request, view):
+    """Pièce retirée d'un devis ou d'un contrat (la vue vérifie le droit selon que le contrat est émis ou non)."""
+    for droit in ("devis.update", "contrats.update"):
+        if a_le_droit(request.user, droit):
+            return droit
+    return "devis.create"
+
+
 CLES_DEVIS = ("iddevis", "IdDevis", "id_devis", "devis_id", "idDevis")
 CLES_CONTRAT = ("idcontrat", "IdContrat", "id_contrat", "contrat_id")
 R = Regle
@@ -398,6 +416,14 @@ REGLES = [
              r"brouillons|devisdetgarantie|valeursusuelles)(/|$)", "devis.view"),
     # BNS Automobile d'un assuré selon son ancienneté sans sinistre (calcul sans enregistrement, production/bns_auto.py)
     R("GET", r"auto/bns/?$", "devis.view"),
+    # Pièces du véhicule Automobile mono (production/documents_auto.py) : retrait d'une pièce d'un contrat émis vérifié
+    # aussi dans la vue (contrats.update)
+    R("GET", r"auto/documents/devis/\d+/?$", "devis.view"),
+    R("POST", r"auto/documents/devis/(?P<iddevis>\d+)/?$", _piece_devis, objet="document_auto", cles=("iddevis",)),
+    R("GET", r"auto/documents/contrat/\d+/?$", "contrats.view"),
+    R("POST", r"auto/documents/contrat/(?P<idcontrat>\d+)/?$", "contrats.update", objet="document_auto", cles=("idcontrat",)),
+    R("GET", r"auto/documents/\d+/fichier/?$", _lecture_devis_ou_contrat),
+    R("DELETE", r"auto/documents/(?P<pk>\d+)/?$", _modification_devis_ou_contrat, objet="document_auto", cles=("pk",)),
     # ---- contrats
     R("GET", r"renouvellement/\d+/?$", "contrats.view"),
     R("GET", r"courrier-renouvellement/?$", "clients.view"),

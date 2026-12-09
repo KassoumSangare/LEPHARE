@@ -27,7 +27,9 @@ const SITUATIONS = {
   NORMALE: { libelle: 'Normale', ton: 'bon', icone: CircleCheck, jauge: 'normal' },
   SANS_CONTRAT: { libelle: 'Sans contrat LE PHARE', ton: 'neutre', icone: CircleDashed, jauge: 'normal' },
 };
-const tonTaux = (t) => (t === null || t === undefined ? 'normal' : t >= 1 ? 'critique' : t >= 0.8 ? 'attention' : 'normal');
+// Seuil de sinistralité de la clause d'ajustement (perte du bénéfice du tiers payant), rendu par l'analyse
+const seuilDe = (d) => d?.Seuil ?? 0.5;
+const tonTaux = (t, seuil = 0.5) => (t === null || t === undefined ? 'normal' : t >= 1 ? 'critique' : t >= seuil ? 'attention' : 'normal');
 
 // ------------------------------------------------------------------ lecture partagée
 // version : changée après un import, elle fait relire l'analyse sans recharger la page
@@ -125,7 +127,7 @@ export const FiltresMinene = ({ filtres, setFiltres, donnees, chargement }) => {
       )}
       <p className="cs-filtres-note" aria-live="polite">
         {chargement ? <><Loader2 size={13} className="spin" aria-hidden="true" /> Calcul en cours…</>
-          : donnees?.Periode?.Du ? `Soins du ${dateFr(donnees.Periode.Du)} au ${dateFr(donnees.Periode.Au)}, ${donnees.Periode.NombreMois} mois.` : ''}
+          : donnees?.Periode?.Du ? `Soins du ${dateFr(donnees.Periode.Du)} au ${dateFr(donnees.Periode.Au)}, ${donnees.Periode.NombreMois} mois. Contrats au ${dateFr(donnees.Arrete)}.` : ''}
       </p>
     </div>
   );
@@ -147,7 +149,7 @@ const Ensemble = ({ d }) => {
         <Tuile libelle="Coût moyen" valeur={francs(i.CoutMoyenBeneficiaire)} detail={`par bénéficiaire · ${francs(i.CoutMoyenPrestation)} par prestation`} />
         <Tuile libelle="Consommation du portefeuille" valeur={i.TauxConsommation === null ? '-' : pct(i.TauxConsommation)}
           detail={`${francs(i.RembourseRattache)} sur ${francs(i.PrimesAcquises)} de primes acquises · ${entier(i.FamillesPortefeuille)} familles`}>
-          <Jauge taux={i.TauxConsommation} repere={0.8} ton={tonTaux(i.TauxConsommation)} libelle="Remboursements face aux primes acquises" fine />
+          <Jauge taux={i.TauxConsommation} repere={seuilDe(d)} ton={tonTaux(i.TauxConsommation, seuilDe(d))} libelle="Remboursements face aux primes acquises" fine />
         </Tuile>
       </div>
 
@@ -201,7 +203,7 @@ const Ensemble = ({ d }) => {
 // ------------------------------------------------------------------ familles et formules
 const Familles = ({ d }) => (
   <>
-    <Carte titre="Formules MINENE" sousTitre="Familles en vigueur dans LE PHARE, primes acquises sur la période et remboursements de leurs membres">
+    <Carte titre="Formules MINENE" sousTitre="Familles des contrats LE PHARE à l'arrêté, primes acquises et dépenses de la période du contrat">
       {d.Formules.length ? (
         <div className="table-wrapper">
           <table className="data-table">
@@ -212,7 +214,7 @@ const Familles = ({ d }) => (
                 <tr key={f.Formule}>
                   <td><strong>{f.Formule}</strong></td><td className="cs-nombre">{entier(f.Familles)}</td><td className="cs-nombre">{entier(f.Personnes)}</td>
                   <td className="cs-nombre">{entier(f.Consommatrices)}</td><td className="cs-nombre">{francs(f.PrimesAcquises)}</td><td className="cs-nombre">{francs(f.Rembourse)}</td>
-                  <td className="cs-cellule-jauge"><Jauge taux={f.Taux} repere={0.8} ton={tonTaux(f.Taux)} libelle={`Consommation ${f.Formule}`} fine /><span>{f.Taux === null ? '-' : pct(f.Taux)}</span></td>
+                  <td className="cs-cellule-jauge"><Jauge taux={f.Taux} repere={seuilDe(d)} ton={tonTaux(f.Taux, seuilDe(d))} libelle={`Consommation ${f.Formule}`} fine /><span>{f.Taux === null ? '-' : pct(f.Taux)}</span></td>
                   <td className="cs-nombre">{francs(f.CoutMoyenFamille)}</td>
                 </tr>
               ))}
@@ -221,7 +223,7 @@ const Familles = ({ d }) => (
         </div>
       ) : <Vide texte="Aucune police MINENE en vigueur dans LE PHARE." />}
     </Carte>
-    <Carte titre="Familles consommatrices" sousTitre="Assuré principal du relevé ; prime acquise = prime nette annuelle de la formule au prorata des mois de la période">
+    <Carte titre="Familles consommatrices" sousTitre="Assuré principal du relevé ; consommation = dépenses de la période du contrat face à la prime nette émise, au prorata des mois couverts depuis l'entrée de la famille (S/P de la statistique)">
       {d.Familles.length ? (
         <div className="table-wrapper">
           <table className="data-table">
@@ -234,7 +236,8 @@ const Familles = ({ d }) => (
                   <td>{f.PoliceGestionnaire || '-'}</td>
                   <td>{f.PoliceLePhare ? <>{f.PoliceLePhare}<div className="cs-muet">{f.Formule}</div></> : '-'}</td>
                   <td className="cs-nombre">{entier(f.Beneficiaires)}</td><td className="cs-nombre">{entier(f.Prestations)}</td><td className="cs-nombre">{francs(f.Rembourse)}</td>
-                  <td className="cs-cellule-jauge">{f.Taux === null ? <span className="cs-muet">-</span> : <><Jauge taux={f.Taux} repere={0.8} ton={SITUATIONS[f.Situation]?.jauge} libelle={`Consommation de la famille ${f.Libelle}`} fine /><span>{pct(f.Taux)}</span></>}</td>
+                  <td className="cs-cellule-jauge">{f.Taux === null ? <span className="cs-muet">-</span> : <><Jauge taux={f.Taux} repere={seuilDe(d)} ton={SITUATIONS[f.Situation]?.jauge} libelle={`Consommation de la famille ${f.Libelle}`} fine /><span>{pct(f.Taux)}</span>
+                    <div className="cs-sous-texte">{`${francsCourts(f.DepensesContrat)} sur ${francsCourts(f.PrimeAcquise)}`}</div></>}</td>
                   <td className="cs-nombre">{f.Projection === null ? '-' : pct(f.Projection, 0)}</td>
                   <td><Situation code={f.Situation} /></td>
                 </tr>
@@ -364,7 +367,7 @@ const Entreprises = ({ d, onOuvrir }) => {
       <div className="cs-tuiles">
         <Tuile libelle="Entreprises" valeur={entier(d.Entreprises.length)} detail={`${entier(d.Indicateurs.Familles)} familles et ${entier(d.Indicateurs.Beneficiaires)} bénéficiaires consommateurs`} />
         <Tuile libelle="Première entreprise" valeur={premiere ? pct(premiere.Part, 0) : '-'} detail={premiere ? `${premiere.Libelle} · ${francs(premiere.Rembourse)}` : ''} />
-        <Tuile libelle="Primes à surveiller ou dépassées" valeur={entier((comptes.DEPASSEE || 0) + (comptes.A_SURVEILLER || 0))} detail="consommation d'au moins 80 % des primes acquises" />
+        <Tuile libelle="Primes à surveiller ou dépassées" valeur={entier((comptes.DEPASSEE || 0) + (comptes.A_SURVEILLER || 0))} detail={`consommation d'au moins ${pct(seuilDe(d), 0)} des primes acquises`} />
         <Tuile libelle="Sans police LE PHARE" valeur={entier(comptes.SANS_CONTRAT || 0)} detail="ni membre ni souscripteur retrouvé dans LE PHARE" />
       </div>
       <Carte titre={`Entreprises : ${entier(lignes.length)}`} sousTitre="Cliquez une entreprise pour le détail de sa consommation : mois, prise en charge, postes, affections, familles, centres et actes.">
@@ -418,14 +421,14 @@ const Entreprises = ({ d, onOuvrir }) => {
                   <td className="cs-cellule-jauge">
                     {e.Taux === null ? <span className="cs-muet">Aucune prime rattachée</span> : (
                       <>
-                        <Jauge fine taux={e.Taux} repere={0.8} ton={SITUATIONS[e.Situation]?.jauge} libelle={`${e.Libelle} : ${pct(e.Taux)} des primes acquises consommés`} />
+                        <Jauge fine taux={e.Taux} repere={seuilDe(d)} ton={SITUATIONS[e.Situation]?.jauge} libelle={`${e.Libelle} : ${pct(e.Taux)} des primes acquises consommés`} />
                         <div className="cs-sous-texte">{`${pct(e.Taux, 0)} de ${francsCourts(e.PrimesAcquises)} · ${entier(e.FamillesPortefeuille)} familles`}</div>
                       </>
                     )}
                   </td>
                   <td>
                     <Situation code={e.Situation} />
-                    {e.FamillesSurveillees > 0 && <div className="cs-sous-texte">{entier(e.FamillesSurveillees)} famille{e.FamillesSurveillees > 1 ? 's' : ''} à 80 % ou plus</div>}
+                    {e.FamillesSurveillees > 0 && <div className="cs-sous-texte">{entier(e.FamillesSurveillees)} famille{e.FamillesSurveillees > 1 ? 's' : ''} à {pct(seuilDe(d), 0)} ou plus</div>}
                   </td>
                   <td className="cs-nombre"><ChevronRight size={16} className="cs-muet" aria-hidden="true" /></td>
                 </tr>
@@ -435,9 +438,9 @@ const Entreprises = ({ d, onOuvrir }) => {
           </table>
         </div>
         <p className="cs-note">
-          Entreprise : souscripteur du relevé du gestionnaire. Primes acquises : primes nettes annuelles des familles en vigueur de ses polices MINENE
-          dans LE PHARE (retrouvées par les membres ou par le nom du souscripteur), au prorata des mois de la période ; consommation : tout ce que
-          l'entreprise a consommé face à ces primes, « À surveiller » à partir de 80 %.
+          Entreprise : souscripteur du relevé du gestionnaire. Primes acquises : primes nettes émises de ses contrats MINENE dans LE PHARE
+          (retrouvés par les familles ou par le nom du souscripteur), au prorata des mois couverts ; consommation : dépenses de la période du contrat
+          face à ces primes (S/P de la statistique au {dateFr(d.Arrete)}), « À surveiller » à partir de {pct(seuilDe(d), 0)}.
         </p>
       </Carte>
     </>
@@ -461,7 +464,7 @@ const FicheEntreprise = ({ entreprise, filtres, onFermer, onAnalyser }) => {
             <Tuile libelle="Coût moyen" valeur={francs(i.CoutMoyenBeneficiaire)} detail={`par bénéficiaire · ${francs(i.CoutMoyenPrestation)} par prestation`} />
             <Tuile libelle="Consommation des primes" valeur={i.TauxConsommation === null ? '-' : pct(i.TauxConsommation)}
               detail={i.PrimesAcquises ? `${francs(i.RembourseRattache)} sur ${francs(i.PrimesAcquises)} acquis · ${entier(i.FamillesPortefeuille)} familles, ${entier(i.PersonnesPortefeuille)} personnes` : 'Aucune police LE PHARE rattachée'}>
-              <Jauge taux={i.TauxConsommation} repere={0.8} ton={tonTaux(i.TauxConsommation)} libelle="Remboursements face aux primes acquises" fine />
+              <Jauge taux={i.TauxConsommation} repere={seuilDe(a)} ton={tonTaux(i.TauxConsommation, seuilDe(a))} libelle="Remboursements face aux primes acquises" fine />
             </Tuile>
           </div>
           <Cadre titre="Remboursements par mois" sousTitre="Selon la date des soins"

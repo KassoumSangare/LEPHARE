@@ -24,7 +24,8 @@ Sources :
   (production.periode_contrat : incorporations comprises) ; prime de base, surprimes et ajustement de chaque famille recalculés par
   sante.utils.bordereau_primes_sante (état des cotisations), puis ramenés aux primes nettes émises de la police ; IA et RC selon les
   cases du package (production.minene_package.lire_choix) ;
-- dépenses : lephare_sante_prestation du garant OREOLEMINENE, clôture du relevé jusqu'à l'arrêté, soins depuis l'entrée de la famille ;
+- dépenses : lephare_sante_prestation du garant OREOLEMINENE, clôture du relevé jusqu'à l'arrêté, soins depuis l'entrée de la famille
+  (soins antérieurs, période précédente de la police : hors S/P, rendus dans les observations et le rapprochement avec les relevés) ;
   rattachées par la famille du gestionnaire (matricule sans ses deux derniers chiffres), sinon par le nom du souscripteur du relevé, la
   famille d'une police sans matricule étant retrouvée par le nom de l'assuré principal (orthographe près) ; famille du gestionnaire
   absente du contrat : ligne sans prime ; le reste est rendu à part (dépenses sans contrat MINENE en vigueur) ;
@@ -76,6 +77,7 @@ NATURES = {ENTREPRISE: "Entreprises", PARTICULIER: "Particuliers"}
 ORDRE_NATURES = [ENTREPRISE, PARTICULIER]
 HORS_CONTRAT = "Absente du contrat"
 TIERS_PAYANT = "Perte du bénéfice du tiers payant"
+ANTERIEURES = "Soins antérieurs à l'entrée dans la police"
 # Clause des conditions particulières MINENE (cp_MINENE.pdf, police 1186123263154C), valeur par défaut du réglage
 # sante.minene.clause_ajustement (migration configuration_api 0083)
 CLAUSE_DEFAUT = "\n".join([
@@ -273,9 +275,12 @@ def _pharmacie(p):
 
 
 def _compter(f, p, montant):
-    """Dépense d'une prestation dans sa famille (ou sa ligne hors contrat), par bénéficiaire : bons de prise en charge et pharmacie."""
+    """Dépense d'une prestation dans sa famille (ou sa ligne hors contrat), par bénéficiaire : bons de prise en charge et pharmacie ;
+    familles du gestionnaire rattachées (_codes : lien avec l'analyse des consommations)."""
     f["Depenses"] += montant
     f["Prestations"] += 1
+    if p["matricule_assure"]:
+        f.setdefault("_codes", set()).add(p["matricule_assure"])
     c = f["_beneficiaires"].setdefault(p["matricule_beneficiaire"] or p.get("beneficiaire") or "", {
         "Nom": p.get("beneficiaire") or "", "Bons": 0, "Pharmacie": ZERO})
     c["Bons"] += 1
@@ -287,7 +292,8 @@ def rattacher(etats, prestations):
     """Codes du gestionnaire des familles sans matricule (nom de l'assuré principal dans les relevés du souscripteur), puis dépenses de
     chaque prestation dans son état : par la famille du gestionnaire, sinon par le nom du souscripteur du relevé (famille retrouvée par le
     nom de l'assuré ; seule famille d'un état dont le code est inconnu ; sinon ligne de la famille du gestionnaire absente du contrat).
-    Soins antérieurs à l'entrée de la famille écartés. Renvoie les prestations rattachées à aucun état."""
+    Soins antérieurs à l'entrée de la famille (période précédente de la police) : hors S/P, cumulés dans Anterieures de la famille (de
+    l'état pour une famille absente du contrat). Renvoie les prestations rattachées à aucun état."""
     par_nom = {}
     for e in etats:
         for cle in _cles_nom(e["Nom"]):
@@ -330,9 +336,11 @@ def rattacher(etats, prestations):
         if f is None and len(e["Familles"]) == 1 and not e["Familles"][0]["Code"]:
             f = e["Familles"][0]
         debut = (f or e)["Debut"]
-        if p["date_soins_retenue"] and debut and p["date_soins_retenue"] < debut:
-            continue
         montant = Decimal(p["mt_rembourse"] or 0)
+        if p["date_soins_retenue"] and debut and p["date_soins_retenue"] < debut:
+            # Soins d'avant l'entrée de la famille dans la police en cours (période précédente) : hors S/P, mais rendus à part
+            (f or e)["Anterieures"] += montant
+            continue
         if f is None:
             code = p["matricule_assure"] or famille_du_matricule(p["matricule_beneficiaire"]) or 0
             h = e["HorsContrat"].setdefault(code, {"Code": code or None, "Noms": Counter(), "Depenses": ZERO, "Prestations": 0, "_beneficiaires": {}})
@@ -392,7 +400,7 @@ def construire(polices, familles, tarifs, prestations, arrete):
         cle = f"C{pol['idclient']}" if pol["idclient"] else f"P{pol['police']}"
         e = etats.setdefault(cle, {
             "Cle": cle, "Nom": pol["client"] or pol["police"], "IdClient": pol["idclient"], "TypePersonne": pol.get("typepersonne"),
-            "Polices": [], "Familles": [], "HorsContrat": {}, "Debut": None, "Echeance": None,
+            "Polices": [], "Familles": [], "HorsContrat": {}, "Debut": None, "Echeance": None, "Anterieures": ZERO,
         })
         periode = pol["periode"]
         totaux = periode["Totaux"] if periode else {"PrimeNette": pol["primenette"], "PrimeTtc": pol["primettc"]}
@@ -417,7 +425,8 @@ def construire(polices, familles, tarifs, prestations, arrete):
                 "PrimeCalculee": Decimal(t["Nette"]), "Accessoire": Decimal(principal["accessoire"] or 0), "TauxTaxe": pol["taux_taxe"],
                 "IA": pol["unitaire_ia"] if pol["choix"]["IA"] else ZERO, "RC": pol["unitaire_rc"] if pol["choix"]["RC"] else ZERO,
                 "Plafond": Decimal(principal["plafond"]) if principal.get("plafond") else None,
-                "Mois": mois_couverts(debut, arrete), "Depenses": ZERO, "Prestations": 0, "HorsContrat": False, "_beneficiaires": {},
+                "Mois": mois_couverts(debut, arrete), "Depenses": ZERO, "Prestations": 0, "Anterieures": ZERO, "HorsContrat": False,
+                "_beneficiaires": {},
             })
         repartir(familles_police, Decimal(str(totaux["PrimeNette"] or 0)))
         e["Familles"].extend(familles_police)
@@ -443,6 +452,7 @@ def construire(polices, familles, tarifs, prestations, arrete):
             f["PrimeSante"] = f["Prime"]
             f["PrimeSantePeriode"] = (f["Prime"] * f["Mois"] / DOUZE).quantize(CENTIME, ROUND_HALF_UP)
             f["Consommants"] = _beneficiaires(f)
+            f["CodesReleve"] = sorted(f.pop("_codes", ()))
             lignes.append(f)
         for code, h in sorted(e.pop("HorsContrat").items(), key=lambda kv: (not kv[0], kv[0] or 0)):
             nom = h["Noms"].most_common(1)[0][0] if h["Noms"] else f"MATRICULE {code}" if code else "FAMILLE NON IDENTIFIEE"
@@ -450,8 +460,8 @@ def construire(polices, familles, tarifs, prestations, arrete):
                 "Cle": f"{e['Cle']}-M{code}", "IdAdherent": None, "Police": "", "Code": code or None, "Matricule": code * 100 + 1 if code else None,
                 "Assure": nom, "Nom": nom, "Prenoms": "", "Option": "", "Beneficiaires": len(h["_beneficiaires"]), "HorsContrat": True,
                 "PrimeBase": None, "Majoration": None, "Prime": None, "PrimeSante": None, "Mois": None, "PrimeSantePeriode": None,
-                "Accessoire": None, "TauxTaxe": None, "IA": None, "RC": None, "Plafond": None,
-                "Depenses": h["Depenses"], "Prestations": h["Prestations"], "Consommants": _beneficiaires(h),
+                "Accessoire": None, "TauxTaxe": None, "IA": None, "RC": None, "Plafond": None, "Anterieures": None,
+                "Depenses": h["Depenses"], "Prestations": h["Prestations"], "Consommants": _beneficiaires(h), "CodesReleve": sorted(h.pop("_codes", ())),
             })
         e["Lignes"] = lignes
         e["Annee"] = (e["Debut"] or arrete).year
@@ -469,6 +479,8 @@ def observations(ligne, sp, tranches, regles):
             notes.append(f"Quota d'alerte : {c['Bons']} bons de prise en charge, {c['Nom']}".rstrip(", "))
         if c["Pharmacie"] >= regles["QuotaPharmacie"]:
             notes.append(f"Quota d'alerte : {_francs(c['Pharmacie'])} F de pharmacie, {c['Nom']}".rstrip(", "))
+    if ligne.get("Anterieures"):
+        notes.append(f"{ANTERIEURES} : {_francs(ligne['Anterieures'])} F, hors S/P")
     return notes
 
 
@@ -503,7 +515,8 @@ def appliquer(etat, tranches, taux=None, regles=None):
         "Montant": somme("Montant"), "PrimeSuivante": somme("PrimeSuivante"), "PrimeSanteSuivante": somme("PrimeSanteSuivante"),
         "IA": somme("IA"), "RC": somme("RC"), "TotalSuivant": somme("TotalSuivant"),
         "HorsContrat": sum(1 for l in etat["Lignes"] if l["HorsContrat"]),
-        "Alertes": sum(1 for l in etat["Lignes"] if not l["HorsContrat"] and l["Observations"]),
+        "Alertes": sum(1 for l in etat["Lignes"] if not l["HorsContrat"] and any(not n.startswith(ANTERIEURES) for n in l["Observations"])),
+        "Anterieures": somme("Anterieures") + etat.get("Anterieures", ZERO),
     }
     return etat
 
@@ -626,7 +639,40 @@ def statistiques(params):
     for e in etats:
         appliquer(e, tranches, regles=regles)
     return _json({"Arrete": arrete, "Du": debut, "Releves": releves, "Clause": tranches, "Regles": regles,
-                  "Natures": [{"Code": n, "Libelle": NATURES[n]} for n in ORDRE_NATURES], "Etats": etats, "NonRattachees": sans_contrat})
+                  "Natures": [{"Code": n, "Libelle": NATURES[n]} for n in ORDRE_NATURES], "Etats": etats, "NonRattachees": sans_contrat,
+                  "Rapprochement": rapprochement(releves, etats, sans_contrat)})
+
+
+def seuil_sinistralite(tranches):
+    """Seuil de sinistralité de la clause (« à 50 % » : perte du bénéfice du tiers payant), en fraction : 0,5."""
+    seuil = next((t["Min"] for t in tranches if t["Seuil"] and t["Min"] is not None), REGLES_DEFAUT["SeuilSinistralite"])
+    return Decimal(seuil) / CENT
+
+
+def sinistralite(arrete=None):
+    """S/P des contrats MINENE à l'arrêté, au calcul de la statistique (clause d'ajustement des conditions particulières), pour le suivi
+    des consommations (sante.consommations_minene) : arrêté par défaut = dernière clôture des relevés, sans la limite du 30 septembre
+    (surveillance du portefeuille en cours de contrat). Renvoie (arrêté, états appliqués, seuil de sinistralité)."""
+    with connection.cursor() as cursor:
+        if arrete is None:
+            cursor.execute("SELECT MAX(date_cloture) FROM lephare_sante_prestation WHERE garant = %s", [GARANT_MINENE])
+            arrete = (cursor.fetchone() or [None])[0] or dt.date.today()
+        polices, familles, prestations, _debut = _charger(cursor, arrete)
+    etats, _sans_etat = construire(polices, familles, _tarifs(polices), prestations, arrete)
+    tranches, regles = clause_en_vigueur(), regles_en_vigueur()
+    for e in etats:
+        appliquer(e, tranches, regles=regles)
+    return arrete, etats, seuil_sinistralite(tranches)
+
+
+def rapprochement(releves, etats, sans_contrat):
+    """Dépenses des relevés de la période = dépenses des états (S, familles absentes du contrat comprises) + soins antérieurs à l'entrée
+    des familles + dépenses sans contrat MINENE en vigueur : rien ne se perd entre les fichiers importés et la statistique."""
+    r = {"Prestations": sum(x["Prestations"] for x in releves), "Depenses": sum((x["Depenses"] for x in releves), ZERO),
+         "Etats": sum((e["Totaux"]["Depenses"] for e in etats), ZERO), "Anterieures": sum((e["Totaux"]["Anterieures"] for e in etats), ZERO),
+         "SansContrat": sum((x["Depenses"] for x in sans_contrat), ZERO)}
+    r["Ecart"] = r["Depenses"] - r["Etats"] - r["Anterieures"] - r["SansContrat"]
+    return r
 
 
 # ------------------------------------------------------------------ export Excel au modèle des statistiques Oreole Santé

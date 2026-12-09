@@ -1,4 +1,4 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Download, Eye, FileText, Image as IconeImage, Loader2, Paperclip } from 'lucide-react';
 
 import { piecesJointesApi } from '../../api/endpoints';
@@ -8,7 +8,7 @@ import { Modal } from './Modal';
 
 // Pièce jointe d'un devis ou d'un contrat (type 'devis' ou 'contrat') : fichier téléversé à l'enregistrement (MRH, RC,
 // MRP), consulté dans une fenêtre de l'application (PDF ou image) ou téléchargé. `version` relance la lecture après
-// un nouvel envoi.
+// un nouvel envoi. FenetrePieceJointe sert aussi aux pièces du véhicule Automobile (charger, telecharger : leurs routes).
 const taille = (octets) => {
   const n = Number(octets) || 0;
   if (n >= 1024 * 1024) return `${(n / (1024 * 1024)).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} Mo`;
@@ -41,8 +41,10 @@ export const usePieceJointe = (type, id, version = 0) => {
 };
 
 /** Fenêtre de consultation : le fichier affiché dès l'ouverture, ou la raison pour laquelle il ne peut pas l'être. */
-export const FenetrePieceJointe = ({ type, id, fiche, isOpen, onClose }) => {
+export const FenetrePieceJointe = ({ type, id, fiche, isOpen, onClose, charger, telecharger: telechargerPiece }) => {
   const { error: toastError } = useToast();
+  const chargerRef = useRef(charger);
+  chargerRef.current = charger;
   const [apercu, setApercu] = useState(null); // { url, type }
   const [chargement, setChargement] = useState(false);
   const [echec, setEchec] = useState(false);
@@ -54,7 +56,7 @@ export const FenetrePieceJointe = ({ type, id, fiche, isOpen, onClose }) => {
     let url = null;
     setChargement(true);
     setEchec(false);
-    piecesJointesApi.fichier(type, id)
+    (chargerRef.current ? chargerRef.current() : piecesJointesApi.fichier(type, id))
       .then((blob) => {
         const typeFichier = TYPES_AFFICHABLES.find((t) => t === blob.type);
         if (!actif) return;
@@ -69,7 +71,7 @@ export const FenetrePieceJointe = ({ type, id, fiche, isOpen, onClose }) => {
   }, [isOpen, affichable, type, id]);
 
   if (!fiche?.Presente) return null;
-  const telecharger = () => piecesJointesApi.telecharger(type, id, fiche.Nom)
+  const telecharger = () => (telechargerPiece ? telechargerPiece() : piecesJointesApi.telecharger(type, id, fiche.Nom))
     .catch(() => toastError(`La pièce jointe « ${fiche.Nom} » n'a pas pu être téléchargée.`));
 
   return (

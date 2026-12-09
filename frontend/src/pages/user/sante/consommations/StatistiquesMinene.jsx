@@ -255,6 +255,7 @@ export const StatistiquesMinene = () => {
   const somme = (cle) => visibles.reduce((s, e) => s + (Number(e.calcul.totaux[cle]) || 0), 0);
   const periode = somme('PrimeSantePeriode');
   const depenses = somme('Depenses');
+  const anterieures = somme('Anterieures');
   const spGlobal = periode ? depenses / periode : null;
   const trancheGlobale = trancheDe(spGlobal, donnees?.Clause);
   const anSuivant = Number((donnees?.Arrete || '').slice(0, 4)) + 1 || '';
@@ -343,7 +344,8 @@ export const StatistiquesMinene = () => {
           <div className="cs-tuiles larges">
             <Tuile libelle="Souscripteurs" valeur={entier(visibles.length)} detail={`${entier(visibles.reduce((s, e) => s + e.Totaux.Familles, 0))} familles`} />
             <Tuile libelle="Prime santé de la période" valeur={francs(periode)} detail={`prime nette annuelle ${francs(somme('PrimeSante'))}`} />
-            <Tuile libelle="Dépenses de la période" valeur={francs(depenses)} />
+            <Tuile libelle="Dépenses de la période" valeur={francs(depenses)}
+              detail={anterieures ? `hors ${francs(anterieures)} de soins antérieurs à l'entrée des familles` : null} />
             <Tuile libelle="S/P" valeur={<SP valeur={spGlobal} tranche={trancheGlobale} />} detail={spGlobal === null ? null : `clause : ${texteTranche(trancheGlobale)}`} />
             <Tuile libelle={`Primes MINENE ${anSuivant}`} valeur={francs(somme('TotalSuivant'))}
               detail={`santé ${francs(somme('PrimeSanteSuivante'))}, IA et RC ${francs(somme('IA') + somme('RC'))}`} />

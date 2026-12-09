@@ -24,6 +24,11 @@ définir pour l'API et pour vite).
 Après chaque mise à jour du code de l'interface, relancer `npm run build` (le `.bat` le fait) : `vite preview` sert
 le dossier `frontend\dist` compilé, il ne voit pas les fichiers modifiés tant qu'on ne recompile pas.
 
+Quand `frontend\package.json` change, lancer `npm install` avant `npm run build`. Depuis le 2026-12-09, `npm run build`
+copie aussi dans `frontend\public\ocr` (dossier non suivi par git) les fichiers de lecture des pièces Automobile (carte
+grise, visite technique, preuve de paiement : tesseract.js et pdf.js, `frontend\scripts\copier-ocr.mjs`) ; ils sont
+servis par l'application elle-même, sans accès à Internet, et les pièces sont lues sur le poste de l'utilisateur.
+
 ## Réglages à vérifier dans `.env`
 
 - `DEBUG=0` : en DEBUG, Django garde chaque requête SQL en mémoire et ralentit au fil de la journée ; il affiche aussi

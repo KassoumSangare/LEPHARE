@@ -8,7 +8,9 @@ from django.test import SimpleTestCase
 from openpyxl import Workbook
 
 from .consommations import ErreurConsommation, _lire, lire_date
-from .consommations_minene import analyser, polices_par_nom
+from .consommations_minene import _situation, analyser, etats_rattaches, polices_par_nom
+from .consommations_statistiques_minene import appliquer, construire, rapprochement, seuil_sinistralite
+from .tests_consommations_statistiques_minene import TRANCHES, personne as stat_personne, police as stat_police
 from .rafas_lecture import mois_cloture
 
 ENTETE = ["DateCloture", "Numero", "CodGar", "Garant", "Souscripteur", "idPolice", "Police", "codeCollege", "College", "MatriculeP", "Matric",
@@ -91,16 +93,40 @@ class LectureEtatsPersonnalisesTests(SimpleTestCase):
         self.assertEqual(autre["base_decomptee"], D(9000))
 
 
-def prestation(numero, beneficiaire, assure, rembourse, mois=1, famille="BIOLOGIE", type_="TP", affection="CARDIO", statut="C", sexe="F"):
+def prestation(numero, beneficiaire, assure, rembourse, mois=1, famille="BIOLOGIE", type_="TP", affection="CARDIO", statut="C", sexe="F",
+               souscripteur=""):
     jour = dt.date(2026, mois, 10)
     return {"numero_prest": numero, "matricule_beneficiaire": beneficiaire, "matricule_assure": assure, "mt_reclame": D(rembourse) * D("1.4"),
-            "mt_rembourse": D(rembourse), "exclusion": D(0), "depassement": D(0), "date_soins_retenue": jour, "date_cloture": jour + dt.timedelta(days=20),
+            "mt_rembourse": D(rembourse), "exclusion": D(0), "depassement": D(0), "date_soins_retenue": jour, "date_cloture": jour + dt.timedelta(days=15),
             "famille": famille, "type": type_, "type_affection": affection, "statut": statut, "sexe": sexe, "date_naissance": dt.date(1980, 5, 1),
-            "assure": f"ASSURE {assure}", "police": "POLICE MCI", "centre_executant": "CENTRE", "localite_centre": "COCODY", "medecin": "MEDECIN",
-            "acte": "ACTE", "code_acte": "AC1"}
+            "assure": f"ASSURE {assure}", "beneficiaire": "", "police": "POLICE MCI", "souscripteur": souscripteur, "npol": None,
+            "centre_executant": "CENTRE", "localite_centre": "COCODY", "medecin": "MEDECIN", "acte": "ACTE", "code_acte": "AC1"}
+
+
+ARRETE = dt.date(2026, 2, 28)
+
+
+def contrats(prestations, effet_p3=dt.date(2026, 1, 1), matricule_p3="N/A", client_p3="AUTRE", seules=None):
+    """États de la statistique MINENE à l'arrêté (construire puis appliquer, comme sinistralite) : P1 (SOAC, famille 10 de quatre
+    personnes, FAMILLE, 600 000), P2 (SPD, famille 20, SOLO, 300 000), P3 (une famille SOLO, 300 000), en vigueur depuis le 1er janvier ;
+    seules : polices retenues."""
+    polices = [stat_police("P1", "AFN", dt.date(2026, 1, 1), 600000, 660000, 1, client="SOAC", idclient=1),
+               stat_police("P2", "AFN", dt.date(2026, 1, 1), 300000, 330000, 2, client="SPD", idclient=2),
+               stat_police("P3", "AFN", effet_p3, 300000, 330000, 3, client=client_p3, idclient=3)]
+    polices = [p for p in polices if not seules or p["police"] in seules]
+    familles = {1: [stat_personne(1, 1, i, lien, "ASSURE", "DIX", f"100{i}") for i, lien in ((1, "A"), (2, "C"), (3, "E"), (4, "E"))],
+                2: [stat_personne(2, 2, 5, "A", "ASSURE", "VINGT", "2001", option="SOLO")],
+                3: [stat_personne(3, 3, 6, "A", "ASSURE", "TRENTE", matricule_p3, option="SOLO")]}
+    etats, _sans_etat = construire(polices, familles, {}, prestations, ARRETE)
+    for e in etats:
+        appliquer(e, TRANCHES)
+    return etats
 
 
 class AnalyseMineneTests(SimpleTestCase):
+    """Taux de l'analyse = S/P de la statistique (demande du 2026-12-09 : « revoir la cohérence du mode de calcul ») : prime nette émise
+    de la police, mois couverts depuis l'entrée de la famille, dépenses de la période du contrat, seuil de la clause."""
+
     def setUp(self):
         self.prestations = [
             prestation(1, 101, 10, 300000, mois=1),
@@ -108,58 +134,71 @@ class AnalyseMineneTests(SimpleTestCase):
             prestation(3, 201, 20, 50000, mois=2, type_="RD"),
             prestation(4, 301, 30, 10000, mois=2),
         ]
-        self.liens = {
-            101: {"Police": "P1", "Formule": "FAMILLE", "PrimeNette": D(600000), "IdAdherent": 1, "Famille": "F1"},
-            102: {"Police": "P1", "Formule": "FAMILLE", "PrimeNette": D(600000), "IdAdherent": 1, "Famille": "F1"},
-            201: {"Police": "P2", "Formule": "SOLO", "PrimeNette": D(300000), "IdAdherent": 2, "Famille": "F2"},
-        }
-        self.portefeuille = [
-            {"Police": "P1", "IdAdherent": 1, "Famille": "F1", "Formule": "FAMILLE", "PrimeNette": D(600000), "Personnes": 4},
-            {"Police": "P2", "IdAdherent": 2, "Famille": "F2", "Formule": "SOLO", "PrimeNette": D(300000), "Personnes": 1},
-            {"Police": "P3", "IdAdherent": 3, "Famille": "F3", "Formule": "SOLO", "PrimeNette": D(300000), "Personnes": 1},
-        ]
+        self.etats = contrats(self.prestations)
 
     def test_indicateurs_et_repartitions(self):
-        r = analyser(self.prestations, self.liens, self.portefeuille)
+        r = analyser(self.prestations, self.etats)
         i = r["Indicateurs"]
         self.assertEqual((i["Prestations"], i["Beneficiaires"], i["Familles"]), (4, 4, 3))
         self.assertEqual(i["Rembourse"], 460000)
         self.assertEqual(r["Periode"]["NombreMois"], 2)
-        # Primes acquises sur 2 mois : (600 000 + 300 000 + 300 000) x 2 / 12 = 200 000 ; rattaché = 450 000
-        self.assertEqual(i["PrimesAcquises"], 200000)
-        self.assertEqual(i["RembourseRattache"], 450000)
+        # Primes nettes émises au prorata des deux mois couverts : (600 000 + 300 000 + 300 000) x 2 / 12 = 200 000 ; dépenses des
+        # contrats 450 000 (la famille 30 n'a pas de contrat)
+        self.assertEqual((i["FamillesPortefeuille"], i["PersonnesPortefeuille"], i["PrimesAnnuelles"]), (3, 6, 1200000))
+        self.assertEqual((i["PrimesAcquises"], i["RembourseRattache"]), (200000, 450000))
         self.assertAlmostEqual(i["TauxConsommation"], 2.25)
         self.assertEqual({t["Code"]: t["Prestations"] for t in r["ParType"]}, {"TP": 3, "RD": 1})
         self.assertEqual(r["ParAffection"][0]["Libelle"], "CARDIO")
         self.assertEqual([m["Code"] for m in r["ParMois"]], ["2026-01", "2026-02"])
 
-    def test_familles_taux_et_situations(self):
-        r = analyser(self.prestations, self.liens, self.portefeuille)
+    def test_familles_au_taux_de_la_statistique(self):
+        r = analyser(self.prestations, self.etats)
         familles = {f["Code"]: f for f in r["Familles"]}
-        # Famille 10 : 400 000 remboursés pour 600 000 x 2 / 12 = 100 000 acquis
-        self.assertEqual(familles[10]["Formule"], "FAMILLE")
+        lignes = {l["Code"]: l for e in self.etats for l in e["Lignes"]}
+        # Famille 10 : 400 000 dépensés pour 600 000 x 2 / 12 = 100 000 acquis, le S/P de sa ligne dans la statistique
+        self.assertEqual((familles[10]["Formule"], familles[10]["PoliceLePhare"], familles[10]["PrimeAcquise"]), ("FAMILLE", "P1", 100000))
         self.assertAlmostEqual(familles[10]["Taux"], 4.0)
-        self.assertEqual(familles[10]["Situation"], "DEPASSEE")
-        self.assertEqual(familles[20]["Situation"], "NORMALE" if familles[20]["Taux"] < 0.8 else familles[20]["Situation"])
-        self.assertEqual(familles[30]["Situation"], "SANS_CONTRAT")
+        self.assertAlmostEqual(familles[10]["Taux"], float(lignes[10]["SP"]))
+        self.assertEqual((familles[10]["Situation"], familles[20]["Situation"], familles[30]["Situation"]), ("DEPASSEE", "DEPASSEE", "SANS_CONTRAT"))
         formules = {f["Formule"]: f for f in r["Formules"]}
-        self.assertEqual((formules["SOLO"]["Familles"], formules["SOLO"]["Consommatrices"]), (2, 1))
+        self.assertEqual((formules["SOLO"]["Familles"], formules["SOLO"]["Consommatrices"], formules["SOLO"]["PrimesAcquises"]), (2, 1, 100000))
 
     def test_membre_sans_matricule_rattache_par_sa_famille(self):
         # Le relevé désigne le membre 3002 de la famille 30 ; LE PHARE ne connaît que le membre 3001 de cette famille
-        liens = {**self.liens, 3001: {"Police": "P3", "Formule": "SOLO", "PrimeNette": D(300000), "IdAdherent": 3, "Famille": "F3"}}
-        prestations = [*self.prestations[:3], prestation(4, 3002, 30, 10000, mois=2)]
-        r = analyser(prestations, liens, self.portefeuille)
+        etats = contrats(self.prestations, matricule_p3="3001")
+        r = analyser(self.prestations, etats)
         famille = next(f for f in r["Familles"] if f["Code"] == 30)
-        self.assertEqual((famille["PoliceLePhare"], famille["Formule"]), ("P3", "SOLO"))
+        self.assertEqual((famille["PoliceLePhare"], famille["Formule"], famille["DepensesContrat"]), ("P3", "SOLO", 10000))
         self.assertEqual(next(f for f in r["Formules"] if f["Formule"] == "SOLO")["Consommatrices"], 2)
 
-    def test_periode_imposee(self):
-        r = analyser(self.prestations, self.liens, self.portefeuille, mois_couverts=12)
-        self.assertEqual(r["Indicateurs"]["PrimesAcquises"], 1200000)
+    def test_soins_anterieurs_a_l_entree_hors_du_taux(self):
+        # Famille 30 entrée le 1er février (P3) : ses soins de janvier relèvent de la période précédente, hors S/P, et sont rendus à part
+        prestations = [*self.prestations, prestation(5, 3002, 30, 20000, mois=1)]
+        etats = contrats(prestations, effet_p3=dt.date(2026, 2, 1), matricule_p3="3001")
+        famille = next(f for f in analyser(prestations, etats)["Familles"] if f["Code"] == 30)
+        # Un mois couvert : 300 000 / 12 = 25 000 acquis, 10 000 dépensés depuis l'entrée
+        self.assertEqual((famille["Rembourse"], famille["DepensesContrat"], famille["PrimeAcquise"]), (30000, 10000, 25000))
+        self.assertAlmostEqual(famille["Taux"], 0.4)
+        self.assertEqual(famille["Situation"], "NORMALE")
+        p3 = next(e for e in etats if e["Polices"][0]["Police"] == "P3")
+        self.assertEqual((p3["Totaux"]["Anterieures"], p3["Totaux"]["Alertes"]), (D(20000), 0))
+        self.assertEqual(p3["Lignes"][0]["Observations"], ["Soins antérieurs à l'entrée dans la police : 20 000 F, hors S/P"])
+
+    def test_seuil_de_la_clause(self):
+        # « À surveiller » dès le seuil de sinistralité de la clause (50 % : perte du bénéfice du tiers payant)
+        self.assertEqual([_situation(D(x)) for x in ("0.49", "0.5", "0.99", "1")], ["NORMALE", "A_SURVEILLER", "A_SURVEILLER", "DEPASSEE"])
+        self.assertEqual(_situation(D("0.6"), D("0.8")), "NORMALE")
+        self.assertEqual((_situation(None), _situation(None, contrat={"Code": 1})), ("SANS_CONTRAT", "NORMALE"))
+        self.assertEqual(seuil_sinistralite(TRANCHES), D("0.5"))
+        r = analyser(self.prestations, self.etats)
+        self.assertTrue(any(c.startswith("2 famille(s) à au moins 50 %") for c in r["Constats"]))
+
+    def test_periode_affichee(self):
+        r = analyser(self.prestations, self.etats, mois_couverts=12)
+        self.assertEqual((r["Periode"]["NombreMois"], r["Indicateurs"]["PrimesAcquises"]), (12, 200000))
 
     def test_relevé_vide(self):
-        r = analyser([], {}, self.portefeuille)
+        r = analyser([], self.etats)
         self.assertEqual(r["Indicateurs"]["Prestations"], 0)
         self.assertEqual(r["Familles"], [])
         self.assertEqual(r["Entreprises"], [])
@@ -168,16 +207,16 @@ class AnalyseMineneTests(SimpleTestCase):
         # Familles 10 et 30 chez SOAC, famille 20 chez SPD (demande du 2026-11-20 : affichage par entreprise)
         prestations = [dict(p, souscripteur="SOAC", npol=2469) for p in self.prestations if p["matricule_assure"] != 20]
         prestations += [dict(p, souscripteur="SPD", npol=1571) for p in self.prestations if p["matricule_assure"] == 20]
-        r = analyser(prestations, self.liens, self.portefeuille)
+        r = analyser(prestations, contrats(prestations))
         entreprises = {e["Libelle"]: e for e in r["Entreprises"]}
         self.assertEqual([e["Libelle"] for e in r["Entreprises"]], ["SOAC", "SPD"])
         soac, spd = entreprises["SOAC"], entreprises["SPD"]
         self.assertEqual((soac["Prestations"], soac["Familles"], soac["Rembourse"]), (3, 2, 410000))
         self.assertAlmostEqual(soac["Part"], 410000 / 460000)
         self.assertEqual((soac["PolicesGestionnaire"], soac["PolicesLePhare"]), (["2469"], ["P1"]))
-        # Primes acquises de la police P1 sur 2 mois : 600 000 x 2 / 12 = 100 000 ; rattaché par les membres 400 000 (famille 30 sans
-        # matricule) ; le taux de l'entreprise compte toute sa consommation, 410 000
-        self.assertEqual((soac["PrimesAcquises"], soac["RembourseRattache"]), (100000, 400000))
+        # S/P du souscripteur SOAC dans la statistique : 100 000 acquis (P1), 410 000 dépensés (famille 30 du gestionnaire, absente du
+        # contrat, comprise)
+        self.assertEqual((soac["PrimesAcquises"], soac["RembourseRattache"], soac["FamillesPortefeuille"]), (100000, 410000, 1))
         self.assertAlmostEqual(soac["Taux"], 4.1)
         self.assertEqual((soac["Situation"], soac["FamillesSurveillees"]), ("DEPASSEE", 1))
         self.assertEqual(soac["Serie"], [300000, 110000])
@@ -187,21 +226,32 @@ class AnalyseMineneTests(SimpleTestCase):
         self.assertTrue(any(c.startswith("Première entreprise consommatrice : SOAC") for c in r["Constats"]))
 
     def test_entreprise_rattachee_par_le_nom_du_souscripteur(self):
-        # Membres sans matricule du gestionnaire dans LE PHARE : l'entreprise se rattache à la police souscrite à son nom
-        prestations = [dict(p, souscripteur="SOAC ( SYSTEM OUEST AFRICAIN D'ACCREDITATION )") for p in self.prestations]
-        r = analyser(prestations, {}, self.portefeuille, souscripteurs={"P3": "SOAC", "P2": "AUTRE"})
+        # Familles sans matricule du gestionnaire dans LE PHARE : l'entreprise se rattache au contrat souscrit à son nom
+        nom = "SOAC ( SYSTEM OUEST AFRICAIN D'ACCREDITATION )"
+        prestations = [dict(p, souscripteur=nom) for p in self.prestations]
+        etats = contrats(prestations, client_p3="SOAC", seules=("P3",))
+        r = analyser(prestations, etats)
         soac = r["Entreprises"][0]
         self.assertEqual((soac["PolicesLePhare"], soac["FamillesPortefeuille"], soac["PrimesAcquises"]), (["P3"], 1, 50000))
         self.assertAlmostEqual(soac["Taux"], 460000 / 50000)
-        # Fiche de l'entreprise : toute sa consommation face aux primes de ses polices
-        fiche = analyser(prestations, {}, self.portefeuille[2:], souscripteurs={"P3": "SOAC"}, rattacher_tout=True)
-        self.assertEqual(fiche["Indicateurs"]["RembourseRattache"], 460000)
+        # Fiche de l'entreprise : ses contrats, retrouvés par le nom
+        self.assertEqual([e["Nom"] for e in etats_rattaches([], etats, nom)], ["SOAC"])
         self.assertEqual(polices_par_nom("Société de Pétrole et Dérivés", {"X": "SOCIETE DE PETROLE ET DERIVES"}), {"X"})
         self.assertEqual(polices_par_nom("SOAC", {"X": "SOACI"}), set())
 
     def test_entreprise_par_defaut_nom_de_police(self):
-        r = analyser(self.prestations, self.liens, self.portefeuille)
+        r = analyser(self.prestations, self.etats)
         self.assertEqual([e["Libelle"] for e in r["Entreprises"]], ["POLICE MCI"])
+
+
+class RapprochementMineneTests(SimpleTestCase):
+    def test_relevés_rapprochés_de_la_statistique(self):
+        releves = [{"Mois": "2026-01", "Prestations": 2, "Depenses": D(320000)}, {"Mois": "2026-02", "Prestations": 3, "Depenses": D(160000)}]
+        prestations = [prestation(1, 101, 10, 300000, mois=1), prestation(2, 102, 10, 100000, mois=2), prestation(3, 201, 20, 50000, mois=2),
+                       prestation(5, 3002, 30, 20000, mois=1), prestation(6, 3002, 30, 10000, mois=2)]
+        etats = contrats(prestations, effet_p3=dt.date(2026, 2, 1), matricule_p3="3001")
+        r = rapprochement(releves, etats, [])
+        self.assertEqual((r["Depenses"], r["Etats"], r["Anterieures"], r["SansContrat"], r["Ecart"]), (D(480000), D(460000), D(20000), D(0), D(0)))
 
 
 class SeparationProgrammesTests(SimpleTestCase):

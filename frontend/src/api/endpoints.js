@@ -1867,6 +1867,23 @@ export const piecesJointesApi = {
   },
 };
 
+// Pièces du véhicule Automobile mono (production/documents_auto.py) : carte grise, visite technique, preuve de paiement.
+// cible : { devis: id } ou { contrat: id } ; jamais exigées pour enregistrer ni confirmer le devis
+const cheminDocumentsAuto = (cible) => (cible?.contrat ? `/auto/documents/contrat/${cible.contrat}/` : `/auto/documents/devis/${cible?.devis}/`);
+export const documentsAutoApi = {
+  lister: async (cible) => (await apiClient.get(cheminDocumentsAuto(cible))).data,
+  ajouter: async (cible, type, fichier, donnees = {}) => {
+    const formulaire = new FormData();
+    formulaire.append('type', type);
+    formulaire.append('fichier', fichier, fichier.name);
+    formulaire.append('donnees', JSON.stringify(donnees || {}));
+    return (await apiClient.post(cheminDocumentsAuto(cible), formulaire, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 })).data;
+  },
+  fichier: async (id) => (await apiClient.get(`/auto/documents/${id}/fichier/`, { responseType: 'blob', timeout: 120000 })).data,
+  telecharger: async (id, nom) => enregistrerFichier(await documentsAutoApi.fichier(id), nom),
+  retirer: async (id) => (await apiClient.delete(`/auto/documents/${id}/`)).data,
+};
+
 // Reprise des affaires antérieures (production/views_reprise.py) : contrats et quittances des années passées
 export const repriseApi = {
   lister: async (filtres = {}) => (await apiClient.get('/reprise/', { params: filtres })).data,
@@ -2539,7 +2556,7 @@ export const crmApi = {
 };
 
 // Fichier reçu de l'API enregistré sous `nomFichier` (titre du questionnaire)
-const enregistrerFichier = (blob, nomFichier) => {
+export const enregistrerFichier = (blob, nomFichier) => {
   const url = URL.createObjectURL(blob);
   const lien = document.createElement('a');
   lien.href = url;

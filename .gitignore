@@ -156,3 +156,5 @@ test_static/
 
 # Sauvegardes de la base (données clients, comptes) : jamais dans le dépôt
 backup_oreole_*
+# Fichiers de lecture des pièces Auto copiés de node_modules (frontend/scripts/copier-ocr.mjs)
+frontend/public/ocr/

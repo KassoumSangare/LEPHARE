@@ -58,7 +58,7 @@ def societe_de_petrole():
     }
     prestations = [prestation(15710001, 26813), prestation(15710002, 538752, "C", 1571000202), prestation(15710003, 38480),
                    prestation(15710004, 265877, "E", 1571000403), prestation(15710006, 253290, beneficiaire=1571000601),
-                   # Soins antérieurs à l'effet de la police 248V : écartés
+                   # Soins antérieurs à l'effet de la police 248V : hors S/P, rendus dans les observations
                    prestation(15710006, 99999, soins=dt.date(2026, 3, 15), cloture=dt.date(2026, 4, 30)),
                    prestation(99990001, 5000, souscripteur="INCONNUE SA")]
     return construire(polices, familles, {}, prestations, ARRETE)
@@ -195,8 +195,9 @@ class Etat(SimpleTestCase):
         yeboua = e["Lignes"][1]
         self.assertEqual((yeboua["Montant"], yeboua["PrimeSuivante"], yeboua["PrimeSanteSuivante"], yeboua["TotalSuivant"]),
                          (D("-65880.80"), D("592927.20"), D(653321), D(703321)))
-        self.assertEqual([l["Observations"] for l in e["Lignes"]], [[], [TIERS_PAYANT], [], [TIERS_PAYANT], [TIERS_PAYANT]])
-        self.assertEqual((e["Totaux"]["IA"], e["Totaux"]["RC"], e["Totaux"]["Alertes"]), (D(125000), D(125000), 3))
+        self.assertEqual([l["Observations"] for l in e["Lignes"]],
+                         [[], [TIERS_PAYANT], [], [TIERS_PAYANT], [TIERS_PAYANT, "Soins antérieurs à l'entrée dans la police : 99 999 F, hors S/P"]])
+        self.assertEqual((e["Totaux"]["IA"], e["Totaux"]["RC"], e["Totaux"]["Alertes"], e["Totaux"]["Anterieures"]), (D(125000), D(125000), 3, D(99999)))
         self.assertEqual(non_rattachees(sans_etat), [{"Souscripteur": "INCONNUE SA", "Police": "1571", "Familles": 1, "Prestations": 1, "Depenses": D(5000)}])
 
     def test_taux_saisi_et_produits_decoches(self):

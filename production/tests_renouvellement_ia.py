@@ -137,6 +137,68 @@ class TarifIaMinene(SimpleTestCase):
         self.assertNotIn("primeimposee", curseur.requetes[0][0])
 
 
+class ConfirmationRcMinene(SimpleTestCase):
+    """RC chef de famille MINENE (règle de l'utilisateur du 2026-12-09 : « en RC, pour un devis ou un renouvellement, le système essaie
+    de générer 3 polices, ce qui n'est pas normal ») : une RC ne déclenche jamais le package Santé + IA + RC."""
+
+    def _confirmer(self, rc):
+        curseur = CurseurSuite()
+        with mock.patch.object(minene_package, "connection") as connexion, mock.patch.object(minene_package, "transaction"), \
+                mock.patch.object(minene_package, "_sante", side_effect=[None, {"iddevis": 7, "codeavenant": "REN", "confirme": False}]), \
+                mock.patch.object(minene_package, "_ia_confirmee_seule", return_value=False), \
+                mock.patch.object(minene_package, "_rc_du_devis", return_value=rc), \
+                mock.patch.object(minene_package, "_sante_du_lie", return_value=7), \
+                mock.patch.object(minene_package, "tarifer_rc_seule") as tarifer, \
+                mock.patch.object(minene_package, "emettre") as emettre:
+            connexion.cursor.return_value = curseur
+            try:
+                return minene_package.confirmation_depuis_registre(9, 1), emettre, tarifer, None
+            except minene_package.ErreurMinene as erreur:
+                return None, emettre, tarifer, erreur
+
+    def test_rc_liee_a_la_police_tarifee_et_confirmee_seule(self):
+        # Devis RC de renouvellement (ou créé depuis la police Santé) alors que la Santé est elle-même en renouvellement : avant, le
+        # package Santé + IA + RC était émis
+        resultat, emettre, tarifer, erreur = self._confirmer({"SanteEnDevis": None})
+        self.assertIsNone(resultat)  # confirmation habituelle (save_contract) : la RC seule
+        self.assertIsNone(erreur)
+        emettre.assert_not_called()
+        tarifer.assert_called_once()
+        self.assertEqual(tarifer.call_args.args[1:], (9, 1))
+
+    def test_rc_creee_avec_un_devis_sante_attend_la_sante(self):
+        resultat, emettre, tarifer, erreur = self._confirmer({"SanteEnDevis": "D2026-0042"})
+        self.assertIsNone(resultat)
+        self.assertIn("devis Santé MINENE n° D2026-0042", str(erreur))
+        emettre.assert_not_called()
+        tarifer.assert_not_called()
+
+    def test_devis_rc_reconnu_par_son_produit(self):
+        self.assertIsNone(minene_package._rc_du_devis(CurseurSuite(None), 9))
+        curseur = CurseurSuite((None,))
+        self.assertEqual(minene_package._rc_du_devis(curseur, 9), {"SanteEnDevis": None})
+        sql, params = curseur.requetes[0]
+        self.assertIn("x.idproduit = 8", sql)
+        self.assertIn("TRIM(s.numerodevis) = TRIM(x.numeropoliceconnexe)", sql)
+        self.assertEqual(params, [9])
+        self.assertEqual(minene_package._rc_du_devis(CurseurSuite(("D1",)), 9), {"SanteEnDevis": "D1"})
+
+    def test_tarif_rc_seule(self):
+        with mock.patch.object(minene_package, "_lignes", return_value=[]), mock.patch.object(minene_package, "_creer_rc") as creer:
+            self.assertFalse(minene_package.tarifer_rc_seule(None, 9, 1))
+        creer.assert_not_called()
+        devis = {"idclient": 5, "dateeffet": date(2027, 4, 16), "dateexpiration": date(2028, 4, 15), "numeropolice": "1186123263154C",
+                 "idduree": 4, "idterme": 1, "idavenant": 2}
+        with mock.patch.object(minene_package, "_lignes", return_value=[devis]) as lignes, \
+                mock.patch.object(minene_package, "_creer_rc") as creer, mock.patch.object(minene_package, "_controler_tarif") as controle:
+            self.assertTrue(minene_package.tarifer_rc_seule("curseur", 9, 1))
+        # Procédure de la base sur la police Santé (adhérents de la police), avenant du devis gardé, puis contrôle au tarif MINENE
+        creer.assert_called_once_with(devis, 1, id_devis=9, id_avenant=2)
+        controle.assert_called_once_with("curseur", "RC", 9, devis)
+        self.assertIn("d.idproduit = 8", lignes.call_args.args[1])
+        self.assertEqual(lignes.call_args.args[2], [9, minene_package.OFFRE_RC])
+
+
 class IaDuPackageOreole(SimpleTestCase):
     """Renouvellement d'un package Oreole Santé : l'IA émise l'an dernier reste un renouvellement de sa police."""
 

@@ -16,8 +16,8 @@ avenant REN).
   retarifé à l'enregistrement (ajouts, garanties) puis confirmé en contrat.
 - Voyage non annuel et Transport (sauf la police annuelle hors GUCE) : refusé (règle du 2026-12-02,
   production/contrats_renouvelables.py).
-- Individuelle Accidents, y compris celle d'un package Oreole Santé ou MINENE : renouvelée seule, sans la Santé ni
-  les autres polices du package, et confirmée seule (règle du 2026-12-09) ; le devis sort tarifé.
+- Individuelle Accidents, y compris celle d'un package Oreole Santé ou MINENE, et RC chef de famille MINENE : renouvelées
+  seules, sans la Santé ni les autres polices du package, et confirmées seules (règles du 2026-12-09) ; le devis sort tarifé.
 """
 
 from datetime import date, datetime, timedelta
@@ -39,6 +39,7 @@ CODES_BASE = ("AFN", "REN", "RPP", "TRP")
 MODULES = {1: "auto", 2: "ia", 3: "voyage", 4: "mrh", 5: "sante", 7: "mrp", 8: "rc", 9: "tous-dommages", 10: "afa"}
 ID_PRODUIT_SANTE = 5
 ID_PRODUIT_IA = 2
+ID_PRODUIT_RC = 8
 PREFIXE_FAMILLE = "ADH-"
 
 
@@ -463,6 +464,16 @@ def renouvellement(request, pk):
             # sans nouveau calcul au tarif ; une ligne dont les capitaux ou l'offre changent repart au tarif (production/ia_montants_imposes.py)
             if base["idproduit"] == ID_PRODUIT_IA:
                 _reconduire_montants_ia(cursor, base, id_devis)
+            # RC chef de famille MINENE : renouvelée seule, sans la Santé ni l'IA (règle du 2026-12-09) ; le devis sortait à 0 F, il est
+            # tarifé sur les adhérents de la police Santé. Échec : devis gardé, tarifé de nouveau à la confirmation (message rendu)
+            if base["idproduit"] == ID_PRODUIT_RC:
+                from .minene_package import ErreurMinene, tarifer_rc_seule
+
+                try:
+                    with transaction.atomic():
+                        tarifer_rc_seule(cursor, id_devis, request.user.id)
+                except ErreurMinene as erreur:
+                    message = " ".join(filter(None, [message, f"{erreur} Le devis sera tarifé de nouveau à sa confirmation."]))
             cursor.execute("SELECT numerodevis FROM stddevis WHERE iddevis = %s", [id_devis])
             numero = cursor.fetchone()[0]
         return Response({

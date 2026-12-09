@@ -8,9 +8,11 @@ encaissées à part. Désormais, comme en Oreole Santé (sante/oreole.py) :
 - l'enregistrement du devis Santé MINENE crée aussitôt ses devis IA et RC (ou les met à jour), depuis ses adhérents, sans
   ressaisie : les trois devis apparaissent ensemble dans la liste ;
 - le devis Santé (et chacun de ses devis liés) montre le package : Santé, IA, RC, leurs primes et le total ;
-- la confirmation de l'un des trois, d'où qu'elle vienne (registre, fiche du devis, écran Santé), émet les trois polices
+- la confirmation du devis Santé, d'où qu'elle vienne (registre, fiche du devis, écran Santé), émet les trois polices
   dans une seule transaction : une erreur n'en émet aucune. Au renouvellement, les devis IA et RC déjà préparés sont
-  confirmés, sinon les polices de l'an dernier sont renouvelées (même numéro) ;
+  confirmés, sinon les polices de l'an dernier sont renouvelées (même numéro). Une IA ou une RC liée à une police Santé
+  émise (renouvellement compris) se confirme seule (règles du 2026-12-09) ; une RC créée avec un devis Santé encore en
+  devis attend la confirmation de la Santé ;
 - la caisse réunit les trois quittances sur une ligne : un règlement, que le serveur répartit entre elles, un reçu ;
 - la fiche d'un contrat Santé, IA ou RC MINENE montre le package et émet ce qui manque.
 
@@ -848,15 +850,59 @@ def _ia_confirmee_seule(cursor, id_devis):
     return cursor.fetchone() is not None
 
 
+def _rc_du_devis(cursor, id_devis):
+    """Devis RC (tout devis du produit RC) : {"SanteEnDevis": numéro du devis Santé non confirmé dont il porte le numéro en police
+    connexe (RC créée avec lui), sinon None} ; None hors RC."""
+    cursor.execute(f"""
+        SELECT (SELECT TRIM(s.numerodevis) FROM stddevis s
+                WHERE s.idproduit = {ID_PRODUIT_SANTE} AND NOT COALESCE(s.confirme, FALSE) AND NOT COALESCE(s.archive, FALSE)
+                  AND TRIM(COALESCE(x.numeropoliceconnexe, '')) <> '' AND TRIM(s.numerodevis) = TRIM(x.numeropoliceconnexe) LIMIT 1)
+        FROM stddevis x WHERE x.iddevis = %s AND x.idproduit = {ID_PRODUIT_RC}""", [id_devis])
+    ligne = cursor.fetchone()
+    return {"SanteEnDevis": ligne[0]} if ligne else None
+
+
+def tarifer_rc_seule(cursor, id_devis, id_utilisateur):
+    """RC chef de famille MINENE renouvelée ou confirmée seule, sur une police Santé émise : primes recalculées par la procédure de la
+    base sur les adhérents de la police (_creer_rc, comme à l'émission du package et à l'enregistrement de l'écran RC), puis contrôlées
+    contre le tarif MINENE. Le devis de renouvellement sortait à 0 F. Renvoie False hors RC MINENE ou police Santé introuvable (le devis
+    garde alors ses primes)."""
+    lignes = _lignes(cursor, f"""
+        SELECT d.idclient, d.dateeffet::date AS dateeffet, d.dateexpiration::date AS dateexpiration,
+               TRIM(COALESCE(d.numeropoliceconnexe, '')) AS numeropolice, d.idduree, d.idterme, d.idavenant
+        FROM stddevis d
+        WHERE d.iddevis = %s AND d.idproduit = {ID_PRODUIT_RC} AND NOT COALESCE(d.confirme, FALSE)
+          AND COALESCE((SELECT MAX(x.idoffre) FROM stddevisdetail x WHERE x.iddevis = d.iddevis), d.idoffre) = %s
+          AND EXISTS (SELECT 1 FROM stdcontrat c WHERE c.idproduit = {ID_PRODUIT_SANTE} AND COALESCE(c.idcontratannulation, 0) = 0
+                        AND TRIM(c.numeropolice) = TRIM(COALESCE(d.numeropoliceconnexe, '')))""", [id_devis, OFFRE_RC])
+    if not lignes or not lignes[0]["numeropolice"]:
+        return False
+    contrat = lignes[0]
+    _creer_rc(contrat, id_utilisateur, id_devis=id_devis, id_avenant=contrat["idavenant"])
+    _controler_tarif(cursor, "RC", id_devis, contrat)
+    return True
+
+
 def confirmation_depuis_registre(id_devis, id_utilisateur):
     """Confirmation d'un devis (POST /api/confirmationdevis) : le devis Santé MINENE d'affaire nouvelle ou de renouvellement, ou l'un de ses
-    devis IA et RC en attente, émet tout le package, comme en Oreole Santé ; un devis IA lié à la police Santé se confirme seul
-    (_ia_confirmee_seule). Renvoie (identifiant du contrat du devis confirmé, message) ;
-    None si le devis n'est pas concerné (confirmation habituelle)."""
+    devis IA en attente, émet tout le package, comme en Oreole Santé ; un devis IA lié à la police Santé se confirme seul
+    (_ia_confirmee_seule). Une RC ne déclenche jamais le package (règle de l'utilisateur du 2026-12-09 : « en RC, pour un devis ou un
+    renouvellement, le système essaie de générer 3 polices, ce qui n'est pas normal ») : liée à une police Santé émise (renouvellement
+    compris), elle est tarifée puis confirmée seule ; créée avec un devis Santé encore en devis, elle attend la police Santé.
+    Renvoie (identifiant du contrat du devis confirmé, message) ; None si le devis n'est pas concerné (confirmation habituelle)."""
     with connection.cursor() as cursor:
         sante = _sante(cursor, id_devis)
         if not sante:
             if _ia_confirmee_seule(cursor, id_devis):
+                return None
+            rc = _rc_du_devis(cursor, id_devis)
+            if rc is not None:
+                if rc["SanteEnDevis"]:
+                    raise ErreurMinene(
+                        f"Cette RC chef de famille a été créée avec le devis Santé MINENE n° {rc['SanteEnDevis']}, qui n'est pas encore confirmé : "
+                        "sa police Santé n'existe pas. Confirmez le devis Santé ; la RC cochée y est émise avec lui.")
+                with transaction.atomic():
+                    tarifer_rc_seule(cursor, id_devis, id_utilisateur)
                 return None
             id_sante = _sante_du_lie(cursor, id_devis)
             sante = _sante(cursor, id_sante) if id_sante else None

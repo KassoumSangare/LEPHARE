@@ -33,6 +33,7 @@ from . import courrier_renouvellement
 from . import minene_connexes, minene_package
 from . import incorporation as incorporation_views
 from . import bns_auto
+from . import documents_auto
 from . import suppression as suppression_views
 from . import views_archives
 from . import periode_contrat as periode_contrat_views
@@ -678,6 +679,11 @@ urlpatterns = [
     path("courrier-renouvellement/", courrier_renouvellement.courrier_renouvellement, name="courrier-renouvellement"),
     # BNS Automobile de l'assuré selon son ancienneté sans sinistre (production/bns_auto.py)
     path("auto/bns/", bns_auto.bns_client, name="auto-bns"),
+    # Pièces du véhicule Automobile mono : carte grise, visite technique, preuve de paiement (production/documents_auto.py)
+    path("auto/documents/devis/<int:iddevis>/", documents_auto.documents_devis, name="auto-documents-devis"),
+    path("auto/documents/contrat/<int:idcontrat>/", documents_auto.documents_contrat, name="auto-documents-contrat"),
+    path("auto/documents/<int:pk>/fichier/", documents_auto.fichier_document, name="auto-documents-fichier"),
+    path("auto/documents/<int:pk>/", documents_auto.retirer_document, name="auto-documents-retrait"),
     # Incorporation Automobile flotte : date d'effet distincte, échéance du contrat conservée
     path("incorporation/<int:pk>/", incorporation_views.incorporation, name="incorporation-flotte"),
     # Période et mode de tarification (prorata ou forfaitaire) d'un devis d'incorporation, pour l'écran Auto

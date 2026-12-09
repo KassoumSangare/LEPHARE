@@ -5340,3 +5340,47 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 /* Package Oreole Santé : badge de la ligne du registre des devis */
 .badge-package-oreole { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.66rem; font-weight: 700; padding: 0.1rem 0.4rem; border-radius: 999px;
   color: var(--accent-cyan); background: color-mix(in srgb, var(--accent-cyan) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent-cyan) 45%, transparent); }
+
+/* Pièces du véhicule Automobile mono : carte grise, visite technique, preuve de paiement (pages/user/quotes/PiecesVehiculeAuto.jsx) */
+.pieces-auto { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 1.5rem; }
+.pieces-auto-titre { font-size: 0.85rem; font-weight: 800; color: #60a5fa; text-transform: uppercase; letter-spacing: 0.05em; margin: 0; }
+.pieces-auto-grille { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 0.9rem; }
+.pieces-auto-carte {
+  display: flex; flex-direction: column; gap: 0.5rem; padding: 0.8rem 0.9rem; min-width: 0;
+  border: 1px solid var(--border-subtle); border-radius: var(--radius-md, 8px); background: var(--bg-surface-elevated);
+  animation: mouvement-apparait 0.2s ease-out;
+}
+.pieces-auto-entete { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.pieces-auto-entete strong { font-size: 0.875rem; color: var(--text-primary); }
+.pieces-auto-ajout { position: relative; display: inline-flex; align-items: center; gap: 0.3rem; font-size: 0.78rem; padding: 0.3rem 0.65rem; cursor: pointer; }
+.pieces-auto-ajout input { position: absolute; inset: 0; opacity: 0; cursor: pointer; width: 100%; }
+.pieces-auto-ajout:focus-within { outline: 2px solid var(--border-focus); outline-offset: 1px; }
+.pieces-auto-vide { font-size: 0.8rem; color: var(--text-muted); }
+.pieces-auto-fichier { display: flex; align-items: center; gap: 0.6rem; padding: 0.45rem 0.55rem; border-radius: 6px; background: rgba(148, 163, 184, 0.08); animation: mouvement-apparait 0.2s ease-out; }
+.pieces-auto-fichier > svg { color: var(--primary-500); flex: none; }
+.pieces-auto-fichier.attente { border: 1px dashed var(--border-subtle); background: transparent; }
+.pieces-auto-infos { display: flex; flex-direction: column; gap: 0.1rem; flex: 1 1 auto; min-width: 0; }
+.pieces-auto-nom { font-size: 0.82rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pieces-auto-detail { font-size: 0.72rem; color: var(--text-muted); }
+.pieces-auto-echue { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.72rem; font-weight: 700; color: var(--accent-rose); }
+.pieces-auto-actions { display: flex; gap: 0.3rem; flex: none; }
+.pieces-auto-actions .btn { display: inline-flex; align-items: center; padding: 0.3rem 0.45rem; }
+.pieces-auto-travail { display: flex; align-items: center; gap: 0.45rem; font-size: 0.78rem; color: var(--text-secondary); }
+.pieces-auto-barre { flex: 1; height: 4px; border-radius: 2px; background: var(--border-subtle); overflow: hidden; }
+.pieces-auto-barre span { display: block; height: 100%; background: var(--primary-500); transition: width 0.3s ease; }
+.pieces-auto-bilan { display: flex; flex-direction: column; gap: 0.4rem; }
+.pieces-auto-lus { display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.pieces-auto-lus span {
+  display: inline-flex; align-items: center; gap: 0.25rem; max-width: 100%; padding: 0.15rem 0.5rem; border-radius: var(--radius-full, 999px);
+  font-size: 0.72rem; color: var(--accent-emerald); background: rgba(16, 185, 129, 0.1); border: 1px solid rgba(16, 185, 129, 0.3);
+  overflow: hidden; text-overflow: ellipsis; white-space: nowrap; animation: mouvement-apparait 0.2s ease-out;
+}
+.pieces-auto-ecart { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.76rem; color: var(--text-secondary); }
+.pieces-auto-ecart strong { color: var(--text-primary); }
+.pieces-auto-ecart .btn { font-size: 0.72rem; padding: 0.2rem 0.55rem; flex: none; }
+.pieces-auto-alerte { display: flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; color: var(--accent-amber); }
+.pieces-auto-alerte svg { flex: none; }
+@media (prefers-reduced-motion: reduce) {
+  .pieces-auto-carte, .pieces-auto-fichier, .pieces-auto-lus span { animation: none; }
+  .pieces-auto-barre span { transition: none; }
+}

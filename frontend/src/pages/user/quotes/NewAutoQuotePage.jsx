@@ -3,7 +3,7 @@ import { confirmer } from '../../../utils/dialogue';
 import { useSearchParams } from 'react-router-dom';
 import { useNavigate } from '../../../utils/navigationDevis';
 import { dataStore } from '../../../api/dataStore';
-import { joursAnneeDepuis, joursInclusifs } from '../../../utils/dateUtils';
+import { formatDate, joursAnneeDepuis, joursInclusifs } from '../../../utils/dateUtils';
 import { quoteApi, customerApi, settingsApi, contractApi, brouillonApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import {
@@ -35,6 +35,7 @@ import {
 import { ViewQuoteModal } from './ViewQuoteModal';
 import { GarantiesVehiculeFlotteModal } from './GarantiesVehiculeFlotteModal';
 import { ImportFlotteModal } from './ImportFlotteModal';
+import { LIBELLES_CHAMPS, PiecesVehiculeAuto, envoyerPiecesEnAttente, valeurLue } from './PiecesVehiculeAuto';
 import { BandeauQuestionnaire, useQuestionnaireDevis } from './QuestionnaireDevis';
 import {
   messageErreurDemandeEditionAttestation,
@@ -299,7 +300,7 @@ export const NewAutoQuotePage = () => {
   const navigate = useNavigate();
   const [searchParams] = useSearchParams();
   const incorporationParam = searchParams.get('incorporation') === '1';
-  const { success, error: toastError, info } = useToast();
+  const { success, error: toastError, info, warning } = useToast();
 
   // Devis d'incorporation dans une flotte (page Incorporation, ou devis INC rouvert depuis le registre) : période
   // fixée (date d'incorporation, échéance du contrat principal) et tarification au prorata des jours restants, ou
@@ -481,6 +482,9 @@ export const NewAutoQuotePage = () => {
   const [numeroChassis, setNumeroChassis] = useState('');
   const [numeroMoteur, setNumeroMoteur] = useState('');
   const [dateMec, setDateMec] = useState('2020-01-01');
+  // Pièces du véhicule mono (carte grise, visite technique, preuve de paiement) choisies avant le premier
+  // enregistrement du devis : jointes au devis dès qu'il est enregistré (PiecesVehiculeAuto)
+  const [piecesEnAttente, setPiecesEnAttente] = useState([]);
 
   // Checkboxes techniques métier OREOLE
   const [carburantAutreMatiere, setCarburantAutreMatiere] = useState(false);
@@ -1099,6 +1103,59 @@ export const NewAutoQuotePage = () => {
     return (idSousGarantie) => !(v?.nsiaAutoPlus && Number(idSousGarantie) === ID_SOUS_GARANTIE_NSIA_AUTO_PLUS)
       && motif(idSousGarantie);
   };
+  // Pièce du véhicule lue (carte grise, visite technique) : chaque champ lu remplit la saisie s'il est vide ou encore à
+  // sa valeur de départ (nouveau devis) ; un champ déjà saisi autrement est proposé au remplacement. Rend le bilan
+  // affiché sous la pièce (PiecesVehiculeAuto).
+  const departVehicule = useRef({ marqueVehicule, genreVehicule, energie, puissanceFiscale, nombrePlace, chargeUtile, dateMec }).current;
+  const appliquerLecturePiece = (type, lecture) => {
+    if (type === 'PREUVE_PAIEMENT') return null;
+    const champs = lecture?.champs || {};
+    const nouveau = !editIddevis && !brouillonParam;
+    const bilan = { appliques: [], differents: [], alertes: [] };
+    const proposer = (cle, lu, actuel, depart, appliquer) => {
+      if (lu === undefined || lu === null || lu === '') return;
+      const libelle = LIBELLES_CHAMPS[cle] || cle;
+      const texteLu = typeof lu === 'object' ? String(lu.libelle ?? '') : String(lu);
+      if (String(actuel ?? '').trim().toUpperCase() === texteLu.trim().toUpperCase()) {
+        bilan.appliques.push({ libelle, valeur: valeurLue(cle, lu) });
+        return;
+      }
+      if (actuel === '' || actuel === null || actuel === undefined || (nouveau && actuel === depart)) {
+        appliquer();
+        bilan.appliques.push({ libelle, valeur: valeurLue(cle, lu) });
+      } else {
+        bilan.differents.push({ libelle, lu: valeurLue(cle, lu), actuel: valeurLue(cle, actuel), appliquer });
+      }
+    };
+    proposer('immatriculation', champs.immatriculation, immatriculation, '', () => setImmatriculation(champs.immatriculation));
+    if (type === 'VISITE_TECHNIQUE') {
+      if (champs.dateValidite && dateEffet && champs.dateValidite < dateEffet) {
+        bilan.alertes.push(`Visite technique échue le ${formatDate(champs.dateValidite)}, avant la date d'effet`);
+      }
+      return bilan;
+    }
+    proposer('chassis', champs.chassis, numeroChassis, '', () => setNumeroChassis(champs.chassis));
+    proposer('marque', champs.marque, marqueVehicule, departVehicule.marqueVehicule, () => {
+      setMarqueVehicule(champs.marque.libelle);
+      setMarqueId(champs.marque.id);
+    });
+    proposer('modele', champs.modele, modeleVehicule, '', () => setModeleVehicule(champs.modele));
+    proposer('genre', champs.genre, genreVehicule, departVehicule.genreVehicule, () => {
+      setGenreVehicule(champs.genre.libelle);
+      setGenreId(champs.genre.id);
+    });
+    proposer('energie', champs.energie, energie, departVehicule.energie, () => {
+      setEnergie(champs.energie);
+      setEnergieId({ Essence: 1, Diesel: 2, Électrique: 3, Hybride: 4 }[champs.energie] || 1);
+    });
+    proposer('puissance', champs.puissance, puissanceFiscale, departVehicule.puissanceFiscale, () => setPuissanceFiscale(champs.puissance));
+    proposer('places', champs.places, nombrePlace, departVehicule.nombrePlace, () => setNombrePlace(champs.places));
+    proposer('chargeUtile', champs.chargeUtile, chargeUtile, departVehicule.chargeUtile, () => setChargeUtile(champs.chargeUtile));
+    proposer('dateMec', champs.dateMec, dateMec, departVehicule.dateMec, () => { mecSaisieRef.current = true; setDateMec(champs.dateMec); });
+    if (lecture?.infos?.marqueLue) bilan.alertes.push(`Marque lue absente de la liste : ${lecture.infos.marqueLue}`);
+    return bilan;
+  };
+
   // Mise en circulation saisie à l'écran Véhicule : NSIA Auto Plus cochée ou décochée d'office selon l'âge
   // (pas au chargement d'un devis, qui garde son choix ; délai : la date se tape chiffre par chiffre)
   const mecSaisieRef = useRef(false);
@@ -2818,6 +2875,15 @@ export const NewAutoQuotePage = () => {
       }
     }
 
+    // Pièces du véhicule choisies avant l'enregistrement : jointes maintenant, sans bloquer le devis
+    if (typeContrat === 'MONO' && piecesEnAttente.length) {
+      const nonJointes = await envoyerPiecesEnAttente({ devis: devisApiId }, piecesEnAttente);
+      setPiecesEnAttente(nonJointes);
+      if (nonJointes.length) {
+        warning(`Devis enregistré sans ${nonJointes.length > 1 ? `${nonJointes.length} pièces` : 'la pièce'} du véhicule (${nonJointes[0].erreur}) : à joindre depuis le devis.`);
+      }
+    }
+
     // Relecture du devis enregistré (vrai numéro de devis) puis copie locale pour le registre
     let devisEnregistre = null;
     try {
@@ -3538,6 +3604,17 @@ export const NewAutoQuotePage = () => {
                 </div>
               </div>
             </div>
+          )}
+
+          {typeContrat === 'MONO' && (
+            <PiecesVehiculeAuto
+              cible={editIddevis ? { devis: editIddevis } : null}
+              enAttente={piecesEnAttente}
+              setEnAttente={setPiecesEnAttente}
+              listes={{ marques, genres }}
+              onLecture={appliquerLecturePiece}
+              dateReference={dateEffet}
+            />
           )}
 
           {/* Ligne 1 : Énergie du véhicule (* requis) | Système de sécurité (* requis) | Formule de sécurité | Formule d'assistance */}

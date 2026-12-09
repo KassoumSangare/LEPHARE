@@ -4,18 +4,23 @@
   "version": "1.0.0",
   "type": "module",
   "scripts": {
+    "predev": "node scripts/copier-ocr.mjs",
     "dev": "vite",
+    "prebuild": "node scripts/copier-ocr.mjs",
     "build": "vite build",
     "preview": "vite preview",
     "production": "vite build && vite preview"
   },
   "dependencies": {
+    "@tesseract.js-data/fra": "^1.0.0",
     "axios": "^1.7.9",
     "lucide-react": "^0.475.0",
+    "pdfjs-dist": "^6.5.438",
     "qrcode": "^1.5.4",
     "react": "^18.3.1",
     "react-dom": "^18.3.1",
-    "react-router-dom": "^6.28.1"
+    "react-router-dom": "^6.28.1",
+    "tesseract.js": "^7.0.0"
   },
   "devDependencies": {
     "@vitejs/plugin-react": "^4.3.4",

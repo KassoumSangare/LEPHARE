@@ -1,10 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { Paperclip } from 'lucide-react';
-import { contractApi, dommagesApi } from '../../../api/endpoints';
+import { contractApi, documentsAutoApi, dommagesApi } from '../../../api/endpoints';
 import { printContratFacture, printContratConditionsParticulieres, estDevisVoyage, estDevisDommages, printCotationDommagesContrat, printPieceDommages, printFactureOreoleMinene } from '../../../utils/exportUtils';
 import { estDevisSante, imprimerDocumentSante } from '../../../utils/impressionsSante';
 import { estAvenantPolice, imprimerAvenantPolice } from '../../../utils/impressionsAvenants';
 import { FenetrePieceJointe, usePieceJointe } from '../../../components/common/PieceJointe';
+import { Modal } from '../../../components/common/Modal';
+import { TYPES_PIECES_AUTO } from '../../../utils/lectureDocumentsAuto';
+import { PiecesVehiculeAuto } from '../quotes/PiecesVehiculeAuto';
 import { ContractDocumentsModal } from './ContractDocumentsModal';
 import { ReleveCompteModal } from './ReleveCompteModal';
 import { CourrierRenouvellementModal } from '../clients/CourrierRenouvellementModal';
@@ -43,6 +46,24 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
   // Fichier téléversé à l'enregistrement du devis (MRH, RC, MRP), recopié sur le contrat à la confirmation
   const pieceJointe = usePieceJointe('contrat', contract ? id : null);
   const [pieceOuverte, setPieceOuverte] = useState(false);
+
+  // Automobile mono : carte grise, visite technique et preuve de paiement du véhicule (pièces du devis d'origine), à
+  // consulter ou à compléter après l'émission
+  const contratAutoMono = contratAuto && !contrat.raw?.flotte;
+  const [piecesVehicule, setPiecesVehicule] = useState(null);
+  const [piecesVehiculeOuvertes, setPiecesVehiculeOuvertes] = useState(false);
+  useEffect(() => {
+    let actif = true;
+    if (id && contratAutoMono && !piecesVehiculeOuvertes) {
+      documentsAutoApi.lister({ contrat: id })
+        .then((r) => { if (actif) setPiecesVehicule(r.Documents || []); })
+        .catch(() => { if (actif) setPiecesVehicule(null); });
+    }
+    return () => { actif = false; };
+  }, [id, contratAutoMono, piecesVehiculeOuvertes]);
+  const resumePiecesVehicule = piecesVehicule
+    ? TYPES_PIECES_AUTO.filter((t) => piecesVehicule.some((d) => d.Type === t.cle)).map((t) => t.libelle).join(', ') || 'Aucune pièce'
+    : '';
 
   // Dommages : documents de production de la catégorie (ex. « Garantie de soumission » d'une caution de soumission,
   // Réglages Dommages), proposés d'après le risque saisi
@@ -129,6 +150,10 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
       { cle: 'attestation', libelle: 'Editions Attestation', action: 'Editer', ouvrir: () => setFenetreDocument('attestation'), fenetre: true },
       { cle: 'carte_brune', libelle: 'Carte Brune', action: 'Imprimer', ouvrir: () => setFenetreDocument('carte_brune'), fenetre: true },
     ] : []),
+    ...(contratAutoMono ? [
+      { cle: 'pieces-vehicule', libelle: 'Pièces du véhicule', detail: resumePiecesVehicule, action: 'Consulter',
+        ouvrir: () => setPiecesVehiculeOuvertes(true), fenetre: true },
+    ] : []),
     ...(pieceJointe?.Presente ? [
       { cle: 'piece-jointe', libelle: 'Pièce jointe', detail: pieceJointe.Nom, action: 'Consulter', ouvrir: () => setPieceOuverte(true), fenetre: true },
     ] : []),
@@ -148,6 +173,12 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
       {/* Relevé de compte (quittance remise au client, modèle OREOLE) */}
       <ReleveCompteModal isOpen={releveOuvert} onClose={() => setReleveOuvert(false)} idContrat={id} />
       <FenetrePieceJointe type="contrat" id={id} fiche={pieceJointe} isOpen={pieceOuverte} onClose={() => setPieceOuverte(false)} />
+      {contratAutoMono && (
+        <Modal isOpen={piecesVehiculeOuvertes} onClose={() => setPiecesVehiculeOuvertes(false)} title="Pièces du véhicule"
+          subtitle={contrat.numeropolice || ''} maxWidth="min(1000px, 96vw)">
+          {piecesVehiculeOuvertes && <PiecesVehiculeAuto cible={{ contrat: id }} titre="" />}
+        </Modal>
+      )}
       {courrierAutresBranches && (
         <CourrierRenouvellementModal isOpen={courrierOuvert} onClose={() => setCourrierOuvert(false)}
           requete={{ contrat: contrat.raw?.idcontrat || id }} dateRenouvellement={lendemainFin} />

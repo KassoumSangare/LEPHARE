@@ -4606,3 +4606,27 @@ class ReductionFlotteGarantie(models.Model):
         db_table = "lephare_auto_flotte_garantie"
         verbose_name = "Garantie soumise à la réduction flotte"
         verbose_name_plural = "Garanties soumises à la réduction flotte"
+
+
+class DocumentAuto(models.Model):
+    """Pièce réglementaire d'un véhicule Automobile mono (production/documents_auto.py, demande du 2026-12-09) : carte grise,
+    visite technique, preuve du paiement de la prime, en photo ou en PDF. Rattachée au devis, donc au contrat qui en
+    est issu ; jamais exigée (le devis s'enregistre et se confirme sans elle). Données : champs lus sur la pièce à
+    l'envoi (immatriculation, date de validité, montant...), pour mémoire."""
+
+    CARTE_GRISE, VISITE_TECHNIQUE, PREUVE_PAIEMENT = "CARTE_GRISE", "VISITE_TECHNIQUE", "PREUVE_PAIEMENT"
+    TYPES = ((CARTE_GRISE, "Carte grise"), (VISITE_TECHNIQUE, "Visite technique"), (PREUVE_PAIEMENT, "Preuve de paiement"))
+
+    iddevis = models.IntegerField(db_column="iddevis", db_index=True)
+    type_document = models.CharField(max_length=20, choices=TYPES, db_column="type_document")
+    piece = models.ForeignKey(PieceJointe, on_delete=models.CASCADE, db_column="idpiece", related_name="documents_auto")
+    donnees = models.JSONField(default=dict, blank=True, db_column="donnees")
+    idoperateur = models.IntegerField(null=True, blank=True, db_column="idoperateur")
+    operateur = models.CharField(max_length=150, blank=True, default="", db_column="operateur")
+    date_creation = models.DateTimeField(auto_now_add=True, db_column="date_creation")
+
+    class Meta:
+        db_table = "lephare_document_auto"
+        ordering = ["type_document", "id"]
+        verbose_name = "Pièce d'un véhicule Automobile"
+        verbose_name_plural = "Pièces des véhicules Automobile"
