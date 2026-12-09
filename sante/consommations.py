@@ -452,6 +452,21 @@ def verifier_programme(programme, prestations, effectif, precedent, cotisations)
         raise ErreurConsommation(f"Ce fichier contient des données MINENE Santé (garant {GARANT_MINENE}) : importez-le depuis l'espace MINENE Santé.")
 
 
+def _imports_d_origine(cursor, numeros):
+    """Imports qui portent déjà les prestations d'un fichier réimporté (fichier et date d'import)."""
+    cursor.execute("""SELECT r.fichier, r.dateimport::date, COUNT(*) FROM lephare_sante_prestation p JOIN lephare_sante_releve r ON r.idreleve = p.idreleve
+                      WHERE p.numero_prest = ANY(%s) GROUP BY r.fichier, r.dateimport::date ORDER BY 2, 1 LIMIT 5""", [numeros])
+    return [{"Fichier": fichier, "Date": _iso(jour), "Prestations": n} for fichier, jour, n in cursor.fetchall()]
+
+
+def message_deja_importe(resume):
+    origines = ", ".join(f"« {o['Fichier']} »" + (f" du {dt.date.fromisoformat(o['Date']).strftime('%d/%m/%Y')}" if o.get("Date") else "")
+                         for o in resume.get("DejaImporte") or [])
+    connues = "sa prestation est déjà connue" if resume["Prestations"] == 1 else f"ses {resume['Prestations']} prestations sont déjà connues"
+    return (f"Fichier déjà importé : {connues}" + (f" (import {origines})" if origines else "")
+            + ", sans montant changé ni date de clôture à compléter. Rien n'est enregistré.")
+
+
 def analyser(contenu, cursor, nom_fichier="", exercice=None, programme=None):
     prestations, effectif, feuilles, manquantes, cotisations, precedent = _lire(contenu)
     verifier_programme(programme, prestations, effectif, precedent, cotisations)
@@ -467,7 +482,11 @@ def analyser(contenu, cursor, nom_fichier="", exercice=None, programme=None):
             if cloture is None and p.get("date_cloture"):
                 sans_cloture += 1
     clotures = [p["date_cloture"] for p in prestations.values() if p.get("date_cloture")]
+    # Fichier déjà importé (demande du 2026-12-09 : réimporter le relevé d'octobre MINENE annonçait « 0 prestations nouvelles » et
+    # enregistrait un import vide à chaque fois) : rien à écrire, l'import est refusé (importer)
+    rien = bool(prestations) and len(connues) == len(prestations) and not (ecarts or sans_cloture or effectif or precedent or cotisations)
     return {
+        "RienANouveau": rien, "DejaImporte": _imports_d_origine(cursor, list(prestations)) if rien else [],
         "Feuilles": feuilles, "ColonnesManquantes": manquantes, "Prestations": len(prestations), "Nouvelles": len(prestations) - len(connues), "Connues": len(connues),
         "MontantsChanges": ecarts, "CloturesCompletees": sans_cloture, "DatesCorrigees": sum(1 for p in prestations.values() if p.get("date_soins_retenue") != p.get("date_soins")),
         "Effectif": len(effectif), "SortisDates": sum(1 for e in effectif.values() if e.get("date_sortie")), "EffectifPrecedent": len(precedent),
@@ -541,13 +560,16 @@ def _photographier(cursor, id_releve, effectif):
 
 
 def importer(contenu, nom_fichier, user, situation=None, exercice=None, programme=None):
-    """Import idempotent : prestation connue jamais réécrite (écart noté), effectif mis à jour. situation : date de l'effectif, datant les sorties.
+    """Import idempotent : prestation connue jamais réécrite (écart noté), effectif mis à jour ; un fichier déjà importé, sans rien de nouveau, est
+    refusé (aucun import vide enregistré). situation : date de l'effectif, datant les sorties.
     Chaque effectif est aussi gardé à sa date de situation (mouvements de l'effectif du rapport) ; un effectif plus ancien que l'effectif courant
     ne le modifie pas, il sert seulement de référence. Effectif de l'exercice précédent d'une base de travail d'OREOLE : situé au 31/12 de l'année
     précédente. État des cotisations : il remplace celui de son exercice."""
     situation = situation or dt.date.today()
     with transaction.atomic(), connection.cursor() as cursor:
         resume, prestations, effectif, cotisations, precedent = analyser(contenu, cursor, nom_fichier, exercice, programme)
+        if resume["RienANouveau"]:
+            raise ErreurConsommation(message_deja_importe(resume))
         avec_situations = _situations_disponibles(cursor)
         if (effectif or precedent) and not avec_situations:
             raise ErreurConsommation("Base de données à mettre à jour avant d'importer un effectif : migration production 0216 (mouvements de l'effectif).")

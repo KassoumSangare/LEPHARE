@@ -543,12 +543,20 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
     try { setAnalyse(await consommationsApi.analyser(fichier, exercice, programme)); } catch (err) { toastError(messageErreurApi(err)); } finally { setEnvoi(false); }
   };
   const importer = async () => {
+    // Seuls les éléments présents dans le fichier sont annoncés (un détail des sinistres MINENE n'a pas d'effectif)
+    const ecrits = [
+      analyse.Nouvelles ? `${fcfa(analyse.Nouvelles)} prestations nouvelles` : '',
+      analyse.Effectif ? `${fcfa(analyse.Effectif)} bénéficiaires d'effectif` : '',
+      analyse.EffectifPrecedent ? `${fcfa(analyse.EffectifPrecedent)} bénéficiaires de l'exercice précédent comme effectif de référence` : '',
+    ].filter(Boolean);
     const message = analyse.Cotisations
       ? `L'état des cotisations ${analyse.Exercice} (${fcfa(analyse.Cotisations)} entreprises) remplacera celui de cet exercice.`
-      : `${fcfa(analyse.Nouvelles)} prestations nouvelles et ${fcfa(analyse.Effectif)} bénéficiaires d'effectif seront enregistrés`
-        + (analyse.EffectifPrecedent ? `, ainsi que ${fcfa(analyse.EffectifPrecedent)} bénéficiaires de l'exercice précédent comme effectif de référence` : '')
-        + (analyse.CloturesCompletees ? `. ${fcfa(analyse.CloturesCompletees)} prestations déjà importées sans date de clôture recevront celle du fichier` : '')
-        + '. Les prestations déjà connues ne sont pas réécrites.';
+      : [
+        ecrits.length ? `${ecrits.join(', ')} seront enregistrés.` : '',
+        analyse.CloturesCompletees ? `${fcfa(analyse.CloturesCompletees)} prestations déjà importées sans date de clôture recevront celle du fichier.` : '',
+        analyse.MontantsChanges ? `${fcfa(analyse.MontantsChanges)} prestations déjà importées ont un montant différent : l'écart est noté.` : '',
+        analyse.Connues ? 'Les prestations déjà connues ne sont pas réécrites.' : '',
+      ].filter(Boolean).join(' ');
     if (!(await confirmer({ titre: 'Importer le fichier', message, confirmer: 'Importer' }))) return;
     setEnvoi(true);
     try {
@@ -613,7 +621,7 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
           <button type="button" className="btn btn-secondary" disabled={!fichier || envoi} onClick={analyser} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
             {envoi && !analyse ? <Loader2 size={14} className="spin" /> : <Search size={14} />} Analyser
           </button>
-          {analyse && <button type="button" className="btn btn-primary" disabled={envoi} onClick={importer} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+          {analyse && !analyse.RienANouveau && <button type="button" className="btn btn-primary" disabled={envoi} onClick={importer} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
             {envoi ? <Loader2 size={14} className="spin" /> : <Upload size={14} />} Importer
           </button>}
         </div>
@@ -640,6 +648,11 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
             <thead><tr><th>Feuille</th><th>Nature</th><th style={DROITE}>Lignes</th></tr></thead>
             <tbody>{analyse.Feuilles.map((f) => <tr key={f.Feuille}><td>{f.Feuille}</td><td>{NATURES[f.Nature] || f.Nature}</td><td style={DROITE}>{fcfa(f.Lignes)}</td></tr>)}</tbody>
           </table></div>
+        )}
+        {analyse?.RienANouveau && (
+          <p style={{ margin: 0, color: '#d97706', fontSize: '0.82rem', fontWeight: 600 }}>
+            {`Fichier déjà importé${analyse.DejaImporte?.length ? ` (${analyse.DejaImporte.map((o) => `« ${o.Fichier} »${o.Date ? ` du ${dateFr(o.Date)}` : ''}`).join(', ')})` : ''} : rien de nouveau à enregistrer.`}
+          </p>
         )}
         {analyse?.ColonnesManquantes?.length > 0 && <p style={{ margin: 0, color: '#d97706', fontSize: '0.8rem' }}>Feuilles écartées, colonnes absentes : {analyse.ColonnesManquantes.join(' ; ')}</p>}
       </Panneau>

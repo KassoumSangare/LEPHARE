@@ -201,3 +201,75 @@ class DetectionDeFraude(SimpleTestCase):
     def test_aucun_signal_sur_un_parcours_ordinaire(self):
         parcours = [prestation(1), prestation(2, famille="PHARMACIE", acte="PH", reclame=15000), prestation(3, soins=dt.date(2026, 8, 25))]
         self.assertEqual(detecter_fraude(parcours), ([], {}))
+
+
+class CurseurReimport:
+    """Curseur simulé : prestations déjà en base (numéro, réclamé, remboursé, clôture) et imports qui les portent."""
+
+    def __init__(self, connues, origines=()):
+        self.connues, self.origines, self.requetes, self._resultat = list(connues), list(origines), [], []
+
+    def execute(self, sql, params=None):
+        self.requetes.append(sql)
+        if "JOIN lephare_sante_releve" in sql:
+            self._resultat = self.origines
+        elif "mt_reclame" in sql and "lephare_sante_prestation" in sql:
+            self._resultat = self.connues
+        else:
+            self._resultat = []
+
+    def fetchall(self):
+        return self._resultat
+
+    def fetchone(self):
+        return self._resultat[0] if self._resultat else None
+
+
+class FichierDejaImporte(SimpleTestCase):
+    """Demande du 2026-12-09 : le relevé d'octobre MINENE réimporté annonçait « 0 prestations nouvelles » et enregistrait un import vide."""
+
+    def lus(self, *numeros, cloture=dt.date(2026, 10, 31), garant="OREOLEMINENE"):
+        prestations = {n: {"numero_prest": n, "garant": garant, "mt_reclame": D(1000), "mt_rembourse": D(700), "date_cloture": cloture,
+                           "date_soins": dt.date(2026, 10, 3), "date_soins_retenue": dt.date(2026, 10, 3)} for n in numeros}
+        return prestations, {}, [], [], [], {}
+
+    def analyse(self, lus, curseur):
+        from unittest import mock
+
+        from . import consommations
+
+        with mock.patch.object(consommations, "_lire", return_value=lus):
+            return consommations.analyser(b"", curseur, "DETAIL SINISTRES OCTOBRE 2026.xlsx", None, "minene")[0]
+
+    def test_fichier_entierement_connu_sans_nouveaute(self):
+        curseur = CurseurReimport([(1, D(1000), D(700), dt.date(2026, 10, 31)), (2, D(1000), D(700), dt.date(2026, 10, 31))],
+                                  [("DETAIL_OCTOBRE.xlsx", dt.date(2026, 12, 8), 2)])
+        r = self.analyse(self.lus(1, 2), curseur)
+        self.assertTrue(r["RienANouveau"])
+        self.assertEqual(r["Nouvelles"], 0)
+        self.assertEqual(r["DejaImporte"], [{"Fichier": "DETAIL_OCTOBRE.xlsx", "Date": "2026-12-08", "Prestations": 2}])
+
+    def test_prestation_nouvelle_montant_change_ou_cloture_a_completer(self):
+        nouvelle = self.analyse(self.lus(1, 2), CurseurReimport([(1, D(1000), D(700), dt.date(2026, 10, 31))]))
+        montant = self.analyse(self.lus(1), CurseurReimport([(1, D(1000), D(500), dt.date(2026, 10, 31))]))
+        cloture = self.analyse(self.lus(1), CurseurReimport([(1, D(1000), D(700), None)]))
+        for r in (nouvelle, montant, cloture):
+            self.assertFalse(r["RienANouveau"])
+            self.assertEqual(r["DejaImporte"], [])
+        self.assertEqual((nouvelle["Nouvelles"], montant["MontantsChanges"], cloture["CloturesCompletees"]), (1, 1, 1))
+
+    def test_import_refuse_avant_toute_ecriture(self):
+        from unittest import mock
+
+        from . import consommations
+
+        curseur = CurseurReimport([(1, D(1000), D(700), dt.date(2026, 10, 31))], [("DETAIL_OCTOBRE.xlsx", dt.date(2026, 12, 8), 1)])
+        connexion = mock.MagicMock()
+        connexion.cursor.return_value.__enter__.return_value = curseur
+        with mock.patch.object(consommations, "_lire", return_value=self.lus(1)), mock.patch.object(consommations, "connection", connexion), \
+                mock.patch.object(consommations, "transaction"):
+            with self.assertRaises(ErreurConsommation) as erreur:
+                consommations.importer(b"", "DETAIL SINISTRES OCTOBRE 2026.xlsx", None, programme="minene")
+        self.assertEqual(str(erreur.exception), "Fichier déjà importé : sa prestation est déjà connue (import « DETAIL_OCTOBRE.xlsx » du 08/12/2026), "
+                                                "sans montant changé ni date de clôture à compléter. Rien n'est enregistré.")
+        self.assertFalse(any("INSERT" in sql or "UPDATE" in sql for sql in curseur.requetes))
