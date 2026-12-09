@@ -1,7 +1,7 @@
 import React from 'react';
 import { Activity, ArrowRight, CircleAlert, Coins, Home, Info, Percent, Stethoscope, TriangleAlert, Users, Wallet } from 'lucide-react';
 import { BarresClassees, Cadre, Colonnes, Courbes, Jauge } from '../sante/consommations/graphiques';
-import { Badge, Carte, Constats, Tuile, decimal, entier, francs, francsCourts, pct } from './rafasCommun';
+import { Badge, Carte, Constats, Tuile, decimal, entier, francs, francsCourts, pct, seuilFonds } from './rafasCommun';
 
 /* Vue d'ensemble de la période : consommation et enveloppe des sinistres, indicateurs clés, constats, mois comparés à l'année précédente,
    familles de prestation, zones de concentration, fonds du régime et contrôles à traiter. */
@@ -87,13 +87,26 @@ const OngletEnsemble = ({ donnees: a, fonds, onOnglet }) => {
           {fonds && (
             <Carte titre="Fonds du régime" sousTitre="Exercice en cours : versements du souscripteur, dépenses remboursées et honoraires réglés."
               actions={<button type="button" className="btn btn-link rafas-lien" onClick={() => onOnglet('fonds')}>Gérer le fonds <ArrowRight size={14} /></button>}>
-              <dl className="cs-chiffres-cles">
-                <div><dt>Versements reçus</dt><dd>{francs(fonds.Versements)}</dd></div>
-                <div><dt>Dépenses remboursées</dt><dd>{francs(fonds.Depenses)}</dd></div>
-                <div><dt>Solde du fonds</dt><dd className={fonds.Solde < 0 ? 'rafas-negatif' : undefined}>{francs(fonds.Solde)}</dd></div>
-                <div><dt>Rythme mensuel</dt><dd>{francs(fonds.Rythme)}</dd></div>
-              </dl>
-              {fonds.Alerte && <Badge ton="critique" icone={Wallet}>{`Appel de fonds conseillé : ${francs(fonds.AppelConseille)}`}</Badge>}
+              <div className="rafas-fonds-resume">
+                <div className="rafas-fonds-solde">
+                  <span>Solde du fonds</span>
+                  <strong className={fonds.Solde < 0 ? 'rafas-negatif' : undefined}>{francs(fonds.Solde)}</strong>
+                </div>
+                <dl className="rafas-fonds-chiffres">
+                  <div><dt>Versements reçus</dt><dd>{francs(fonds.Versements)}</dd></div>
+                  <div><dt>Dépenses remboursées</dt><dd>{francs(fonds.Depenses)}</dd></div>
+                  <div><dt>Rythme mensuel</dt><dd>{francs(fonds.Rythme)}</dd></div>
+                </dl>
+              </div>
+              {fonds.Alerte ? (
+                <div className="rafas-alerte">
+                  <Wallet size={18} aria-hidden="true" />
+                  <div>
+                    <strong>{fonds.AppelConseille ? `Appel de fonds conseillé : ${francs(fonds.AppelConseille)}` : `${francs(fonds.EnAttente)} appelés restent à verser`}</strong>
+                    {fonds.Seuil !== null && fonds.Seuil !== undefined && <p>{`Seuil d'alerte : ${seuilFonds(fonds)}`}</p>}
+                  </div>
+                </div>
+              ) : fonds.Seuil !== null && fonds.Seuil !== undefined && <Badge ton="bon">{`Au-dessus du seuil d'alerte de ${seuilFonds(fonds)}`}</Badge>}
             </Carte>
           )}
           <Carte titre="Contrôles de la période" sousTitre="Incohérences de l'effectif et des dépenses, plafonds du barème."

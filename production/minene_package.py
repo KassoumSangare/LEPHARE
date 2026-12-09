@@ -814,13 +814,50 @@ def emettre(id_devis, id_utilisateur):
         return resultat
 
 
+def tarifer_ia_seule(cursor, id_devis):
+    """IA MINENE renouvelée ou confirmée seule, sur une police Santé émise : primes du tarif MINENE pour les adhérents de la police
+    (_ecrire_primes_annoncees, comme dans le package). La finalisation de la base multiplie par ces adhérents la prime de la ligne
+    recopiée, qui porte parfois déjà le total de la police (contrat 21593 : 1 516 000 F au lieu de 200 000 F). Une prime imposée
+    l'an dernier n'est pas reconduite, comme en Santé MINENE et en Automobile. Renvoie False hors IA MINENE ou police Santé
+    introuvable (le devis garde alors ses primes)."""
+    cursor.execute(
+        """SELECT d.dateeffet::date, TRIM(COALESCE(d.numeropoliceconnexe, '')) FROM stddevis d
+           WHERE d.iddevis = %s AND d.idproduit = %s
+             AND EXISTS (SELECT 1 FROM stddevisdetail x WHERE x.iddevis = d.iddevis AND x.idoffre = %s)""",
+        [id_devis, ID_PRODUIT_IA, OFFRE_IA],
+    )
+    ligne = cursor.fetchone()
+    if not ligne or not ligne[1]:
+        return False
+    adherents = _adherents_police(cursor, ligne[1], 0)
+    if not adherents:
+        return False
+    _ecrire_primes_annoncees(cursor, "IA", id_devis, ligne[0], adherents)
+    return True
+
+
+def _ia_confirmee_seule(cursor, id_devis):
+    """Devis IA confirmé seul, sans la Santé ni la RC (règle de l'utilisateur du 2026-12-09 : un renouvellement IA n'a pas à coupler les
+    trois polices) : tout devis IA lié à la police Santé, renouvellement compris. Seul reste au package celui créé avec un devis Santé
+    encore en devis : il porte le numéro de ce devis en police connexe, la police Santé n'existant pas encore."""
+    cursor.execute(f"""
+        SELECT 1 FROM stddevis x
+        WHERE x.iddevis = %s AND x.idproduit = {ID_PRODUIT_IA}
+          AND NOT EXISTS (SELECT 1 FROM stddevis s WHERE s.idproduit = {ID_PRODUIT_SANTE} AND NOT COALESCE(s.confirme, FALSE)
+                          AND TRIM(COALESCE(x.numeropoliceconnexe, '')) <> '' AND TRIM(s.numerodevis) = TRIM(x.numeropoliceconnexe))""", [id_devis])
+    return cursor.fetchone() is not None
+
+
 def confirmation_depuis_registre(id_devis, id_utilisateur):
     """Confirmation d'un devis (POST /api/confirmationdevis) : le devis Santé MINENE d'affaire nouvelle ou de renouvellement, ou l'un de ses
-    devis IA et RC en attente, émet tout le package, comme en Oreole Santé. Renvoie (identifiant du contrat du devis confirmé, message) ;
+    devis IA et RC en attente, émet tout le package, comme en Oreole Santé ; un devis IA lié à la police Santé se confirme seul
+    (_ia_confirmee_seule). Renvoie (identifiant du contrat du devis confirmé, message) ;
     None si le devis n'est pas concerné (confirmation habituelle)."""
     with connection.cursor() as cursor:
         sante = _sante(cursor, id_devis)
         if not sante:
+            if _ia_confirmee_seule(cursor, id_devis):
+                return None
             id_sante = _sante_du_lie(cursor, id_devis)
             sante = _sante(cursor, id_sante) if id_sante else None
     if not sante or sante["codeavenant"] not in ACTES_PACKAGE or sante["confirme"]:

@@ -127,6 +127,8 @@ export const ContractDetailPage = () => {
   // IA : incorporation proposée quand le contrat porte plusieurs personnes ; Vie AFA : toujours, hors package Oreole Santé ;
   // MRH : une maison s'ajoute à tout contrat en cours (le serveur en décide)
   const idProduitContrat = Number(contract?.raw?.idproduit?.id_produit ?? contract?.raw?.idproduit?.IdProduit ?? contract?.raw?.idproduit) || 0;
+  // Renouvellement depuis la fiche : hors Oreole Santé, sauf l'IA d'un package, qui se renouvelle seule (règle du 2026-12-09)
+  const renouvellementOuvert = seRenouvelle && (contratOreole === false || (contratOreole === true && idProduitContrat === 2));
   const [incorporationIa, setIncorporationIa] = useState(false);
   useEffect(() => {
     let actif = true;
@@ -230,7 +232,7 @@ export const ContractDetailPage = () => {
 
         <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           {/* Action Renouveler (Mise en avant) */}
-          {contratOreole === false && seRenouvelle && <button
+          {renouvellementOuvert && <button
             className="btn"
             style={{
               padding: '0.45rem 0.9rem',
@@ -679,7 +681,7 @@ export const ContractDetailPage = () => {
             <FileText size={18} color="#10b981" />
             Historique de la police ({historique.length})
           </h3>
-          {contratOreole === false && seRenouvelle && (
+          {renouvellementOuvert && (
             <button className="btn btn-secondary" onClick={() => navigate(`/user/contracts/${id}/renouvellement`)}>
               <RefreshCw size={14} />
               <span>Nouveau renouvellement</span>

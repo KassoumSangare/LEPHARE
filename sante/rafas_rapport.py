@@ -5,24 +5,125 @@ tranches, mois, zones, localités et centres, affections, familles de prestation
 dépenses avec les mêmes mois de l'année précédente, IV. incohérences et actions à mener, V. situation du fonds du régime.
 
 Mise en forme commune au rapport des consommations (sante/consommations_rapport.py : gabarit OREOLE, Arial Narrow 12, tableaux centrés, tout
-en portrait, statuts en mots). Mêmes chiffres que l'écran (sante/rafas_analyse.py). Données de santé : droit rafas.view, export journalisé.
+en portrait, statuts en mots). Charte du modèle (vérifiée le 2026-12-09) : page de garde (titre bleu 24 pt en gras italique, période,
+gestionnaire, « Pour OREOLE ASSURANCES » et signataire), sommaire, graphiques numérotés aux mêmes endroits que le modèle (comparatif de
+l'effectif, statuts, tranches d'âge, zones, dépenses mensuelles, familles de prestation ; comparatif des dépenses en plus).
+Mêmes chiffres que l'écran (sante/rafas_analyse.py). Données de santé : droit rafas.view, export journalisé.
 """
 
 import datetime as dt
+import os
 
 from django.http import HttpResponse
+from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_BREAK
+from docx.oxml import OxmlElement
+from docx.oxml.ns import qn
+from docx.shared import Cm, Pt, RGBColor
 from rest_framework import permissions
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 
 from autorisations.journal import journaliser
+from configuration_api.parametrage import valeur_parametre
 from production.renouvellement import AUTHENTIFICATION
 
+from . import consommations_graphiques as graphiques
 from .consommations_rapport import TOTAL, Rapport, _f, _p
 from .rafas import _reponse, charger_analyse, fonds
 from .rafas_lecture import ErreurRafas, libelle_mois
 
 LIGNES_CONTROLE = 40
 GENRES = {"F": "Femmes", "M": "Hommes", "Total": "Total"}
+BLEU_COUVERTURE = RGBColor(0x2E, 0x75, 0xB6)   # page de garde du modèle « RAPPORT COMPLET EXAT FEVRIER-JUIN 2026 »
+GRIS_COUVERTURE = RGBColor(0x55, 0x55, 0x55)
+# Illustration de la page de garde, facultative : déposée par le cabinet (image dont il détient les droits), sinon la page n'en a pas
+IMAGE_COUVERTURE = os.path.join(os.path.dirname(os.path.abspath(__file__)), "modeles", "rafas_couverture.png")
+
+
+def _m(v):
+    """Montant d'un graphique : en millions au-delà du million (« 14,1 M »), pour que les colonnes restent lisibles."""
+    return f"{(v or 0) / 1e6:.1f} M".replace(".", ",") if abs(v or 0) >= 1e6 else graphiques.nombre(v)
+
+
+class RapportRafas(Rapport):
+    """Rapport au modèle : page de garde, sommaire des parties et sous-parties ; les titres portent leur niveau de plan (volet de navigation
+    de Word, mise à jour du sommaire avec les numéros de page)."""
+
+    def __init__(self):
+        super().__init__()
+        self.entrees = []
+        self.ancre_sommaire = None
+
+    def titre(self, texte, niveau=1):
+        super().titre(texte, niveau)
+        if niveau in (1, 2):
+            plan = OxmlElement("w:outlineLvl")
+            plan.set(qn("w:val"), str(niveau - 1))
+            self.doc.paragraphs[-1]._p.get_or_add_pPr().append(plan)
+            self.entrees.append((niveau, texte))
+
+    def _ligne(self, texte, taille, gras=False, italique=False, couleur=None, avant=0, apres=4, souligne=False):
+        p = self.doc.add_paragraph()
+        p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        p.paragraph_format.space_before, p.paragraph_format.space_after = Pt(avant), Pt(apres)
+        r = self._texte(p, texte, gras=gras, italique=italique, couleur=couleur)
+        r.font.size, r.font.underline = Pt(taille), souligne
+        return p
+
+    def _saut_de_page(self):
+        self.doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
+
+    def couverture(self, lignes_titre, periode, gestionnaire):
+        for i, texte in enumerate(lignes_titre):
+            self._ligne(texte, 24, gras=True, italique=True, couleur=BLEU_COUVERTURE, avant=72 if i == 0 else 0)
+        self._ligne(f"Période : {periode}", 13, gras=True, couleur=BLEU_COUVERTURE, avant=18, apres=2)
+        self._ligne(f"Gestionnaire : {gestionnaire}", 13, couleur=GRIS_COUVERTURE)
+        if os.path.exists(IMAGE_COUVERTURE):
+            p = self.doc.add_paragraph()
+            p.alignment = WD_ALIGN_PARAGRAPH.CENTER
+            p.paragraph_format.space_before = Pt(18)
+            p.add_run().add_picture(IMAGE_COUVERTURE, width=Cm(16))
+        self._ligne("Pour OREOLE ASSURANCES", 12, souligne=True, avant=48)
+        self._ligne(str(valeur_parametre("finance.courrier_fonction", "LE DIRECTEUR GENERAL") or ""), 12, apres=36)
+        self._ligne(str(valeur_parametre("finance.courrier_signataire", "Yvette DA") or ""), 12)
+        self._saut_de_page()
+        self.ancre_sommaire = self._ligne("SOMMAIRE", 13, gras=True, couleur=RGBColor(0, 0, 0), apres=12)
+        self._saut_de_page()
+
+    @staticmethod
+    def _champ(p, nature, texte=None):
+        r = p.add_run()
+        if texte is None:
+            c = OxmlElement("w:fldChar")
+            c.set(qn("w:fldCharType"), nature)
+        else:
+            c = OxmlElement("w:instrText")
+            c.set(qn("xml:space"), "preserve")
+            c.text = texte
+        r._r.append(c)
+
+    def _sommaire(self):
+        """Sommaire en champ TOC de Word, rempli des titres : il se lit tel quel, et « Mettre à jour le champ » y ajoute les numéros de page."""
+        if not self.ancre_sommaire or not self.entrees:
+            return
+        precedent = self.ancre_sommaire._p
+        for rang, (niveau, texte) in enumerate(self.entrees):
+            p = self.doc.add_paragraph()
+            p.paragraph_format.space_after = Pt(2 if niveau == 2 else 4)
+            p.paragraph_format.space_before = Pt(6 if niveau == 1 and rang else 0)
+            p.paragraph_format.left_indent = Cm(0.6 if niveau == 2 else 0)
+            if rang == 0:
+                self._champ(p, "begin")
+                self._champ(p, None, ' TOC \\o "1-2" \\h \\z \\u ')
+                self._champ(p, "separate")
+            self._texte(p, texte, gras=niveau == 1)
+            if rang == len(self.entrees) - 1:
+                self._champ(p, "end")
+            precedent.addnext(p._p)
+            precedent = p._p
+
+    def octets(self):
+        self._sommaire()
+        return super().octets()
 
 
 def _d(iso):
@@ -78,15 +179,24 @@ def _effectifs(r, a):
                     _f(l["Ecart"]), _p(l["Evolution"])) for l in lignes[:-1]],
                   total=[TOTAL] + [(_p if k in ("PartRef", "Part", "Evolution") else _f)(lignes[-1][k]) for k in
                                    ("FRef", "MRef", "TotalRef", "PartRef", "F", "M", "Total", "Part", "Ecart", "Evolution")])
+        r.graphique(f"Comparatif de l'effectif par collège, {reference} et {situation}",
+                    graphiques.groupees([l["Libelle"] for l in lignes[:-1]], [(reference, [l["TotalRef"] for l in lignes[:-1]]),
+                                                                            (situation, [l["Total"] for l in lignes[:-1]])]))
         r.tableau("Comparatif par statut", ["Statut", "Genre", reference, "%", situation, "%", "Écart", "Évolution"],
                   [(l["Statut"], GENRES.get(l["Genre"], l["Genre"]), _f(l["Ref"]), _p(l["PartRef"]), _f(l["Nombre"]), _p(l["Part"]), _f(l["Ecart"]), _p(l["Evolution"]))
                    for l in e["ParStatut"]], marques=[i for i, l in enumerate(e["ParStatut"]) if l["Genre"] == "Total"])
+        totaux = [l for l in e["ParStatut"] if l["Genre"] == "Total" and l["Statut"] != "Total"]
+        r.graphique(f"Comparatif de l'effectif par statut, {reference} et {situation}",
+                    graphiques.groupees([l["Statut"] for l in totaux], [(reference, [l["Ref"] for l in totaux]), (situation, [l["Nombre"] for l in totaux])]))
     r.titre("I.3. Répartition par tranche d'âge et par sexe", 2)
     categories = e["Categories"]
     entetes = ["Tranche d'âge"] + [f"{c} {g}" for c in categories for g in ("Femmes", "Hommes", "Total")] + ["Effectif", "%"]
     r.tableau(f"Effectif par tranche d'âge, collège et sexe (âge au {a['Periode']['AgeAu']})", entetes,
               [[l["Tranche"]] + [_f(l[c][k]) for c in categories for k in ("F", "M", "Total")] + [_f(l["Total"]), _p(l["Part"])] for l in e["ParTranche"]],
               total=[TOTAL] + [_f(sum(l[c][k] for l in e["ParTranche"])) for c in categories for k in ("F", "M", "Total")] + [_f(e["Total"]), _p(1)])
+    r.graphique("Effectif par tranche d'âge et par sexe",
+                graphiques.empilees([l["Tranche"] for l in e["ParTranche"]], [(GENRES[g], [sum(l[c][g] for c in categories) for l in e["ParTranche"]]) for g in ("M", "F")],
+                                    horizontal=False))
     if e["TotalRef"] is not None:
         r.tableau("Comparatif par tranche d'âge et par sexe", ["Tranche d'âge", "Genre", reference, situation, "Écart", "Évolution"],
                   [(l["Tranche"], GENRES.get(l["Genre"], l["Genre"]), _f(l["Ref"]), _f(l["Nombre"]), _f(l["Ecart"]), _p(l["Evolution"])) for l in e["TranchesComparees"]],
@@ -104,6 +214,7 @@ def _effectifs(r, a):
     r.tableau("Zone de concentration par sexe et statut", ["Zone"] + [f"{s} {g}" for s in statuts for g in ("F", "M", "Total")] + ["Total"],
               [[z["Zone"]] + [_f(z[s][g]) for s in statuts for g in ("F", "M", "Total")] + [_f(z["Total"])] for z in e["ZoneStatut"]],
               total=[TOTAL] + [_f(sum(z[s][g] for z in e["ZoneStatut"])) for s in statuts for g in ("F", "M", "Total")] + [_f(e["Total"])])
+    r.graphique("Effectif par zone de concentration", graphiques.barres([z["Zone"] for z in e["ParZone"]], [z["Total"] for z in e["ParZone"]]))
     if e["ParZone"]:
         principales = e["ParZone"][:2]
         r.para(" ; ".join(f"{z['Zone']} : {_f(z['Total'])} bénéficiaires, {_p(z['Part'])} de l'effectif" for z in principales) + ".")
@@ -160,6 +271,7 @@ def _depenses(r, a):
     r.tableau("Dépenses mensuelles par collège", ["Mois"] + [c["Libelle"] for c in codes] + ["Dépenses", "%", "Actes"],
               [[m["Libelle"]] + [_f(m["ParCollege"].get(c["Code"], 0)) for c in codes] + [_f(m["Depenses"]), _p(m["Part"]), _f(m["Actes"])] for m in d["Mensuel"]],
               total=[TOTAL] + [_f(sum(m["ParCollege"].get(c["Code"], 0) for m in d["Mensuel"])) for c in codes] + [_f(total), _p(1), _f(actes)])
+    r.graphique("Évolution mensuelle des dépenses", graphiques.colonnes([m["Libelle"] for m in d["Mensuel"]], [m["Depenses"] for m in d["Mensuel"]], format_valeur=_m))
     r.para(f"Les dépenses de la période s'élèvent à {_f(total)} F pour {_f(actes)} actes.")
     r.titre("II.5. Répartition des dépenses par zone de concentration", 2)
     z = d["Zones"]
@@ -201,6 +313,7 @@ def _depenses(r, a):
               total=[TOTAL] + [_f(m["Depenses"]) for m in d["Mensuel"]] + [_f(total)])
     r.titre("II.11. Répartition par famille de prestation", 2)
     r.repartition("Dépenses par famille de prestation", "Famille de prestation", d["Familles"], total=True)
+    r.graphique("Répartition des dépenses par famille de prestation", graphiques.barres([f["Libelle"] for f in d["Familles"]], [f["Depenses"] for f in d["Familles"]], format_valeur=_m))
     if d["Familles"]:
         f = d["Familles"][0]
         r.para(f"{f['Libelle'].capitalize()} : premier poste de dépenses, {_p(f['Part'])} des dépenses pour {_p(f['PartActes'])} des actes.")
@@ -255,6 +368,9 @@ def _comparatif(r, a):
 
     r.titre("III.1. Comparatif général des dépenses", 2)
     t = tableau("Comparatif général des dépenses", c["Global"])
+    r.graphique("Comparatif mensuel des dépenses", graphiques.groupees([l["Libelle"].split(" ")[0] for l in c["Global"]["Mois"]],
+                                                                       [(p1, [l["DepensesRef"] for l in c["Global"]["Mois"]]),
+                                                                        (p2, [l["Depenses"] for l in c["Global"]["Mois"]])], format_valeur=_m))
     if t["DepensesRef"]:
         r.para(f"Les dépenses {'progressent' if t['Ecart'] >= 0 else 'reculent'} de {_p(abs(t['Evolution'] or 0))} ({_f(t['Ecart'])} F) et les actes "
                f"{'augmentent' if t['EcartActes'] >= 0 else 'diminuent'} de {_p(abs(t['EvolutionActes'] or 0))}.")
@@ -276,7 +392,7 @@ def _controles(r, a):
         r.para(k["Description"] + (f" Montant concerné : {_f(k['Montant'])} F." if k.get("Montant") else ""))
         r.tableau(k["Titre"], k["Colonnes"], [[_valeur(v) for v in ligne] for ligne in k["Lignes"][:LIGNES_CONTROLE]])
         if k["Nombre"] > LIGNES_CONTROLE:
-            r.para(f"{_f(k['Nombre'] - LIGNES_CONTROLE)} autres cas sont listés à l'écran, onglet Contrôles.", italique=True)
+            r.para(f"Les {LIGNES_CONTROLE} premiers cas sur {_f(k['Nombre'])} sont détaillés ; la liste complète est disponible sur demande.", italique=True)
         r.para(f"Action à mener : {k['Action']}")
     if not numero:
         r.para("Aucune incohérence relevée sur la période.", italique=True)
@@ -310,7 +426,8 @@ def _fonds(r, f, numero):
                   [(x["numero"], _d(x["date_appel"]), x["objet"], _f(x["montant"]), _f(x["verse"]), _f(x["reste"])) for x in f["Appels"]],
                   total=(TOTAL, "", "", _f(sum(x["montant"] for x in f["Appels"])), _f(sum(x["verse"] for x in f["Appels"])), _f(sum(x["reste"] for x in f["Appels"]))))
     if f["Alerte"]:
-        r.para(f"Le solde du fonds est sous le seuil d'alerte ; appel de fonds conseillé : {_f(f['AppelConseille'])} F.")
+        conseil = f"appel de fonds conseillé : {_f(f['AppelConseille'])} F" if f["AppelConseille"] else f"{_f(f['EnAttente'])} F appelés restent à verser"
+        r.para(f"Le solde du fonds est sous le seuil d'alerte de {_f(f['Seuil'])} F ; {conseil}.")
 
 
 def produire(idconvention, params):
@@ -318,14 +435,13 @@ def produire(idconvention, params):
     if not a["Synthese"]["Actes"] and not a["Synthese"]["Effectif"]:
         raise ErreurRafas("Aucune donnée sur cette période : importez d'abord l'effectif et les relevés du gestionnaire.")
     c = a["Convention"]
-    r = Rapport()
-    r.titre(f"SOCIÉTÉ {c['souscripteur'].upper()}", 0)
-    r.titre(f"RAPPORT D'ANALYSE DES DÉPENSES SANTÉ {a['Periode']['Au'][:4]}", 0)
-    r.para(f"Régime autofinancé d'assurance santé (RAFAS) - période : {a['Periode']['Libelle']}", centre=True)
-    r.para(f"Gestionnaire : {c['gestionnaire']}" + (f" - polices {c['polices']}" if c.get("polices") else ""), centre=True)
+    r = RapportRafas()
+    r.couverture([f"SOCIÉTÉ {c['souscripteur'].upper()}", "RAPPORT D'ANALYSE DES", f"DÉPENSES SANTÉ {a['Periode']['Au'][:4]}"],
+                 f"{_mois_long(a['Periode']['Du'])} - {_mois_long(a['Periode']['Au'])}",
+                 c["gestionnaire"] + (f" - polices {c['polices']}" if c.get("polices") else ""))
     colleges = [x["Libelle"] for x in a["Colleges"] if not a["Selection"] or x["Code"] in a["Selection"]]
     nb_mois = len(a["Periode"]["Mois"])
-    r.para(f"L'analyse porte sur la période de {a['Periode']['Libelle'].lower()}, soit {nb_mois} mois de clôture des relevés du gestionnaire, pour "
+    r.para(f"L'analyse du régime autofinancé d'assurance santé porte sur la période de {a['Periode']['Libelle'].lower()}, soit {nb_mois} mois de clôture des relevés du gestionnaire, pour "
            f"{', '.join(colleges) if colleges else 'tous les collèges'}. Elle examine la population sous plusieurs angles, analyse les dépenses et détecte les "
            "incohérences (âge, statut, doublons, prescriptions) afin de garantir la fiabilité des données du régime.")
     r.para("Source : effectifs et relevés de prestations du gestionnaire importés dans LE PHARE ; dépenses = montants remboursés ; âges au 31 décembre de "

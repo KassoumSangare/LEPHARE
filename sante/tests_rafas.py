@@ -9,9 +9,9 @@ from decimal import Decimal as D
 from django.test import SimpleTestCase
 from openpyxl import Workbook
 
-from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _date_saisie, _entier, alertes_fonds, budget, budget_ajuste, code_college, code_entite_facture, colleges_proposes, entite_college,
-                    entite_connue, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement, mois_entre, nom_police,
-                    numero_facture_appel, periode_proposee)
+from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _date_saisie, _entier, alertes_fonds, appel_conseille, budget, budget_ajuste, code_college, code_entite_facture,
+                    colleges_proposes, entite_college, entite_connue, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement,
+                    montants_fonds, mois_entre, nom_police, numero_facture_appel, periode_proposee)
 from .rafas_analyse import Contexte, analyser, tranche
 from .rafas_lecture import (ErreurRafas, categorie_depuis_college, lire_classeur, mois_cloture, proposer_college, repartir_sinistres,
                             situation_depuis_nom, zone_depuis_college)
@@ -331,7 +331,7 @@ class FacturesEtControlesDuFonds(SimpleTestCase):
         mensuel = [{"Libelle": f"mois {i}", "Depenses": d} for i, d in enumerate(EntitesEtHistoriqueDesAppels.DEPENSES.values())] + \
                   [{"Libelle": "", "Depenses": None}] * 4
         r = {"Solde": -19868204, "Depenses": 99868204, "Versements": 80000000, "HonorairesPreleves": {"GESTIONNAIRE": 0, "COURTIER": 0},
-             "Seuil": 2 * 99868204 / 8, "Rythme": 99868204 / 8, "Exercice": {"seuil_alerte_mois": D("2")}, "Budget": b, "Mensuel": mensuel,
+             "Seuil": 15000000, "Rythme": 99868204 / 8, "Budget": b, "Mensuel": mensuel,
              "Projection": 99868204 / 8 * 12, "Appels": []}
         r.update(valeurs)
         return r
@@ -348,6 +348,63 @@ class FacturesEtControlesDuFonds(SimpleTestCase):
 
     def test_seuil_et_consommation_elevee(self):
         petit = budget([{"code": "A", "cotisation": 100000, "familles": 1000}], D("8.5"), D("6.5"))  # enveloppe 85 000 000, 7 083 333 par mois
-        alertes = alertes_fonds(self.situation(Solde=15000000, Budget=petit), dt.date(2026, 10, 15))
+        alertes = alertes_fonds(self.situation(Solde=14999999, Budget=petit), dt.date(2026, 10, 15))
         self.assertEqual([(a["Code"], a["Niveau"]) for a in alertes], [("SEUIL", "attention"), ("MOIS_ELEVE", "attention"), ("PROJECTION", "attention")])
-        self.assertEqual(alertes_fonds(self.situation(Solde=30000000), dt.date(2026, 10, 15)), [])
+        self.assertEqual(alertes[0]["Texte"], "14 999 999 F disponibles, sous le seuil d'alerte de 15 000 000 F.")
+        self.assertEqual(alertes_fonds(self.situation(Solde=15000000), dt.date(2026, 10, 15)), [])
+
+
+class SeuilEtAppelDeFonds(SimpleTestCase):
+    """Règle de l'utilisateur du 2026-12-09 : « le fonds d'alerte pour un appel de fonds est de 15 000 000 F et l'appel de fonds est de
+    40 000 000 F » (migration production 0250)."""
+
+    def test_montants_de_l_exercice(self):
+        self.assertEqual(montants_fonds({}), (15000000, 40000000))  # avant la migration 0250
+        self.assertEqual(montants_fonds({"seuil_alerte_montant": D("15000000"), "montant_appel": D("40000000")}), (15000000, 40000000))
+        self.assertEqual(montants_fonds({"seuil_alerte_montant": D("20000000"), "montant_appel": D("50000000")}), (20000000, 50000000))
+        self.assertEqual(montants_fonds({"seuil_alerte_montant": 0, "montant_appel": 0}), (0, 0))
+
+    def test_appel_conseille(self):
+        self.assertEqual(appel_conseille(0, 0, 15000000, 40000000), 40000000)            # fonds vide : provision initiale
+        self.assertEqual(appel_conseille(15000000, 0, 15000000, 40000000), 0)            # au seuil : pas d'appel
+        self.assertEqual(appel_conseille(14999999, 0, 15000000, 40000000), 40000000)     # sous le seuil
+        self.assertEqual(appel_conseille(-19868204, 0, 15000000, 40000000), 40000000)    # 3e appel d'EXAT : -19,9 M + 40 M = 20,1 M
+        self.assertEqual(appel_conseille(-19868204, 40000000, 15000000, 40000000), 0)    # appel émis, pas encore versé
+        self.assertEqual(appel_conseille(-30000000, 0, 15000000, 40000000), 80000000)    # un appel ne suffit pas à repasser le seuil
+        self.assertEqual(appel_conseille(D("-19868204"), 0, 15000000, 40000000), 40000000)
+        self.assertEqual(appel_conseille(-250000, 0, 0, 0), 300000)                      # sans montant fixé : le manque arrondi
+        self.assertEqual(appel_conseille(10, 0, 0, 40000000), 0)
+
+
+class RapportWordAuModele(SimpleTestCase):
+    """Rapport Word au modèle OREOLE « RAPPORT COMPLET EXAT » : page de garde, sommaire en champ TOC, titres au plan, graphiques."""
+
+    def test_page_de_garde_sommaire_et_plan(self):
+        import zipfile
+        from unittest import mock
+
+        from .rafas_rapport import RapportRafas
+        with mock.patch("sante.rafas_rapport.valeur_parametre", side_effect=lambda cle, defaut=None: defaut):
+            r = RapportRafas()
+            r.couverture(["SOCIÉTÉ ESSAI", "RAPPORT D'ANALYSE DES", "DÉPENSES SANTÉ 2026"], "Février 2026 - Juin 2026", "GESTIONNAIRE")
+            r.titre("I. ANALYSE DES EFFECTIFS", 1)
+            r.titre("I.1. Description de la population", 2)
+            r.para("Texte.")
+            x = zipfile.ZipFile(io.BytesIO(r.octets())).read("word/document.xml").decode("utf-8")
+        self.assertIn("Pour OREOLE ASSURANCES", x)
+        self.assertIn("Yvette DA", x)
+        self.assertIn("SOMMAIRE", x)
+        self.assertIn(r'TOC \o "1-2"', x)
+        self.assertEqual(x.count("w:outlineLvl"), 2)
+        self.assertLess(x.index("SOMMAIRE"), x.index("TOC"))
+        self.assertLess(x.index("TOC"), x.index("Texte."))
+        self.assertEqual(x.count('w:fldCharType="begin"'), 1)
+        self.assertEqual(x.count('w:fldCharType="end"'), 1)
+
+    def test_colonnes_groupees(self):
+        from .consommations_graphiques import groupees
+        image = groupees(["Assuré", "Conjoint(e)", "Enfant"], [("2025", [1051, 560, 1307]), ("2026", [1087, 595, 1380])])
+        self.assertEqual(image[1:4], b"PNG")
+        self.assertIsNone(groupees([], [("2025", [])]))
+        self.assertIsNone(groupees(["Assuré"], [("2025", [0])]))
+

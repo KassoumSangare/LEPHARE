@@ -7,7 +7,7 @@ import { useToast } from '../../../context/ToastContext';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import Modal from '../../../components/common/Modal';
 import { RechercheClient } from '../../../components/common/RechercheClient';
-import { Champ, EditeurColleges, budgetColleges, dateFr, entier, francs, libelleRang, nombre, periode, taux } from './rafasCommun';
+import { Champ, ChampMontant, EditeurColleges, budgetColleges, dateFr, entier, francs, libelleRang, montantsFonds, nombre, periode, taux } from './rafasCommun';
 
 /* =========================================================================
    RAFAS : création d'une convention (demande du 2026-11-10 : « il y a des valeurs qui n'ont pas besoin d'être saisies, propose mieux »).
@@ -47,8 +47,9 @@ const Conditions = ({ c, setC, e, setE, source }) => {
     `${taux(c.taux_soins)} soins externes, ${taux(c.taux_hospitalisation)} hospitalisation`,
     `honoraires ${taux(e.taux_honoraires)}, commission ${taux(e.taux_commission)}`,
     `famille ${c.composition_famille}`, `âges ${c.age_adulte} ans, enfants ${c.age_enfant} ans, étudiants ${c.age_etudiant} ans`,
-    `préavis ${c.preavis_mois} mois`, `provision ${e.mois_provision} mois, alerte ${e.seuil_alerte_mois} mois`,
+    `préavis ${c.preavis_mois} mois`, `alerte du fonds ${francs(montantsFonds(e).seuil)}, appel de fonds ${francs(montantsFonds(e).appel)}`,
   ];
+  const montant = (cle) => (v) => setE((x) => ({ ...x, [cle]: v }));
   return (
     <div className={`rafas-conditions${ouvert ? ' ouvert' : ''}`}>
       <button type="button" className="rafas-conditions-tete" onClick={() => setOuvert((o) => !o)} aria-expanded={ouvert}>
@@ -68,8 +69,8 @@ const Conditions = ({ c, setC, e, setE, source }) => {
             <Champ libelle="Territoire"><input className="form-control" value={c.territoire || ''} onChange={tx('territoire', setC)} /></Champ>
             <Champ libelle="Honoraires du gestionnaire (%)"><input className="form-control rafas-nombre" value={e.taux_honoraires ?? ''} onChange={nb('taux_honoraires', setE)} /></Champ>
             <Champ libelle="Commission du cabinet (%)" aide="Chiffre d'affaires du cabinet."><input className="form-control rafas-nombre" value={e.taux_commission ?? ''} onChange={nb('taux_commission', setE)} /></Champ>
-            <Champ libelle="Provision demandée (mois de dépenses)"><input className="form-control rafas-nombre" value={e.mois_provision ?? ''} onChange={nb('mois_provision', setE)} /></Champ>
-            <Champ libelle="Alerte du fonds (mois de dépenses)"><input className="form-control rafas-nombre" value={e.seuil_alerte_mois ?? ''} onChange={nb('seuil_alerte_mois', setE)} /></Champ>
+            <Champ libelle="Seuil d'alerte du fonds (F)"><ChampMontant valeur={montantsFonds(e).seuil} vide={0} onChange={montant('seuil_alerte_montant')} /></Champ>
+            <Champ libelle="Montant d'un appel de fonds (F)"><ChampMontant valeur={montantsFonds(e).appel} vide={0} onChange={montant('montant_appel')} /></Champ>
             <Champ libelle="Composition de la famille"><input className="form-control" value={c.composition_famille || ''} onChange={tx('composition_famille', setC)} /></Champ>
             <Champ libelle="Enfants au plus"><input className="form-control rafas-nombre" value={c.enfants_max ?? ''} onChange={nb('enfants_max', setC)} /></Champ>
             <Champ libelle="Âge limite des adultes"><input className="form-control rafas-nombre" value={c.age_adulte ?? ''} onChange={nb('age_adulte', setC)} /></Champ>

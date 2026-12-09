@@ -251,7 +251,8 @@ export const ColonnesSignees = ({ points, format = francs, hauteur = 230, titreB
   const ep = Math.max(6, Math.min(24, bande * 0.56));
   const y = (v) => M.haut + ((haut - (Number(v) || 0)) / Math.max(haut - bas, 1)) * H;
   const cx = (i) => M.gauche + bande * i + bande / 2;
-  const sauter = bande < 38 ? 2 : 1;
+  // Un mois sur deux (ou sur trois) quand les libellés « Févr. 26 » ne tiennent plus côte à côte
+  const sauter = bande < 28 ? 3 : bande < 54 ? 2 : 1;
   const dernier = points.reduce((d, p, i) => (!p.futur && !vide(p.valeur) ? i : d), -1);
   const p = actif === null ? null : points[actif];
   return (
@@ -306,10 +307,11 @@ export const Courbes = ({ etiquettes, series, format = francs, hauteur = 260, li
   const y = (v) => M.haut + H - (Math.max(0, Number(v) || 0) / haut) * H;
   const trace = (valeurs) => valeurs.reduce((d, v, i) => (vide(v) ? d : `${d}${d && !vide(valeurs[i - 1]) ? 'L' : 'M'}${x(i).toFixed(1)},${y(v).toFixed(1)}`), '');
   const sauter = L / n < 40 ? 2 : 1;
-  // Libellés de fin (valeur et nom) : un libellé trop proche d'un autre au même mois est omis, la légende et la bulle le portent
+  // Libellés de fin (valeur et nom) : un libellé trop proche d'un autre au même mois est omis, la légende et la bulle le portent ;
+  // un libellé proche de zéro remonte au-dessus de l'axe pour ne pas chevaucher les mois
   const fins = series.map((s) => {
     const i = s.valeurs.length - 1 - [...s.valeurs].reverse().findIndex((v) => !vide(v));
-    return i >= 0 && i < s.valeurs.length ? { s, i, y: y(s.valeurs[i]) + (s.decalageFin || 0) } : null;
+    return i >= 0 && i < s.valeurs.length ? { s, i, y: Math.min(y(s.valeurs[i]) + (s.decalageFin || 0), M.haut + H - 20) } : null;
   }).filter(Boolean);
   const finsAffichees = [];
   fins.forEach((f) => { if (finsAffichees.every((g) => g.i !== f.i || Math.abs(g.y - f.y) >= 28)) finsAffichees.push(f); });

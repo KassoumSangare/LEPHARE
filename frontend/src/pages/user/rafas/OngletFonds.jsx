@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  Ban, Banknote, Building2, Check, Coins, HandCoins, Loader2, Plus, Printer, ReceiptText, ShieldCheck, Trash2, TrendingUp, Undo2, UserMinus, UserPlus, Wallet,
+  Ban, Banknote, Building2, Check, CircleAlert, Coins, HandCoins, LineChart, Loader2, Plus, Printer, ReceiptText, ShieldCheck, Trash2, TrendingUp, Undo2, UserMinus,
+  UserPlus, Users, Wallet,
 } from 'lucide-react';
 import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
@@ -11,7 +12,8 @@ import { imprimerAppel, imprimerFacture, imprimerMouvement } from '../../../util
 import Modal from '../../../components/common/Modal';
 import { Cadre, ColonnesSignees, Courbes, Jauge } from '../sante/consommations/graphiques';
 import {
-  Badge, Carte, Champ, ChampMontant, Constats, Tableau, Tuile, dateFr, entier, francs, francsCourts, libelleRang, moisFr, pct, periode, taux as tauxFr,
+  Badge, Carte, Champ, ChampMontant, Constats, Sommaire, Tableau, Tuile, dateFr, entier, francs, francsCourts, libelleRang, moisFr, pct, periode, seuilFonds,
+  taux as tauxFr,
 } from './rafasCommun';
 
 /* Fonds du régime d'un exercice : budget (familles de la convention et effectif du gestionnaire), dépenses remboursées, appels de fonds et
@@ -42,6 +44,12 @@ const libelleSinistres = (debut, fin) => {
   return `Sinistres de ${MOIS[m1 - 1]}${a1 === a2 ? '' : ` ${a1}`} à ${MOIS[m2 - 1]} ${a2}`;
 };
 const baseConnue = (x) => Boolean(x?.base && x.base.Depenses !== undefined);
+// Seuil d'alerte en francs (règle du 2026-12-09 : 15 000 000 F, appel de 40 000 000 F) ; groupe : entités sous leur propre seuil
+const texteSeuil = (fonds) => {
+  const sous = (fonds.ParEntite || []).filter((e) => e.Alerte);
+  if (sous.length) return `Sous le seuil d'alerte : ${sous.map((e) => `${e.Entite}, ${francs(e.Solde)} disponibles pour un seuil de ${francs(e.Seuil)}`).join(' ; ')}.`;
+  return `${francs(fonds.Solde)} disponibles, sous le seuil d'alerte de ${seuilFonds(fonds)} ; un appel de fonds est de ${francs(fonds.MontantAppel)}.`;
+};
 // Migration 0249 appliquée : numéro de facture des appels, annulation avec motif, honoraires prélevés ou non sur la provision
 const avecAnnulation = (fonds) => Boolean(fonds && fonds.ProchainesFactures);
 const memeEntite = (a, b) => String(a || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim() === String(b || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
@@ -596,9 +604,21 @@ const OngletFonds = ({ id, convention, onModifie }) => {
       </div>
     ) },
   ];
+  const mouvementsActifs = (fonds.Mouvements || []).filter((m) => !m.Annule).length;
+  const provisionVisible = historique.length > 0 && (fonds.Appels.length > 0 || fonds.Depenses > 0);
+  const sections = [
+    { id: 'fonds-solde', libelle: 'Solde et budget', icone: Wallet },
+    ...(alertes.length ? [{ id: 'fonds-controles', libelle: 'Contrôles', icone: CircleAlert, compte: alertes.length, ton: alertes.some((a) => a.Niveau === 'critique') ? 'critique' : 'attention' }] : []),
+    ...(fonds.ParEntite ? [{ id: 'fonds-entites', libelle: 'Par entité', icone: Building2, compte: fonds.ParEntite.length }] : []),
+    { id: 'fonds-historique', libelle: 'Historique', icone: LineChart },
+    { id: 'fonds-colleges', libelle: 'Collèges', icone: Users, compte: fonds.Colleges.length },
+    { id: 'fonds-mouvements', libelle: 'Incorporations et retraits', icone: UserPlus, compte: mouvementsActifs },
+    { id: 'fonds-appels', libelle: 'Appels et versements', icone: HandCoins, compte: appels.length },
+    { id: 'fonds-factures', libelle: 'Commission et honoraires', icone: ReceiptText, compte: factures('COURTIER').length + factures('GESTIONNAIRE').length },
+  ];
   return (
     <div className="cs-pile">
-      <div className="glass-panel cs-filtres">
+      <div className="glass-panel cs-filtres rafas-filtres-statiques">
         <label className="cs-filtre large">
           <span>Exercice</span>
           <select className="form-control" value={String(ex.idexercice)} onChange={(e) => { setEntite(''); setDu(''); setAu(''); setExercice(e.target.value); }}>
@@ -636,8 +656,9 @@ const OngletFonds = ({ id, convention, onModifie }) => {
         )}
         <p className="cs-filtres-note">{`Échéance le ${dateFr(fonds.Echeance)} ; préavis de dénonciation avant le ${dateFr(fonds.Preavis)}.`}</p>
       </div>
+      <Sommaire sections={sections} />
 
-      <div className="cs-une">
+      <div className="cs-une rafas-ancre" id="fonds-solde">
         <Carte className={`cs-heros rafas-solde ${fonds.Solde < 0 ? 'negatif' : ''}`}>
           <div className="cs-heros-libelle">{`Solde du fonds${fonds.Entite ? `, ${fonds.Entite}` : ''}`}</div>
           <div className={`cs-heros-valeur${fonds.Solde < 0 ? ' rafas-negatif' : ''}`}>{francsCourts(fonds.Solde)}</div>
@@ -647,11 +668,11 @@ const OngletFonds = ({ id, convention, onModifie }) => {
               <Wallet size={18} aria-hidden="true" />
               <div>
                 <strong>{!fonds.AppelConseille && fonds.EnAttente > 0 ? `${francs(fonds.EnAttente)} appelés restent à verser` : `Appel de fonds conseillé : ${francs(fonds.AppelConseille)}`}</strong>
-                <p>{fonds.Seuil ? `Le solde est sous le seuil d'alerte de ${francs(fonds.Seuil)} (${ex.seuil_alerte_mois} mois de dépenses au rythme moyen de ${francs(fonds.Rythme)}).` : 'Des dépenses sont remboursées sans versement du souscripteur sur cet exercice.'}</p>
+                <p>{texteSeuil(fonds)}</p>
               </div>
               {peut && <button type="button" className="btn btn-primary rafas-bouton" onClick={() => setFenetre({ type: 'appel' })}><HandCoins size={15} /> Préparer l'appel</button>}
             </div>
-          ) : <Badge ton="bon">Fonds suffisant au rythme actuel</Badge>}
+          ) : <Badge ton="bon">{`Fonds au-dessus du seuil d'alerte de ${seuilFonds(fonds)}`}</Badge>}
           {fonds.BesoinEcheance !== null && <p className="cs-note">{`Besoin estimé jusqu'à l'échéance : ${francs(fonds.BesoinEcheance)} (${fonds.MoisRestants} mois de dépenses au rythme moyen et honoraires restant dus).`}</p>}
           {report && report.Solde !== 0 && (
             <p className="cs-note">{`Exercice précédent, ${periode(report.Exercice)} : solde ${francs(report.Solde)}${report.Solde < 0 ? ', dépassement à reporter à nouveau' : ''}.`}</p>
@@ -686,13 +707,13 @@ const OngletFonds = ({ id, convention, onModifie }) => {
       </Carte>
 
       {alertes.length > 0 && (
-        <Carte titre="Contrôles du fonds" sousTitre="Dépassement, seuil d'alerte, consommation élevée et appels non versés : signalés, la convention ajuste la provision aux dépenses réelles.">
+        <Carte id="fonds-controles" className="rafas-ancre" titre="Contrôles du fonds" sousTitre="Dépassement, seuil d'alerte, consommation élevée et appels non versés : signalés, la convention ajuste la provision aux dépenses réelles.">
           <Constats constats={alertes.map((a) => ({ Ton: a.Niveau, Titre: a.Titre, Texte: a.Texte }))} />
         </Carte>
       )}
 
       {fonds.ParEntite && (
-        <Carte titre="Fonds par entité" sousTitre="Consommation, provision appelée et reçue de chaque entité du groupe ; une ligne ouvre le fonds de l'entité.">
+        <Carte id="fonds-entites" className="rafas-ancre" titre="Fonds par entité" sousTitre="Consommation, provision appelée et reçue de chaque entité du groupe ; une ligne ouvre le fonds de l'entité.">
           <Tableau colonnes={colonnesEntites} lignes={fonds.ParEntite} cle={(e) => e.Entite} onLigne={(e) => setEntite(e.Entite)}
             pied={{ ...fonds, Entite: 'Ensemble',
               FamillesApresMouvements: fonds.Colleges.reduce((s, c) => s + (c.FamillesApresMouvements || 0), 0),
@@ -704,7 +725,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
         </Carte>
       )}
 
-      <Carte titre={`Historique des appels de fonds${fonds.Entite ? `, ${fonds.Entite}` : ''}`}
+      <Carte id="fonds-historique" className="rafas-ancre" titre={`Historique des appels de fonds${fonds.Entite ? `, ${fonds.Entite}` : ''}`}
         sousTitre="Provision appelée et reçue face aux dépenses remboursées, mois par mois ; un point marque chaque appel de fonds.">
         {fonds.Appels.length || fonds.Depenses ? (
           <Cadre legende={[{ libelle: 'Dépenses remboursées cumulées', couleur: 'var(--cs-viz-1)', forme: 'ligne' }, { libelle: 'Appels de fonds cumulés', couleur: 'var(--cs-viz-2)', forme: 'ligne' },
@@ -730,24 +751,23 @@ const OngletFonds = ({ id, convention, onModifie }) => {
         ) : <p className="cs-vide">Aucun appel de fonds ni aucune dépense sur cet exercice.</p>}
       </Carte>
 
-      {historique.length > 0 && (fonds.Appels.length > 0 || fonds.Depenses > 0) && (
-        <Carte titre={`Provision disponible, mois par mois${fonds.Entite ? `, ${fonds.Entite}` : ''}`}
-          sousTitre="Versements cumulés moins dépenses cumulées et honoraires prélevés, en fin de mois ; sous zéro, les dépenses dépassent les fonds reçus.">
-          <Cadre legende={[{ libelle: 'Provision disponible', couleur: 'var(--cs-viz-1)', forme: 'barre' }, { libelle: 'Dépassement', couleur: 'var(--cs-statut-critique)', forme: 'barre' }]}
-            tableau={{ entetes: ['Mois', 'Versé cumulé', 'Dépenses cumulées', 'Honoraires prélevés', 'Provision disponible'],
-              lignes: historique.map((m) => [m.Libelle, francs(m.Verse), francs(m.Depenses), francs(m.HonorairesRegles), francs(m.Provision)]) }}>
-            <ColonnesSignees libelleAria="Provision disponible en fin de mois"
-              points={mois.map((m) => ({ cle: m.Mois, libelle: m.Libelle, libelleCourt: m.LibelleCourt, valeur: m.Provision, futur: m.Appele === null }))}
-              lignesBulle={(p) => {
-                const m = mois.find((x) => x.Mois === p.cle);
-                return [{ libelle: 'Provision disponible', valeur: francs(m.Provision), couleur: m.Provision < 0 ? 'var(--cs-statut-critique)' : 'var(--cs-viz-1)' },
-                  { libelle: 'Versé cumulé', valeur: francs(m.Verse) }, { libelle: 'Dépenses cumulées', valeur: francs(m.Depenses) }];
-              }} />
-          </Cadre>
-        </Carte>
-      )}
-
-      <div className="cs-deux">
+      <div className={provisionVisible ? 'cs-deux' : 'cs-pile'}>
+        {provisionVisible && (
+          <Carte titre={`Provision disponible, mois par mois${fonds.Entite ? `, ${fonds.Entite}` : ''}`}
+            sousTitre="Versements cumulés moins dépenses cumulées et honoraires prélevés, en fin de mois ; sous zéro, les dépenses dépassent les fonds reçus.">
+            <Cadre legende={[{ libelle: 'Provision disponible', couleur: 'var(--cs-viz-1)', forme: 'barre' }, { libelle: 'Dépassement', couleur: 'var(--cs-statut-critique)', forme: 'barre' }]}
+              tableau={{ entetes: ['Mois', 'Versé cumulé', 'Dépenses cumulées', 'Honoraires prélevés', 'Provision disponible'],
+                lignes: historique.map((m) => [m.Libelle, francs(m.Verse), francs(m.Depenses), francs(m.HonorairesRegles), francs(m.Provision)]) }}>
+              <ColonnesSignees libelleAria="Provision disponible en fin de mois"
+                points={mois.map((m) => ({ cle: m.Mois, libelle: m.Libelle, libelleCourt: m.LibelleCourt, valeur: m.Provision, futur: m.Appele === null }))}
+                lignesBulle={(p) => {
+                  const m = mois.find((x) => x.Mois === p.cle);
+                  return [{ libelle: 'Provision disponible', valeur: francs(m.Provision), couleur: m.Provision < 0 ? 'var(--cs-statut-critique)' : 'var(--cs-viz-1)' },
+                    { libelle: 'Versé cumulé', valeur: francs(m.Verse) }, { libelle: 'Dépenses cumulées', valeur: francs(m.Depenses) }];
+                }} />
+              </Cadre>
+          </Carte>
+        )}
         <Carte titre="Dépenses cumulées et enveloppe" sousTitre="Dépenses remboursées cumulées mois par mois, face à l'enveloppe des sinistres répartie sur l'exercice.">
           <Cadre legende={[{ libelle: 'Dépenses cumulées', couleur: 'var(--cs-viz-1)', forme: 'ligne' }, { libelle: 'Enveloppe au prorata', couleur: 'var(--cs-attenue)', forme: 'repere' }]}
             tableau={{ entetes: ['Mois', 'Dépenses', 'Cumul', 'Enveloppe au prorata'], lignes: serie.map((m) => [m.Libelle, francs(m.Depenses), francs(m.Cumul), francs(m.Prorata)]) }}>
@@ -756,23 +776,23 @@ const OngletFonds = ({ id, convention, onModifie }) => {
                 { cle: 'prorata', libelle: 'Enveloppe au prorata', valeurs: serie.map((m) => m.Prorata), couleur: 'var(--cs-attenue)', style: 'repere', libelleFin: 'enveloppe' }]} />
           </Cadre>
         </Carte>
-        <Carte titre="Cotisations par collège" sousTitre="Familles de la convention et familles de l'effectif du gestionnaire (adhérents distincts, sortis exclus).">
-          <Tableau compact colonnes={[
-            { cle: 'Libelle', libelle: 'Collège' },
-            { cle: 'Cotisation', libelle: 'Par famille', nombre: true, rendu: (c) => francs(c.Cotisation) },
-            { cle: 'Familles', libelle: 'Familles : convention', nombre: true },
-            ...(actifs.length ? [{ cle: 'FamillesApresMouvements', libelle: 'après mouvements', nombre: true }] : []),
-            { cle: 'FamillesReelles', libelle: 'effectif', nombre: true, rendu: (c) => (c.FamillesReelles === null ? '-' : entier(c.FamillesReelles)) },
-            { cle: 'Budget', libelle: 'Cotisations', nombre: true, rendu: (c) => francs(reel && c.BudgetReel !== null ? c.BudgetReel : c.Budget + ajustement(c.Code)) },
-          ]} lignes={fonds.Colleges}
-            pied={{ Libelle: 'Total', Familles: fonds.Colleges.reduce((s, c) => s + c.Familles, 0),
-              FamillesApresMouvements: fonds.Colleges.reduce((s, c) => s + (c.FamillesApresMouvements || 0), 0),
-              FamillesReelles: fonds.BudgetReel ? fonds.Colleges.reduce((s, c) => s + (c.FamillesReelles || 0), 0) : null, Cotisation: null, Budget: budget.Cotisations, BudgetReel: budget.Cotisations, Code: '' }} />
-          {fonds.FamillesNonRattachees > 0 && <p className="cs-note">{`${entier(fonds.FamillesNonRattachees)} familles de l'effectif relèvent de collèges du gestionnaire non rattachés : onglet Fichiers du gestionnaire.`}</p>}
-        </Carte>
       </div>
+      <Carte id="fonds-colleges" className="rafas-ancre" titre="Cotisations par collège" sousTitre="Familles de la convention et familles de l'effectif du gestionnaire (adhérents distincts, sortis exclus).">
+        <Tableau compact colonnes={[
+          { cle: 'Libelle', libelle: 'Collège' },
+          { cle: 'Cotisation', libelle: 'Par famille', nombre: true, rendu: (c) => francs(c.Cotisation) },
+          { cle: 'Familles', libelle: 'Familles de la convention', nombre: true },
+          ...(actifs.length ? [{ cle: 'FamillesApresMouvements', libelle: 'Après mouvements', nombre: true }] : []),
+          { cle: 'FamillesReelles', libelle: 'Effectif du gestionnaire', nombre: true, rendu: (c) => (c.FamillesReelles === null ? '-' : entier(c.FamillesReelles)) },
+          { cle: 'Budget', libelle: 'Cotisations', nombre: true, rendu: (c) => francs(reel && c.BudgetReel !== null ? c.BudgetReel : c.Budget + ajustement(c.Code)) },
+        ]} lignes={fonds.Colleges}
+          pied={{ Libelle: 'Total', Familles: fonds.Colleges.reduce((s, c) => s + c.Familles, 0),
+            FamillesApresMouvements: fonds.Colleges.reduce((s, c) => s + (c.FamillesApresMouvements || 0), 0),
+            FamillesReelles: fonds.BudgetReel ? fonds.Colleges.reduce((s, c) => s + (c.FamillesReelles || 0), 0) : null, Cotisation: null, Budget: budget.Cotisations, BudgetReel: budget.Cotisations, Code: '' }} />
+        {fonds.FamillesNonRattachees > 0 && <p className="cs-note">{`${entier(fonds.FamillesNonRattachees)} familles de l'effectif relèvent de collèges du gestionnaire non rattachés : onglet Fichiers du gestionnaire.`}</p>}
+      </Carte>
 
-      <Carte titre="Incorporations et retraits" sousTitre="Familles entrées dans un collège ou sorties en cours d'exercice : elles ajustent les cotisations, les honoraires et la commission."
+      <Carte id="fonds-mouvements" className="rafas-ancre" titre="Incorporations et retraits" sousTitre="Familles entrées dans un collège ou sorties en cours d'exercice : elles ajustent les cotisations, les honoraires et la commission."
         actions={peut && fonds.Colleges.length > 0 && <>
           <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setFenetre({ type: 'mouvement', nature: 'RETRAIT' })}><UserMinus size={15} /> Retirer des familles</button>
           <button type="button" className="btn btn-primary rafas-bouton" onClick={() => setFenetre({ type: 'mouvement', nature: 'INCORPORATION' })}><UserPlus size={15} /> Incorporer des familles</button>
@@ -806,7 +826,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
         ]} lignes={fonds.Mouvements || []} />
       </Carte>
 
-      <Carte titre="Appels de fonds et versements" sousTitre="La provision demandée au souscripteur en début d'année, puis ajustée selon les dépenses."
+      <Carte id="fonds-appels" className="rafas-ancre" titre="Appels de fonds et versements" sousTitre="La provision demandée au souscripteur en début d'année, puis ajustée selon les dépenses."
         actions={peut && <>
           <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setFenetre({ type: 'versement' })}><Banknote size={15} /> Versement reçu</button>
           <button type="button" className="btn btn-primary rafas-bouton" onClick={() => setFenetre({ type: 'appel' })}><Plus size={15} /> Appel de fonds</button>
@@ -878,7 +898,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
         )}
       </Carte>
 
-      <div className="cs-deux">
+      <div className="cs-deux rafas-ancre" id="fonds-factures">
         <Carte titre={`Commission du cabinet, ${tauxFr(ex.taux_commission)}`} sousTitre="Chiffre d'affaires : comptée au tableau de bord de la direction à la date d'émission, perçue à la date de règlement."
           actions={peut && <button type="button" className="btn btn-primary rafas-bouton" onClick={() => setFenetre({ type: 'facture', beneficiaire: 'COURTIER' })}><ReceiptText size={15} /> Facturer</button>}>
           <Tableau vide="Aucune facture de commission sur cet exercice." colonnes={colonnesFactures} lignes={factures('COURTIER')} />

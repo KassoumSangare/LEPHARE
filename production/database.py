@@ -225,6 +225,42 @@ def verifier_categorie_police(cursor, id_devis):
         )
 
 
+def verifier_ia_tarifee(cursor, id_devis):
+    """Individuelle Accidents : en-tête resté à 0 F alors que les assurés ont une prime (devis de renouvellement jamais enregistré à
+    l'écran) : il est tarifé avant la confirmation, au tarif MINENE pour une IA MINENE, sinon depuis ses lignes comme à
+    l'enregistrement de l'écran (sp_finalisation_devis). Un devis IA à 0 F est refusé : il donnerait un contrat et une quittance à 0 F."""
+    cursor.execute(
+        """SELECT d.idproduit, COALESCE(d.primettc, 0), d.numerodevis, d.idclient, COALESCE(d.idassure, d.idclient), COALESCE(d.flotte, FALSE),
+                  (SELECT COALESCE(SUM(x.primenette), 0) FROM stddevisdetail x WHERE x.iddevis = d.iddevis),
+                  (SELECT COUNT(*) FROM stddevisdetail x WHERE x.iddevis = d.iddevis), a.codeavenant
+           FROM stddevis d LEFT JOIN stdavenant a ON a.idavenant = d.idavenant WHERE d.iddevis = %s""",
+        [id_devis],
+    )
+    ligne = cursor.fetchone()
+    if not ligne or ligne[0] != 2 or ligne[1] > 0:
+        return
+    _produit, _ttc, numero, id_client, id_assure, flotte, primes_lignes, lignes, acte = ligne
+    if not lignes and acte == "INC":
+        return  # refusé avec son propre message (verifier_incorporation_non_vide)
+    from .minene_package import tarifer_ia_seule
+
+    # IA MINENE : tarif du package (forfait par adhérent de la police Santé), la finalisation pouvant multiplier deux fois
+    if tarifer_ia_seule(cursor, id_devis):
+        cursor.execute("SELECT COALESCE(primettc, 0) FROM stddevis WHERE iddevis = %s", [id_devis])
+        if cursor.fetchone()[0] > 0:
+            return
+    elif primes_lignes > 0:
+        cursor.execute("CALL sp_finalisation_devis(%s, %s, %s, %s, %s)", [id_devis, id_client, id_assure, flotte, ""])
+        cursor.fetchone()
+        cursor.execute("SELECT COALESCE(primettc, 0) FROM stddevis WHERE iddevis = %s", [id_devis])
+        if cursor.fetchone()[0] > 0:
+            return
+    raise ValueError(
+        f"Le devis IA {(numero or '').strip()} est à 0 F : ouvrez-le à l'écran Individuelle Accidents et enregistrez-le pour "
+        "calculer ses primes, puis confirmez-le."
+    )
+
+
 def save_contract(input_data):
     sql_output = None
     error_occured = False
@@ -240,6 +276,7 @@ def save_contract(input_data):
             with connection.cursor() as cursor:
                 verifier_categorie_police(cursor, IdDevis)
                 verifier_incorporation_non_vide(cursor, IdDevis)
+                verifier_ia_tarifee(cursor, IdDevis)
                 # Retraite complémentaire : pas de mois confirmé sans son état des cotisations
                 from .vie_retraite import verifier_etat_avant_confirmation
 

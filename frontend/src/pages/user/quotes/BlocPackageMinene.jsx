@@ -19,7 +19,8 @@ export const redirigerSiMinene = (idDevis, navigate) => {
 /* =========================================================================
    Package MINENE d'un devis (production/minene_package.py), comme le package Oreole Santé : la Santé, l'Individuelle
    Accidents et la RC chef de famille, créées ensemble à l'enregistrement du devis Santé, émises ensemble à la
-   confirmation de l'un des trois devis et réglées en une fois à la caisse. Affiché sur l'écran de saisie Santé et sur
+   confirmation de l'un des trois devis (sauf une IA liée à la police Santé, renouvellement compris, confirmée seule
+   depuis le 2026-12-09) et réglées en une fois à la caisse. Affiché sur l'écran de saisie Santé et sur
    la fiche d'un devis Santé, IA ou RC MINENE.
    ========================================================================= */
 const PRODUITS = [
@@ -48,7 +49,7 @@ export default function BlocPackageMinene({ donnees, style }) {
       <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)', margin: '0.25rem 0 0.8rem' }}>
         {donnees.Confirme
           ? 'Polices émises ensemble ; elles se règlent en une fois à la caisse.'
-          : `L'IA et la RC cochées suivent la Santé à chaque enregistrement (${adherents} adhérent${adherents > 1 ? 's' : ''}). Confirmer l'un des devis émet toutes les polices du package ensemble ; un seul règlement à la caisse.`}
+          : `L'IA et la RC cochées suivent la Santé à chaque enregistrement (${adherents} adhérent${adherents > 1 ? 's' : ''}). Confirmer le devis Santé émet toutes les polices du package ensemble ; l'IA d'un renouvellement peut aussi se confirmer seule. Un seul règlement à la caisse.`}
       </div>
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.6rem' }}>
         {PRODUITS.map(([cle, libelle, Icone, couleur]) => {

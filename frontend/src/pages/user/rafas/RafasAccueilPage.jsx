@@ -45,7 +45,7 @@ const CarteConvention = ({ ligne, onOuvrir }) => {
       <div className="rafas-convention-badges">
         {c.statut === 'RESILIEE' ? <Badge ton="neutre">Résiliée</Badge> : <Badge ton="bon" icone={ShieldCheck}>En vigueur</Badge>}
         <Echeance fonds={f} />
-        {f?.Alerte && <Badge ton="critique" icone={Wallet}>Appel de fonds conseillé</Badge>}
+        {f?.Alerte && <Badge ton="critique" icone={Wallet}>{f.AppelConseille ? 'Appel de fonds conseillé' : 'Appel de fonds à encaisser'}</Badge>}
       </div>
       {ligne.Exercice && <p className="rafas-convention-periode">{libelleRang(ligne.Exercice.rang)} {periode(ligne.Exercice)}</p>}
       {f ? (
@@ -80,7 +80,9 @@ const RafasAccueilPage = () => {
     rafasApi.conventions().then((d) => { setDonnees(d); setErreur(''); }).catch((err) => { setErreur(messageErreurApi(err)); toastError(messageErreurApi(err)); });
   }, [toastError]);
   useEffect(() => { charger(); }, [charger]);
-  const conventions = donnees?.Conventions || [];
+  // Fonds à réapprovisionner en tête du portefeuille, puis l'ordre du serveur
+  const conventions = useMemo(() => [...(donnees?.Conventions || [])].sort((a, b) => Number(Boolean(b.Fonds?.Alerte)) - Number(Boolean(a.Fonds?.Alerte))), [donnees]);
+  const decouverte = Boolean(donnees) && conventions.length === 0;
   const totaux = useMemo(() => conventions.reduce((t, l) => ({
     beneficiaires: t.beneficiaires + (l.Beneficiaires || 0),
     cotisations: t.cotisations + ((l.Fonds?.BudgetReel || l.Fonds?.Budget)?.Cotisations || 0),
@@ -97,22 +99,26 @@ const RafasAccueilPage = () => {
             <Plus size={16} /> Nouvelle convention
           </button>
         )}>
-        <p>L'entreprise finance elle-même les soins de son personnel : le gestionnaire traite et paie les prestations, le cabinet conseille, suit le fonds
-          alimenté par les appels de fonds et analyse les dépenses. La commission de courtage sur les cotisations entre dans le chiffre d'affaires.</p>
+        {decouverte && (
+          <p>L'entreprise finance elle-même les soins de son personnel : le gestionnaire traite et paie les prestations, le cabinet conseille, suit le fonds
+            alimenté par les appels de fonds et analyse les dépenses. La commission de courtage sur les cotisations entre dans le chiffre d'affaires.</p>
+        )}
       </Entete>
 
-      <ol className="rafas-parcours">
-        {[
-          { icone: ShieldCheck, titre: 'Convention et collèges', texte: 'Période, cotisation par famille de chaque collège, barème, honoraires du gestionnaire et commission du cabinet.' },
-          { icone: HandCoins, titre: 'Fonds du régime', texte: "Appels de fonds au souscripteur, versements, dépenses remboursées et solde ; facture de commission." },
-          { icone: FileSpreadsheet, titre: 'Fichiers du gestionnaire', texte: "Effectifs et relevés de prestations : analyse de la période, contrôles des incohérences, rapport Word." },
-        ].map((x, i) => (
-          <li key={x.titre} className="rafas-parcours-etape">
-            <span className="rafas-parcours-icone" aria-hidden="true"><x.icone size={18} /></span>
-            <div><span className="rafas-parcours-rang">{`Étape ${i + 1}`}</span><strong>{x.titre}</strong><p>{x.texte}</p></div>
-          </li>
-        ))}
-      </ol>
+      {decouverte && (
+        <ol className="rafas-parcours">
+          {[
+            { icone: ShieldCheck, titre: 'Convention et collèges', texte: 'Période, cotisation par famille de chaque collège, barème, honoraires du gestionnaire et commission du cabinet.' },
+            { icone: HandCoins, titre: 'Fonds du régime', texte: "Appels de fonds au souscripteur, versements, dépenses remboursées et solde ; facture de commission." },
+            { icone: FileSpreadsheet, titre: 'Fichiers du gestionnaire', texte: "Effectifs et relevés de prestations : analyse de la période, contrôles des incohérences, rapport Word." },
+          ].map((x, i) => (
+            <li key={x.titre} className="rafas-parcours-etape">
+              <span className="rafas-parcours-icone" aria-hidden="true"><x.icone size={18} /></span>
+              <div><span className="rafas-parcours-rang">{`Étape ${i + 1}`}</span><strong>{x.titre}</strong><p>{x.texte}</p></div>
+            </li>
+          ))}
+        </ol>
+      )}
 
       {erreur && !donnees && <Carte titre="RAFAS indisponible"><p className="rafas-erreur">{erreur}</p></Carte>}
       {!donnees && !erreur && <div className="rafas-chargement"><Loader2 size={22} className="spin" /> Chargement des conventions…</div>}

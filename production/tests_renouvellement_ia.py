@@ -1,0 +1,196 @@
+"""Individuelle Accidents renouvelée et confirmée seule (règle de l'utilisateur du 2026-12-09 : un renouvellement IA n'a pas à coupler
+les trois polices d'un package Oreole Santé ou MINENE ; un devis IA doit devenir un contrat sans détour), sans base de données."""
+
+from datetime import date
+from unittest import mock
+
+from django.test import SimpleTestCase
+
+from . import minene_package
+from .database import verifier_ia_tarifee
+from .renouvellement import _periode
+
+
+class CurseurSuite:
+    """Renvoie les lignes prévues dans l'ordre des fetchone et note les requêtes."""
+
+    def __init__(self, *lignes):
+        self.lignes, self.requetes = list(lignes), []
+
+    def execute(self, sql, params=None):
+        self.requetes.append((" ".join(sql.split()), params))
+
+    def fetchone(self):
+        return self.lignes.pop(0) if self.lignes else None
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *erreur):
+        return False
+
+
+class SansRequete:
+    def execute(self, *args):
+        raise AssertionError("aucune requête attendue")
+
+
+def devis_ia(ttc=0, primes_lignes=0, lignes=1, acte="REN", produit=2):
+    """Ligne lue par verifier_ia_tarifee."""
+    return (produit, ttc, "118611826D0001A ", 10, 10, False, primes_lignes, lignes, acte)
+
+
+class PeriodePersonnalisee(SimpleTestCase):
+    def test_periode_au_31_decembre_renouvelee_sur_l_annee_civile(self):
+        # Avant : fn_get_nouvelle_periode_couverture proposait du 01/01/2027 au 26/03/2029
+        base = {"idduree": 5, "dateeffet": date(2026, 2, 3), "dateexpiration": date(2026, 12, 31)}
+        self.assertEqual(_periode(SansRequete(), base), (date(2027, 1, 1), date(2027, 12, 31)))
+
+    def test_autre_periode_personnalisee_meme_duree(self):
+        base = {"idduree": 5, "dateeffet": date(2026, 1, 1), "dateexpiration": date(2026, 6, 30)}
+        self.assertEqual(_periode(SansRequete(), base), (date(2026, 7, 1), date(2026, 12, 28)))
+
+    def test_dates_choisies_gardees(self):
+        base = {"idduree": 5, "dateeffet": date(2026, 2, 3), "dateexpiration": date(2026, 12, 31)}
+        self.assertEqual(_periode(SansRequete(), base, "2027-01-01", "2027-06-30"), (date(2027, 1, 1), date(2027, 6, 30)))
+
+
+class DevisIaAZeroFranc(SimpleTestCase):
+    def test_autre_produit_ou_devis_tarife_non_touche(self):
+        curseur = CurseurSuite(devis_ia(produit=1))
+        verifier_ia_tarifee(curseur, 5)
+        curseur = CurseurSuite(devis_ia(ttc=30000))
+        verifier_ia_tarifee(curseur, 5)
+        self.assertEqual(len(curseur.requetes), 1)
+
+    def test_ia_minene_au_tarif_du_package(self):
+        curseur = CurseurSuite(devis_ia(primes_lignes=116192), (200000,))
+        with mock.patch.object(minene_package, "tarifer_ia_seule", return_value=True) as tarif:
+            verifier_ia_tarifee(curseur, 5)
+        tarif.assert_called_once_with(curseur, 5)
+        # La finalisation, qui multiplierait une seconde fois par les adhérents, n'est pas appelée
+        self.assertFalse(any("sp_finalisation_devis" in sql for sql, _p in curseur.requetes))
+
+    def test_entete_a_zero_tarife_depuis_ses_lignes(self):
+        curseur = CurseurSuite(devis_ia(primes_lignes=4240), (None,), (6000,))
+        with mock.patch.object(minene_package, "tarifer_ia_seule", return_value=False):
+            verifier_ia_tarifee(curseur, 5)
+        self.assertTrue(curseur.requetes[1][0].startswith("CALL sp_finalisation_devis"))
+        self.assertEqual(curseur.requetes[1][1][:3], [5, 10, 10])
+
+    def test_devis_sans_prime_refuse(self):
+        curseur = CurseurSuite(devis_ia(acte="AFN"))
+        with mock.patch.object(minene_package, "tarifer_ia_seule", return_value=False):
+            with self.assertRaisesMessage(ValueError, "Le devis IA 118611826D0001A est à 0 F"):
+                verifier_ia_tarifee(curseur, 5)
+
+    def test_incorporation_vide_laissee_a_son_propre_controle(self):
+        verifier_ia_tarifee(CurseurSuite(devis_ia(lignes=0, acte="INC")), 5)
+
+
+class ConfirmationHorsPackageMinene(SimpleTestCase):
+    def _confirmer(self, seule):
+        curseur = CurseurSuite()
+        with mock.patch.object(minene_package, "connection") as connexion, \
+                mock.patch.object(minene_package, "_sante", side_effect=[None, {"iddevis": 7, "codeavenant": "REN", "confirme": False}]), \
+                mock.patch.object(minene_package, "_ia_confirmee_seule", return_value=seule), \
+                mock.patch.object(minene_package, "_sante_du_lie", return_value=7), \
+                mock.patch.object(minene_package, "emettre", return_value={"Emis": ["Santé", "IA", "RC"], "Produits": {
+                    "Sante": {"IdDevis": 7, "IdContrat": 70}, "IA": {"IdDevis": 9, "IdContrat": 90}}}) as emettre:
+            connexion.cursor.return_value = curseur
+            return minene_package.confirmation_depuis_registre(9, 1), emettre
+
+    def test_ia_liee_a_la_police_confirmee_seule(self):
+        resultat, emettre = self._confirmer(True)
+        self.assertIsNone(resultat)  # confirmation habituelle (save_contract) : l'IA seule
+        emettre.assert_not_called()
+
+    def test_ia_creee_avec_le_devis_sante_reste_au_package(self):
+        resultat, emettre = self._confirmer(False)
+        emettre.assert_called_once_with(7, 1)
+        self.assertEqual(resultat[0], 90)
+
+    def test_lien_par_numero_de_devis_sante_seulement(self):
+        curseur = CurseurSuite((1,))
+        self.assertTrue(minene_package._ia_confirmee_seule(curseur, 9))
+        sql, params = curseur.requetes[0]
+        self.assertIn("NOT EXISTS (SELECT 1 FROM stddevis s WHERE s.idproduit = 5 AND NOT COALESCE(s.confirme, FALSE)", sql)
+        self.assertIn("TRIM(s.numerodevis) = TRIM(x.numeropoliceconnexe)", sql)
+        self.assertEqual(params, [9])
+
+
+class TarifIaMinene(SimpleTestCase):
+    def test_hors_ia_minene_rien_n_est_ecrit(self):
+        curseur = CurseurSuite(None)
+        self.assertFalse(minene_package.tarifer_ia_seule(curseur, 9))
+        curseur = CurseurSuite((date(2027, 1, 1), ""))
+        self.assertFalse(minene_package.tarifer_ia_seule(curseur, 9))
+
+    def test_tarif_des_adherents_de_la_police(self):
+        curseur = CurseurSuite((date(2027, 1, 1), "1186123263069Y"))
+        with mock.patch.object(minene_package, "_adherents_police", return_value=8) as adherents, \
+                mock.patch.object(minene_package, "_ecrire_primes_annoncees") as ecrire:
+            self.assertTrue(minene_package.tarifer_ia_seule(curseur, 9))
+        adherents.assert_called_once_with(curseur, "1186123263069Y", 0)
+        ecrire.assert_called_once_with(curseur, "IA", 9, date(2027, 1, 1), 8)
+        # La prime imposée l'an dernier n'est pas reconduite : pas de filtre sur primeimposee
+        self.assertNotIn("primeimposee", curseur.requetes[0][0])
+
+
+class IaDuPackageOreole(SimpleTestCase):
+    """Renouvellement d'un package Oreole Santé : l'IA émise l'an dernier reste un renouvellement de sa police."""
+
+    ENTETE = {"DateEffet": date(2027, 1, 1), "DateExpiration": date(2027, 12, 31)}
+    IA_2026 = {"iddevis": 40, "idcontrat": 4, "dateexpiration": date(2026, 12, 31)}
+
+    def _patchs(self, contrat_ia):
+        from sante import oreole
+
+        return oreole, mock.patch.object(oreole, "_base_sante", return_value=({}, {"iddevis_ia": 40})), \
+            mock.patch.object(oreole, "_base_lie", return_value=contrat_ia)
+
+    def test_ia_renouvelee_seule_reprise_par_le_package(self):
+        from sante import oreole
+
+        contrat_2027 = {"iddevis": 50, "idcontrat": 5, "dateexpiration": date(2027, 12, 31)}
+        self.assertEqual(oreole._ia_renouvelee_seule(SansRequete(), contrat_2027, {"iddevis_ia": 40}, self.ENTETE), 50)
+
+    def test_sans_ia_emise_l_an_dernier(self):
+        oreole, base, lie = self._patchs(None)
+        with base, lie:
+            self.assertEqual(oreole._ia_du_renouvellement(SansRequete(), 1, self.ENTETE, 61, 1), 61)
+
+    def test_devis_ren_garde(self):
+        oreole, base, lie = self._patchs(self.IA_2026)
+        with base, lie:
+            self.assertEqual(oreole._ia_du_renouvellement(CurseurSuite(("REN", False)), 1, self.ENTETE, 61, 1), 61)
+
+    def test_affaire_nouvelle_remplacee_par_le_renouvellement_archive(self):
+        # IA décochée puis recochée : le devis REN avait été archivé et une affaire nouvelle créée (nouvelle police)
+        oreole, base, lie = self._patchs(self.IA_2026)
+        curseur = CurseurSuite(("AFN", False))
+        with base, lie, mock.patch.object(oreole, "_retirer_devis") as retirer, \
+                mock.patch.object(oreole, "_ia_renouvelee_seule", return_value=None), \
+                mock.patch.object(oreole, "_lignes", return_value=[{"iddevis": 62}]), \
+                mock.patch.object(oreole, "_renouveler_contrat") as renouveler:
+            self.assertEqual(oreole._ia_du_renouvellement(curseur, 1, self.ENTETE, 61, 1), 62)
+        retirer.assert_called_once_with(curseur, 61)
+        renouveler.assert_not_called()
+        self.assertIn(("UPDATE stddevis SET archive = FALSE, datearchivage = NULL WHERE iddevis = %s", [62]), curseur.requetes)
+
+    def test_affaire_nouvelle_emise_gardee(self):
+        oreole, base, lie = self._patchs(self.IA_2026)
+        with base, lie, mock.patch.object(oreole, "_retirer_devis") as retirer:
+            self.assertEqual(oreole._ia_du_renouvellement(CurseurSuite(("AFN", True)), 1, self.ENTETE, 61, 1), 61)
+        retirer.assert_not_called()
+
+    def test_emission_refusee_tant_que_l_ia_reste_en_affaire_nouvelle(self):
+        oreole, base, lie = self._patchs({**self.IA_2026, "numeropolice": "1186119263284L "})
+        package = {"acte": "REN", "iddevis_ia": 61, "idcontratbase": 3}
+        with base, lie:
+            with self.assertRaisesMessage(Exception, "la police IA 1186119263284L existe"):
+                oreole._controler_ia_renouvelee(CurseurSuite(("AFN", False)), package)
+            # Devis REN, ou affaire nouvelle déjà émise : rien à refuser
+            oreole._controler_ia_renouvelee(CurseurSuite(("REN", False)), package)
+            oreole._controler_ia_renouvelee(CurseurSuite(("AFN", True)), package)
+        oreole._controler_ia_renouvelee(SansRequete(), {**package, "acte": "AFN"})

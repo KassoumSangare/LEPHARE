@@ -14,7 +14,12 @@ DEFAUTS_CONVENTION = {
     "territoire": "Côte d'Ivoire", "composition_famille": "Mr + Mme + 4 enfants", "enfants_max": 4, "age_adulte": 60, "age_enfant": 21,
     "age_etudiant": 25, "preavis_mois": 2, "delai_remboursement_mois": 3, "delai_contestation_jours": 30,
 }
-DEFAUTS_EXERCICE = {"taux_honoraires": 8.5, "taux_commission": 6.5, "mois_provision": 3, "seuil_alerte_mois": 1}
+# Fonds : seuil d'alerte et montant d'un appel de fonds en francs (règle de l'utilisateur du 2026-12-09, migration production 0250) ;
+# mois_provision et seuil_alerte_mois, l'ancienne règle en mois de dépenses, ne sont plus lus
+SEUIL_ALERTE_FONDS = 15000000
+MONTANT_APPEL_FONDS = 40000000
+DEFAUTS_EXERCICE = {"taux_honoraires": 8.5, "taux_commission": 6.5, "mois_provision": 3, "seuil_alerte_mois": 1,
+                    "seuil_alerte_montant": SEUIL_ALERTE_FONDS, "montant_appel": MONTANT_APPEL_FONDS}
 # Quota d'alerte automatique du barème : à partir du 15e bon de prise en charge, à partir de 200 000 F de frais pharmaceutiques
 ALERTE_BONS = 15
 ALERTE_PHARMACIE = 200000

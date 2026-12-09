@@ -16,6 +16,8 @@ avenant REN).
   retarifé à l'enregistrement (ajouts, garanties) puis confirmé en contrat.
 - Voyage non annuel et Transport (sauf la police annuelle hors GUCE) : refusé (règle du 2026-12-02,
   production/contrats_renouvelables.py).
+- Individuelle Accidents, y compris celle d'un package Oreole Santé ou MINENE : renouvelée seule, sans la Santé ni
+  les autres polices du package, et confirmée seule (règle du 2026-12-09) ; le devis sort tarifé.
 """
 
 from datetime import date, datetime, timedelta
@@ -36,6 +38,7 @@ CODES_BASE = ("AFN", "REN", "RPP", "TRP")
 # Écran de saisie qui rouvre le devis, par produit
 MODULES = {1: "auto", 2: "ia", 3: "voyage", 4: "mrh", 5: "sante", 7: "mrp", 8: "rc", 9: "tous-dommages", 10: "afa"}
 ID_PRODUIT_SANTE = 5
+ID_PRODUIT_IA = 2
 PREFIXE_FAMILLE = "ADH-"
 
 
@@ -113,6 +116,13 @@ def _periode(cursor, base, date_effet=None, date_expiration=None):
         if date_expiration:
             return effet, _date(date_expiration)
         # Même durée que la période qui s'achève
+        return effet, effet + (base["dateexpiration"] - base["dateeffet"])
+    if base["idduree"] == 5:
+        # Durée personnalisée : fn_get_nouvelle_periode_couverture passe les jours à la place des mois (période du 03/02 au 31/12
+        # renouvelée du 01/01/2027 au 26/03/2029). Période arrêtée au 31 décembre : l'année civile suivante ; sinon même durée
+        effet = base["dateexpiration"] + timedelta(days=1)
+        if (base["dateexpiration"].month, base["dateexpiration"].day) == (12, 31):
+            return effet, date(effet.year, 12, 31)
         return effet, effet + (base["dateexpiration"] - base["dateeffet"])
     cursor.execute(
         "SELECT date_effet, date_expiration FROM fn_get_nouvelle_periode_couverture(%s, %s, %s)",
@@ -223,12 +233,38 @@ def _retraits(cursor, base):
 
 
 def _devis_en_cours(cursor, base):
-    return _lignes(cursor, """
-        SELECT d.iddevis AS "IdDevis", d.numerodevis AS "NumeroDevis", d.dateeffet::date AS "DateEffet", d.primettc AS "PrimeTtc"
+    """Devis REN non confirmés de la période, puis, pour une IA d'Oreole Santé, son devis dans un renouvellement du package en cours ;
+    PackageOreole : devis Santé de ce package (0 hors package)."""
+    encours = _lignes(cursor, """
+        SELECT d.iddevis AS "IdDevis", d.numerodevis AS "NumeroDevis", d.dateeffet::date AS "DateEffet", d.primettc AS "PrimeTtc",
+               COALESCE((SELECT p.iddevis_sante FROM lephare_oreole_package p WHERE p.iddevis_ia = d.iddevis LIMIT 1), 0) AS "PackageOreole"
         FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant
-        WHERE a.codeavenant = 'REN' AND NOT COALESCE(d.confirme, FALSE) AND d.idoldhist = %s
+        WHERE a.codeavenant = 'REN' AND NOT COALESCE(d.confirme, FALSE) AND NOT COALESCE(d.archive, FALSE) AND d.idoldhist = %s
         ORDER BY d.iddevis DESC
     """, [base["iddevis"]])
+    if base["idproduit"] == ID_PRODUIT_IA:
+        # Package Oreole Santé de la police Santé en cours de renouvellement, IA cochée (son devis peut être une affaire nouvelle)
+        vus = {d["IdDevis"] for d in encours}
+        encours += [d for d in _lignes(cursor, """
+            SELECT i.iddevis AS "IdDevis", i.numerodevis AS "NumeroDevis", i.dateeffet::date AS "DateEffet", i.primettc AS "PrimeTtc",
+                   p.iddevis_sante AS "PackageOreole"
+            FROM stdcontrat ci
+            JOIN stdcontrat cs ON cs.idproduit = %s AND TRIM(cs.numeropolice) = TRIM(COALESCE(ci.numeropoliceconnexe, ''))
+            JOIN lephare_oreole_package p ON p.acte = 'REN' AND p.idcontratbase = cs.idcontrat
+            JOIN stddevis s ON s.iddevis = p.iddevis_sante AND NOT COALESCE(s.confirme, FALSE) AND NOT COALESCE(s.archive, FALSE)
+            JOIN stddevis i ON i.iddevis = p.iddevis_ia AND NOT COALESCE(i.confirme, FALSE) AND NOT COALESCE(i.archive, FALSE)
+            WHERE ci.idcontrat = %s
+            ORDER BY i.iddevis DESC
+        """, [ID_PRODUIT_SANTE, base["idcontrat"]]) if d["IdDevis"] not in vus]
+    return encours
+
+
+def _finaliser(cursor, id_devis):
+    """Primes de l'en-tête calculées par la base depuis les lignes, comme à l'enregistrement de l'écran (sp_finalisation_devis)."""
+    cursor.execute("SELECT idclient, COALESCE(idassure, idclient), COALESCE(flotte, FALSE) FROM stddevis WHERE iddevis = %s", [id_devis])
+    id_client, id_assure, flotte = cursor.fetchone()
+    cursor.execute("CALL sp_finalisation_devis(%s, %s, %s, %s, %s)", [id_devis, id_client, id_assure, flotte, ""])
+    cursor.fetchone()
 
 
 def _etat_mensuel(cursor, base):
@@ -259,13 +295,16 @@ def _reconduire_montants_ia(cursor, base, id_devis):
     a_garder = [{"Matricule": l["matricule"], "PrimeNette": montants[l["matricule"]][0], "Accessoire": montants[l["matricule"]][1],
                  "PrimeTtc": montants[l["matricule"]][2], "CapitalDeces": l["deces"], "CapitalInfirmite": l["infirmite"], "IdOffre": l["idoffre"]}
                 for l in lignes if l["matricule"] in montants and l["idoffre"] not in OFFRES_HORS_MONTANTS_GARDES]
-    # Sans la migration 0214 : renouvellement comme avant (devis recalculé par l'écran)
+    # Montants non gardés (IA MINENE, tarifée sur les adhérents de la police Santé ; base sans la migration 0214) : primes calculées
+    # aussitôt depuis les lignes recopiées, comme à l'enregistrement de l'écran. Avant, l'en-tête restait à 0 F et une confirmation
+    # directe depuis le registre aurait donné un contrat et une quittance à 0 F
     if not a_garder or not enregistrer(cursor, id_devis, a_garder, "RENOUVELLEMENT"):
+        from .minene_package import tarifer_ia_seule
+
+        if not tarifer_ia_seule(cursor, id_devis):
+            _finaliser(cursor, id_devis)
         return
-    cursor.execute("SELECT idclient, COALESCE(idassure, idclient), COALESCE(flotte, FALSE) FROM stddevis WHERE iddevis = %s", [id_devis])
-    id_client, id_assure, flotte = cursor.fetchone()
-    cursor.execute("CALL sp_finalisation_devis(%s, %s, %s, %s, %s)", [id_devis, id_client, id_assure, flotte, ""])
-    cursor.fetchone()
+    _finaliser(cursor, id_devis)
     appliquer(cursor, id_devis)
 
 
@@ -276,9 +315,11 @@ def renouvellement(request, pk):
     try:
         with connection.cursor() as curseur_oreole:
             curseur_oreole.execute(
-                """SELECT 1 FROM stdcontrat c JOIN lephare_oreole_package p ON c.iddevis IN (p.iddevis_sante, p.iddevis_ia, p.iddevis_afa)
-                   WHERE c.idcontrat = %s""", [pk])
-            if curseur_oreole.fetchone():
+                """SELECT c.idproduit FROM stdcontrat c JOIN lephare_oreole_package p ON c.iddevis IN (p.iddevis_sante, p.iddevis_ia, p.iddevis_afa)
+                   WHERE c.idcontrat = %s LIMIT 1""", [pk])
+            lien = curseur_oreole.fetchone()
+            # L'IA d'un package se renouvelle seule depuis sa fiche, sans la Santé ni l'AFA (règle de l'utilisateur du 2026-12-09)
+            if lien and lien[0] != ID_PRODUIT_IA:
                 raise ErreurRenouvellement("Police Oreole Santé : le renouvellement des polices liées se fait depuis le bloc Oreole Santé de la fiche du contrat.")
             # Transport : la règle vaut pour toute la police (contrat GUCE « émission de certificat » sans affaire nouvelle à renouveler)
             curseur_oreole.execute("SELECT idproduit FROM stdcontrat WHERE idcontrat = %s", [pk])
@@ -319,6 +360,12 @@ def renouvellement(request, pk):
                 from .vie_retraite import message_renouvellement
 
                 raise ErreurRenouvellement(message_renouvellement(etat))
+            # IA déjà renouvelée avec son package Oreole Santé (devis en cours) : pas de second devis pour la même période
+            avec_package = next((d for d in _devis_en_cours(cursor, base) if d["PackageOreole"]), None)
+            if avec_package:
+                raise ErreurRenouvellement(
+                    f"Le renouvellement de cette IA est déjà préparé avec le devis Oreole Santé de la police (devis IA n° {avec_package['NumeroDevis']}) : "
+                    "poursuivez-le depuis ce devis, ou décochez-y l'IA pour la renouveler seule.")
             effet, expiration = _periode(cursor, base, donnees.get("DateEffet"), donnees.get("DateExpiration"))
             if effet <= base["dateexpiration"]:
                 raise ErreurRenouvellement("La nouvelle période doit commencer après l'échéance du contrat.")
@@ -414,7 +461,7 @@ def renouvellement(request, pk):
             )
             # Individuelle Accidents : chaque assuré garde ses montants du contrat renouvelé (ceux du fichier importé s'ils sont connus),
             # sans nouveau calcul au tarif ; une ligne dont les capitaux ou l'offre changent repart au tarif (production/ia_montants_imposes.py)
-            if base["idproduit"] == 2:
+            if base["idproduit"] == ID_PRODUIT_IA:
                 _reconduire_montants_ia(cursor, base, id_devis)
             cursor.execute("SELECT numerodevis FROM stddevis WHERE iddevis = %s", [id_devis])
             numero = cursor.fetchone()[0]

@@ -250,6 +250,42 @@ def empilees(libelles, series, format_total=nombre, horizontal=True, maximum=20)
     return _png(image)
 
 
+def groupees(libelles, series, format_valeur=nombre, maximum=14):
+    """Colonnes groupées côte à côte (comparaison de deux périodes) : series = [(nom, [valeurs par libellé])], légende en haut, valeur
+    au-dessus de chaque colonne."""
+    series = [(str(nom), [float(v or 0) for v in vals][:maximum]) for nom, vals in series if any(vals)]
+    libelles = [str(l or "Non renseigné") for l in libelles][:maximum]
+    if not libelles or not series:
+        return None
+    couleurs = [COULEURS[rang % len(COULEURS)] for rang in range(len(series))]
+    fonte, fonte_valeur = police(8.5), police(7.5 if len(libelles) * len(series) > 16 else 8.5)
+    pas = (LARGEUR - 2 * MARGE) / len(libelles)
+    lignes = [_lignes(l, fonte, pas - 10) for l in libelles]
+    hauteur_trace = 620
+    hauteur = MARGE + 56 + 50 + hauteur_trace + 40 * max(len(l) for l in lignes) + 16 + MARGE
+    image = Image.new("RGB", (LARGEUR, int(hauteur)), FOND)
+    dessin = ImageDraw.Draw(image)
+    y_trace = _legende(dessin, zip([n for n, _v in series], couleurs), MARGE) + 50
+    base = y_trace + hauteur_trace
+    haut = max(max(vals) for _n, vals in series) or 1
+    for graduation in range(1, 5):
+        y = base - hauteur_trace * graduation / 4
+        dessin.line([MARGE, y, LARGEUR - MARGE, y], fill=GRILLE, width=2)
+    dessin.line([MARGE, base, LARGEUR - MARGE, base], fill=AXE, width=2)
+    groupe = min(pas * 0.72, 90 * len(series))
+    epaisseur = groupe / len(series) - 6
+    for i in range(len(libelles)):
+        gauche = MARGE + pas * (i + 0.5) - groupe / 2
+        for rang, (_nom, vals) in enumerate(series):
+            x = gauche + rang * (epaisseur + 6)
+            sommet = base - hauteur_trace * max(vals[i], 0) / haut
+            _barre(dessin, x, sommet, x + epaisseur, base, couleurs[rang], cote="haut")
+            dessin.text((x + epaisseur / 2, sommet - 10), format_valeur(vals[i]), font=fonte_valeur, fill=ENCRE_2, anchor="ms")
+        for n, ligne in enumerate(lignes[i]):
+            dessin.text((MARGE + pas * (i + 0.5), base + 14 + 40 * n), ligne, font=fonte, fill=ENCRE, anchor="ma")
+    return _png(image)
+
+
 def anneau(parts, format_valeur=nombre):
     """Part de chaque catégorie (4 au plus, dans l'ordre fixe) : anneau à gauche, légende avec valeurs et parts à droite."""
     parts = [(str(l or "Non renseigné"), float(v or 0)) for l, v in parts if v]

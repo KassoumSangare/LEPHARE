@@ -1055,7 +1055,17 @@ def _enregistrer_annuel(cursor, entete, lignes, id_utilisateur):
         id_devis = _nouveau_devis(cursor, entete, ID_PRODUIT_SANTE, regles["CompagnieSante"], CODE_CATEGORIE_SANTE, offre_principale, False, True, id_utilisateur)
     _vider_composition(cursor, id_devis)
 
-    id_ia, ttc_ia = _ecrire_ia(cursor, entete, lignes, id_ia, id_utilisateur)
+    if acte == "REN" and id_base and any(l["PartIA"] and l["IdOffreIA"] for l in lignes):
+        id_ia = _ia_du_renouvellement(cursor, id_base, entete, id_ia, id_utilisateur)
+    if id_ia and _devis_confirme(cursor, id_ia):
+        # IA renouvelée seule et déjà émise (_ia_renouvelee_seule) : gardée telle quelle, jamais réécrite ; hors package si l'IA est décochée
+        if any(l["PartIA"] and l["IdOffreIA"] for l in lignes):
+            cursor.execute("SELECT primettc FROM stddevis WHERE iddevis = %s", [id_ia])
+            ttc_ia = Decimal(cursor.fetchone()[0] or 0)
+        else:
+            id_ia, ttc_ia = None, ZERO
+    else:
+        id_ia, ttc_ia = _ecrire_ia(cursor, entete, lignes, id_ia, id_utilisateur)
     id_afa, ttc_afa = _ecrire_afa(cursor, entete, lignes, id_afa, id_utilisateur, contrat_afa_base)
     totaux = _totaux(lignes, regles)
 
@@ -1141,19 +1151,71 @@ def _devis_renouvellement(cursor, entete, id_utilisateur):
     if en_cours:
         raise ErreurOreole(f"Un devis de renouvellement de cette police est déjà en cours ({en_cours[0]['numerodevis']}) : modifiez-le.")
 
-    def renouveler(id_contrat):
-        cursor.execute("CALL sp_avenant_creation_devis_initial(%s, %s, %s, %s, %s, %s, '', 0, '')",
-                       [id_utilisateur, id_contrat, ID_AVENANT_REN, date_emission_du_jour(), entete["DateEffet"], entete["DateExpiration"]])
-        id_devis, message = cursor.fetchone()
-        if not id_devis:
-            raise ErreurOreole(message or "Le devis de renouvellement n'a pas pu être créé.")
-        return id_devis
-
-    id_sante = renouveler(base["idcontrat"])
+    id_sante = _renouveler_contrat(cursor, base["idcontrat"], entete, id_utilisateur)
     contrat_ia = _base_lie(cursor, package["iddevis_ia"], package)
     contrat_afa = _base_lie(cursor, package["iddevis_afa"], package)
-    id_ia = renouveler(contrat_ia["idcontrat"]) if contrat_ia else None
+    id_ia = None
+    if contrat_ia:
+        id_ia = _ia_renouvelee_seule(cursor, contrat_ia, package, entete) or _renouveler_contrat(cursor, contrat_ia["idcontrat"], entete, id_utilisateur)
     return id_sante, id_ia, None, (contrat_afa["idcontrat"] if contrat_afa else 0)
+
+
+def _renouveler_contrat(cursor, id_contrat, entete, id_utilisateur):
+    """Devis REN d'une police émise, pour la période du package (même numéro de police à la confirmation)."""
+    cursor.execute("CALL sp_avenant_creation_devis_initial(%s, %s, %s, %s, %s, %s, '', 0, '')",
+                   [id_utilisateur, id_contrat, ID_AVENANT_REN, date_emission_du_jour(), entete["DateEffet"], entete["DateExpiration"]])
+    id_devis, message = cursor.fetchone()
+    if not id_devis:
+        raise ErreurOreole(message or "Le devis de renouvellement n'a pas pu être créé.")
+    return id_devis
+
+
+def _ia_du_renouvellement(cursor, id_base, entete, id_ia, id_utilisateur):
+    """Renouvellement d'un package dont la police Santé avait une IA émise : l'IA cochée reste un renouvellement de cette police (devis REN,
+    même numéro). Avant le 2026-12-09, une IA décochée puis recochée repartait en affaire nouvelle (nouvelle police à la confirmation) :
+    ce devis-là est archivé et remplacé. Renvoie le devis IA à écrire (id_ia inchangé sans IA émise l'an dernier)."""
+    try:
+        _base, package = _base_sante(cursor, id_base)
+    except ErreurOreole:
+        return id_ia
+    contrat_ia = _base_lie(cursor, package["iddevis_ia"], package)
+    if not contrat_ia:
+        return id_ia
+    if id_ia:
+        # Devis émis (ou rouvert par une correction par fichier) ou déjà en renouvellement : gardé
+        cursor.execute("""SELECT a.codeavenant, COALESCE(d.confirme, FALSE) OR EXISTS (SELECT 1 FROM stdcontrat c WHERE c.iddevis = d.iddevis)
+                          FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant WHERE d.iddevis = %s""", [id_ia])
+        ligne = cursor.fetchone()
+        if not ligne or ligne[1] or ligne[0] != "AFN":
+            return id_ia
+        _retirer_devis(cursor, id_ia)
+    repris = _ia_renouvelee_seule(cursor, contrat_ia, package, entete)
+    if not repris:
+        # Devis REN archivé quand l'IA a été décochée : repris tel quel, _ecrire_ia le réécrit
+        archives = _lignes(cursor, """SELECT d.iddevis FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant
+                                      WHERE a.codeavenant = 'REN' AND d.idoldhist = %s AND NOT COALESCE(d.confirme, FALSE) AND COALESCE(d.archive, FALSE)
+                                      ORDER BY d.iddevis DESC LIMIT 1""", [contrat_ia["iddevis"]])
+        if archives:
+            repris = archives[0]["iddevis"]
+            cursor.execute("UPDATE stddevis SET archive = FALSE, datearchivage = NULL WHERE iddevis = %s", [repris])
+    return repris or _renouveler_contrat(cursor, contrat_ia["idcontrat"], entete, id_utilisateur)
+
+
+def _ia_renouvelee_seule(cursor, contrat_ia, package, entete):
+    """IA du package déjà renouvelée seule depuis sa fiche (permis depuis le 2026-12-09) : le package reprend son contrat de la nouvelle
+    période, sinon son devis de renouvellement en cours, au lieu d'en créer un second. None sinon."""
+    if contrat_ia["iddevis"] != package["iddevis_ia"] and contrat_ia["dateexpiration"] >= entete["DateEffet"]:
+        return contrat_ia["iddevis"]
+    en_cours = _lignes(cursor, """SELECT d.iddevis FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant
+                                  WHERE a.codeavenant = 'REN' AND d.idoldhist = %s AND NOT COALESCE(d.confirme, FALSE) AND NOT COALESCE(d.archive, FALSE)
+                                  ORDER BY d.iddevis DESC LIMIT 1""", [contrat_ia["iddevis"]])
+    return en_cours[0]["iddevis"] if en_cours else None
+
+
+def _devis_confirme(cursor, id_devis):
+    cursor.execute("SELECT COALESCE(confirme, FALSE) FROM stddevis WHERE iddevis = %s", [id_devis])
+    ligne = cursor.fetchone()
+    return bool(ligne and ligne[0])
 
 
 def _base_lie(cursor, id_devis, package):
@@ -1589,6 +1651,28 @@ def _confirmer(cursor, id_devis, police_mere=None, utilisateur=None):
     return ligne.ObjectId, cursor.fetchone()[0]
 
 
+def _controler_ia_renouvelee(cursor, package):
+    """Package de renouvellement dont l'IA est restée en affaire nouvelle alors que la police Santé avait une IA émise (IA décochée puis
+    recochée avant le 2026-12-09) : elle prendrait une nouvelle police. Le réenregistrement du devis la remet en renouvellement de sa
+    police (_ia_du_renouvellement)."""
+    if package["acte"] != "REN" or not package["iddevis_ia"] or not package["idcontratbase"]:
+        return
+    # Devis émis, archivé ou rouvert par une correction par fichier : rien à contrôler
+    cursor.execute("""SELECT a.codeavenant, COALESCE(d.confirme, FALSE) OR COALESCE(d.archive, FALSE) OR EXISTS (SELECT 1 FROM stdcontrat c WHERE c.iddevis = d.iddevis)
+                      FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant WHERE d.iddevis = %s""", [package["iddevis_ia"]])
+    ligne = cursor.fetchone()
+    if not ligne or ligne[1] or ligne[0] != "AFN":
+        return
+    try:
+        _base, precedent = _base_sante(cursor, package["idcontratbase"])
+    except ErreurOreole:
+        return
+    contrat_ia = _base_lie(cursor, precedent["iddevis_ia"], precedent)
+    if contrat_ia:
+        raise ErreurOreole(f"L'IA de ce renouvellement prendrait une nouvelle police alors que la police IA {str(contrat_ia['numeropolice']).strip()} "
+                           "existe : ouvrez ce devis Oreole Santé et enregistrez-le de nouveau, l'IA y redevient le renouvellement de sa police.")
+
+
 def emettre(id_devis, produits=None, utilisateur=None):
     """Confirme les devis du package non encore confirmés. produits : sous-ensemble de {Sante, IA, AFA}, tous par défaut. Package en
     correction par fichier : chaque police déjà émise est refaite (production/correction_fichier.py), les trois ensemble."""
@@ -1601,6 +1685,8 @@ def emettre(id_devis, produits=None, utilisateur=None):
         police = etat["NumeroPolice"]
         emis = []
         if not etat["Confirme"]:
+            if "IA" in choisis:
+                _controler_ia_renouvelee(cursor, package)
             try:
                 module_cartes.controler_emission(cursor, id_devis)
             except module_cartes.CarteDejaFacturee as erreur:

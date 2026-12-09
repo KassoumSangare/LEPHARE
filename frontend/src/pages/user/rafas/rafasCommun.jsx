@@ -19,8 +19,55 @@ export const moisFr = (iso) => {
 };
 export const libelleRang = (rang) => (Number(rang) === 0 ? 'Convention de base' : `Avenant n°${rang} de renouvellement`);
 export const periode = (e) => (e ? `du ${dateFr(e.date_effet)} au ${dateFr(e.date_echeance)}` : '');
-export const taux = (v) => `${String(Number(v) || 0).replace('.', ',')} %`;
+export const taux = (v) => `${String(Number(v) || 0).replace('.', ',')} %`;
 export const nombre = (v) => (v === '' || v === null || v === undefined ? '' : Number(String(v).replace(/[\s  ]/g, '').replace(',', '.')));
+
+/* Fonds : seuil d'alerte et montant d'un appel de fonds en francs (règle du 2026-12-09, migration production 0250), valeurs d'un exercice
+   qui ne les porte pas encore */
+export const SEUIL_ALERTE_FONDS = 15000000;
+export const MONTANT_APPEL_FONDS = 40000000;
+export const montantsFonds = (e) => ({
+  seuil: e?.seuil_alerte_montant ?? SEUIL_ALERTE_FONDS,
+  appel: e?.montant_appel ?? MONTANT_APPEL_FONDS,
+});
+/* Seuil d'alerte lisible : un groupe d'entités au même seuil le dit « par entité » plutôt que d'afficher la somme */
+export const seuilFonds = (fonds) => {
+  const seuils = [...new Set((fonds?.ParEntite || []).map((e) => e.Seuil))];
+  return seuils.length === 1 && fonds.ParEntite.length > 1 ? `${francs(seuils[0])} par entité` : francs(fonds?.Seuil);
+};
+
+/* Sommaire d'un long écran : puces qui mènent aux sections (id des cartes) et suivent la section lue */
+export const Sommaire = ({ sections }) => {
+  const [actif, setActif] = useState(sections[0]?.id);
+  const cles = sections.map((s) => s.id).join('|');
+  useEffect(() => {
+    if (typeof IntersectionObserver === 'undefined') return undefined;
+    const observateur = new IntersectionObserver((entrees) => {
+      const visibles = entrees.filter((e) => e.isIntersecting).sort((a, b) => a.boundingClientRect.top - b.boundingClientRect.top);
+      if (visibles.length) setActif(visibles[0].target.id);
+    }, { rootMargin: '-140px 0px -55% 0px' });
+    cles.split('|').forEach((id) => { const el = document.getElementById(id); if (el) observateur.observe(el); });
+    return () => observateur.disconnect();
+  }, [cles]);
+  const aller = (id) => {
+    const el = document.getElementById(id);
+    if (!el) return;
+    setActif(id);
+    const reduit = window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+    window.scrollTo({ top: el.getBoundingClientRect().top + window.scrollY - 128, behavior: reduit ? 'auto' : 'smooth' });
+  };
+  return (
+    <nav className="rafas-sommaire" aria-label="Sections de l'écran">
+      {sections.map((s) => (
+        <button key={s.id} type="button" className={`rafas-sommaire-lien${actif === s.id ? ' actif' : ''}`} aria-current={actif === s.id ? 'true' : undefined} onClick={() => aller(s.id)}>
+          {s.icone && <s.icone size={14} aria-hidden="true" />}
+          {s.libelle}
+          {s.compte ? <span className={`rafas-sommaire-compte${s.ton ? ` ton-${s.ton}` : ''}`}>{s.compte}</span> : null}
+        </button>
+      ))}
+    </nav>
+  );
+};
 
 /* Montant en francs saisi avec ses milliers séparés (« 1 250 000 », demande du 2026-11-17) : la valeur transmise reste un nombre ; une case
    vidée transmet « vide » ('' ou null selon le champ : un plafond vide veut dire sans plafond, jamais 0) */

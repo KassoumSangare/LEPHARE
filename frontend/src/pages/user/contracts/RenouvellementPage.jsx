@@ -126,8 +126,8 @@ export const RenouvellementPage = () => {
               <AlertTriangle size={16} color="#f59e0b" />
               <span>Un devis de renouvellement est déjà ouvert pour cette police :</span>
               {donnees.DevisEnCours.map((d) => (
-                <Link key={d.IdDevis} to={`/user/quotes/${contrat.Module}?edit=${d.IdDevis}&renouvellement=1`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 700 }}>
-                  n° {d.NumeroDevis} (effet {dateFr(d.DateEffet)}) <ExternalLink size={13} />
+                <Link key={d.IdDevis} to={d.PackageOreole ? `/user/quotes/oreole-sante/nouveau?edit=${d.PackageOreole}` : `/user/quotes/${contrat.Module}?edit=${d.IdDevis}&renouvellement=1`} style={{ display: 'inline-flex', alignItems: 'center', gap: 4, fontWeight: 700 }}>
+                  n° {d.NumeroDevis}{d.PackageOreole ? ', package Oreole Santé' : ''} (effet {dateFr(d.DateEffet)}) <ExternalLink size={13} />
                 </Link>
               ))}
               <span style={{ color: 'var(--text-muted)' }}>
