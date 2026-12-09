@@ -7,8 +7,9 @@ from decimal import Decimal as D
 from django.test import SimpleTestCase
 from openpyxl import Workbook
 
-from .consommations import _lire, lire_date
+from .consommations import ErreurConsommation, _lire, lire_date
 from .consommations_minene import analyser, polices_par_nom
+from .rafas_lecture import mois_cloture
 
 ENTETE = ["DateCloture", "Numero", "CodGar", "Garant", "Souscripteur", "idPolice", "Police", "codeCollege", "College", "MatriculeP", "Matric",
           "SouscP", "Patient", "Statut", "dateNaissance", "sexe", "MatriculeA", "Assure", "localitecentreExecutant", "centreExecutant",
@@ -42,6 +43,33 @@ class LectureEtatsPersonnalisesTests(SimpleTestCase):
         self.assertEqual(lire_date("12/2025"), dt.date(2025, 12, 31))
         self.assertEqual(lire_date("02/2024"), dt.date(2024, 2, 29))
         self.assertIsNone(lire_date("13/2026"))
+
+    def test_cloture_avec_zero_en_tete(self):
+        # Relevé MINENE d'octobre 2026 : DateCloture « 010/2026 »
+        self.assertEqual(lire_date("010/2026"), dt.date(2026, 10, 31))
+        self.assertEqual(lire_date("009/2026"), dt.date(2026, 9, 30))
+        self.assertEqual(mois_cloture("010/2026"), dt.date(2026, 10, 1))
+        octobre = ligne(3406808, 907000102, "PHARMACIE", 18675, 13073)
+        octobre[0] = "010/2026"
+        prestations, *_reste = _lire(classeur(octobre))
+        self.assertEqual(prestations[3406808]["date_cloture"], dt.date(2026, 10, 31))
+
+    def test_cloture_convertie_en_date_par_excel(self):
+        fevrier = ligne(1, 907000102, "BIOLOGIE", 1000, 700)
+        fevrier[0] = dt.datetime(2026, 2, 1)
+        prestations, *_reste = _lire(classeur(fevrier))
+        self.assertEqual(prestations[1]["date_cloture"], dt.date(2026, 2, 28))
+
+    def test_cloture_illisible_refusee(self):
+        illisible = ligne(1, 907000102, "BIOLOGIE", 1000, 700)
+        illisible[0] = "1O/2026"
+        total = [None] * len(ENTETE)
+        total[0] = "TOTAL"
+        with self.assertRaisesMessage(ErreurConsommation, "date de clôture illisible sur 1 prestation(s) (« 1O/2026 »)"):
+            _lire(classeur(ligne(2, 907000102, "BIOLOGIE", 1000, 700), illisible, total))
+        # Ligne TOTAL du relevé : écartée sans refus
+        prestations, *_reste = _lire(classeur(ligne(2, 907000102, "BIOLOGIE", 1000, 700), total))
+        self.assertEqual(list(prestations), [2])
 
     def test_prestations_lues_sous_les_noms_du_releve(self):
         prestations, effectif, feuilles, manquantes, _c, _p = _lire(classeur(

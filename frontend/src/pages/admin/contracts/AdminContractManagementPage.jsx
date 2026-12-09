@@ -2,8 +2,8 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useNavigate, useSearchParams } from 'react-router-dom';
 import {
   AlertTriangle, ArrowDown, ArrowLeft, ArrowRight, ArrowUp, ArrowUpDown, Car, ChevronDown, ChevronLeft,
-  ChevronRight, ClipboardCheck, FileText, Loader2, Pencil, RefreshCw, RotateCcw,
-  Search, Save, Shield, ShieldCheck, Upload, X,
+  ChevronRight, ClipboardCheck, FilePen, FileText, Loader2, Pencil, RefreshCw, RotateCcw,
+  Search, Save, Shield, ShieldCheck, X,
 } from 'lucide-react';
 import { contractApi, correctionsApi } from '../../../api/endpoints';
 import { StatusBadge } from '../../../components/common/StatusBadge';
@@ -524,12 +524,13 @@ const construirePayload = (edition, initial) => ({
   }),
 });
 
-// Branches dont l'écran importe la composition d'un fichier (Automobile : flotte seulement) : correction par fichier réimporté
-const PRODUITS_IMPORT = [1, 2, 4, 5, 10];
-const correctionParFichier = (idProduit, flotte) => PRODUITS_IMPORT.includes(Number(idProduit)) && (Number(idProduit) !== ID_PRODUIT_AUTO || Boolean(flotte));
+// Branches dont le devis se rouvre dans un écran de saisie (Automobile mono et flotte, IA, Voyage, MRH, Santé, MRP, RC, Tous Dommages,
+// Vie) : un contrat émis s'y corrige comme un devis (demande du 2026-12-09) ; Transport : champ par champ
+const PRODUITS_ECRAN = [1, 2, 3, 4, 5, 7, 8, 9, 10];
+const correctionParEcran = (idProduit) => PRODUITS_ECRAN.includes(Number(idProduit));
 
-// Onglet « Fichier » : le devis du contrat est rouvert dans l'écran de sa branche, qui réimporte le fichier corrigé ; sa
-// confirmation habituelle refait le contrat (même police, même quittance, encaissements gardés) - production/correction_fichier.py
+// Onglet « Écran de saisie » : le devis du contrat est rouvert en modification dans l'écran de sa branche (saisie changée ou fichier
+// réimporté) ; sa confirmation habituelle refait le contrat (même police, même quittance, encaissements gardés) - production/correction_fichier.py
 const OngletFichier = ({ idContrat }) => {
   const navigate = useNavigate();
   const { success, error: toastError } = useToast();
@@ -571,8 +572,8 @@ const OngletFichier = ({ idContrat }) => {
     }
   };
 
-  if (erreur) return <section className="admin-panneau" role="tabpanel" aria-label="Fichier"><p className="admin-vide">{erreur}</p></section>;
-  if (!etat) return <section className="admin-panneau" role="tabpanel" aria-label="Fichier"><p className="admin-vide"><Loader2 size={15} className="spin" /> Chargement…</p></section>;
+  if (erreur) return <section className="admin-panneau" role="tabpanel" aria-label="Écran de saisie"><p className="admin-vide">{erreur}</p></section>;
+  if (!etat) return <section className="admin-panneau" role="tabpanel" aria-label="Écran de saisie"><p className="admin-vide"><Loader2 size={15} className="spin" /> Chargement…</p></section>;
   const correction = etat.Correction;
   // Package Oreole Santé : ses polices (Santé, IA, AFA) se corrigent ensemble, depuis l'écran Oreole Santé
   const polices = etat.Package && etat.Polices?.length
@@ -580,11 +581,12 @@ const OngletFichier = ({ idContrat }) => {
   const champMotif = (
     <label className="form-group" style={{ maxWidth: 560 }}>
       <span className="form-label">Motif de la correction *</span>
-      <input className="form-control" value={motif} onChange={(e) => setMotif(e.target.value)} placeholder="Ex. : noms et dates de naissance du fichier d'origine erronés" />
+      <input className="form-control" value={motif} onChange={(e) => setMotif(e.target.value)}
+        placeholder={etat.Importable ? "Ex. : noms et dates de naissance du fichier d'origine erronés" : 'Ex. : véhicule, garanties ou capitaux saisis par erreur'} />
     </label>
   );
   return (
-    <section className="admin-panneau" role="tabpanel" aria-label="Fichier" style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
+    <section className="admin-panneau" role="tabpanel" aria-label="Écran de saisie" style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
       {correction ? (
         <>
           <p style={{ margin: 0 }}>
@@ -592,12 +594,12 @@ const OngletFichier = ({ idContrat }) => {
             {polices
               ? <> Importez la liste corrigée dans l’écran Oreole Santé, enregistrez puis cliquez sur « Confirmer et émettre » : les polices
                 {' '}<strong>{polices}</strong> gardent leurs numéros, leurs quittances et leurs encaissements.</>
-              : <> Importez le fichier corrigé dans l’écran {etat.Branche}, enregistrez puis confirmez le devis : le contrat garde la police
-                {' '}<strong>{etat.NumeroPolice}</strong>, sa quittance et ses encaissements.</>}
+              : <> {etat.Importable ? 'Modifiez la saisie ou réimportez le fichier corrigé' : 'Modifiez la saisie'} dans l’écran {etat.Branche},
+                enregistrez puis confirmez le devis : le contrat garde la police <strong>{etat.NumeroPolice}</strong>, sa quittance et ses encaissements.</>}
           </p>
           <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
             <button type="button" className="btn btn-primary" onClick={() => navigate(ecran)} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              <Upload size={15} /> Ouvrir l’écran {etat.Branche}
+              <FilePen size={15} /> Ouvrir l’écran {etat.Branche}
             </button>
           </div>
           {!correction.Modifiee && (
@@ -622,14 +624,15 @@ const OngletFichier = ({ idContrat }) => {
             {polices
               ? <>Le package <strong>{etat.NumeroDevis}</strong> se rouvre dans l’écran Oreole Santé pour y réimporter la liste corrigée ; son
                 émission corrige ensemble les polices <strong>{polices}</strong>, qui gardent leurs numéros, leurs quittances et leurs encaissements.</>
-              : <>Le devis <strong>{etat.NumeroDevis}</strong> se rouvre dans l’écran {etat.Branche} pour y réimporter le fichier corrigé ; sa
-                confirmation corrige ce contrat, qui garde la police <strong>{etat.NumeroPolice}</strong>, sa quittance et ses encaissements.</>}
+              : <>Le devis <strong>{etat.NumeroDevis}</strong> se rouvre en modification dans l’écran {etat.Branche}, comme avant son émission
+                {etat.Importable ? ' (saisie ou fichier réimporté)' : ''} ; sa confirmation corrige ce contrat, qui garde la police
+                {' '}<strong>{etat.NumeroPolice}</strong>, sa quittance et ses encaissements.</>}
           </p>
           {champMotif}
           <div>
             <button type="button" className="btn btn-primary" onClick={ouvrir} disabled={envoi || motif.trim().length < 5}
               style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              {envoi ? <Loader2 size={15} className="spin" /> : <Upload size={15} />} Corriger par un fichier
+              {envoi ? <Loader2 size={15} className="spin" /> : <FilePen size={15} />} Rouvrir le devis en modification
             </button>
           </div>
         </>
@@ -855,7 +858,7 @@ const EditeurContrat = ({ donnees, onEnregistre, onFermer, ongletInitial = 'cont
     { cle: 'contrat', libelle: 'Contrat', compte: nbContrat, icone: FileText },
     { cle: 'risques', libelle: `${auto ? 'Véhicules' : 'Risques'} et garanties · ${details.length}`, compte: nbRisques, icone: auto ? Car : Shield },
     { cle: 'verification', libelle: 'Vérifier et enregistrer', compte: changements.length, icone: ClipboardCheck },
-    ...(correctionParFichier(contexte.IdProduit, initial.contrat.flotte) ? [{ cle: 'fichier', libelle: 'Fichier', compte: 0, icone: Upload }] : []),
+    ...(correctionParEcran(contexte.IdProduit) ? [{ cle: 'fichier', libelle: 'Écran de saisie', compte: 0, icone: FilePen }] : []),
   ];
 
   return (

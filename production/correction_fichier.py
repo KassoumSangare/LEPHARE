@@ -28,6 +28,12 @@ Refus à l'ouverture : branche sans import, mouvement autre qu'une affaire nouve
 plus récent ou devis d'avenant en cours sur la police, affaire antérieure (page Affaires antérieures), prime reversée à la compagnie,
 commission réclamée ou payée, attestation éditée, certificats ou voyages de transport, sinistre déclaré. Les encaissements ne bloquent pas.
 
+Toutes les branches (demande du 2026-12-09 : « pour les contrats déjà émis, la correction ouvre ces contrats comme edit lorsqu'ils
+sont en devis ») : le devis d'un contrat émis de toute branche qui a un écran de devis (Automobile mono ou flotte, IA, Voyage, MRH,
+Santé, MRP, RC, Tous Dommages, Vie) se rouvre de la même façon dans l'écran de sa branche, en modification comme un devis non
+confirmé ; on y change la saisie (ou on réimporte le fichier), et la confirmation refait le même contrat. Transport et branches
+sans écran de devis : correction champ par champ (onglets Contrat et Risques).
+
 Package Oreole Santé (demande du 2026-11-30 : « prévoir l'option de changer le fichier dans une police déjà validée ») : ses trois polices
 (Santé, IA, AFA) se corrigent ensemble. Leurs trois devis sont rouverts, l'écran Oreole Santé réimporte le classeur corrigé, et « Confirmer
 et émettre » (sante/oreole.emettre) refait chacune des polices déjà émises par la même voie. Une IA ou une AFA émise ne se retire pas ainsi.
@@ -50,6 +56,9 @@ logger = logging.getLogger(__name__)
 
 # Produits dont l'écran importe la composition d'un fichier (Automobile : flotte seulement)
 PRODUITS_IMPORT = {1: "flotte Automobile", 2: "Individuelle Accidents", 4: "Multirisque Habitation", 5: "Santé", 10: "Vie"}
+# Branches dont le devis se rouvre dans un écran de saisie (renouvellement.MODULES), toutes corrigeables ainsi (2026-12-09)
+BRANCHES = {1: "Automobile", 2: "Individuelle Accidents", 3: "Voyage", 4: "Multirisque Habitation", 5: "Santé", 7: "Multirisque Professionnelle",
+            8: "Responsabilité Civile", 9: "Tous Dommages", 10: "Vie"}
 OUVERTE, APPLIQUEE, ABANDONNEE = "OUVERTE", "APPLIQUEE", "ABANDONNEE"
 # Droits de l'outil (comme l'ouverture et l'abandon, production/corrections.vue_correction_fichier)
 DROIT_ACCES_CORRECTIONS, DROIT_CORRECTION = "corrections.view", "contrats.admin_update"
@@ -107,15 +116,15 @@ def correction_ouverte(cursor, id_devis=None, id_contrat=None):
 
 
 def blocages(cursor, c, a_l_ouverture=True, oreole=False):
-    """Ce qui empêche de corriger le contrat par un fichier (liste vide : correction possible). oreole : police d'un package Oreole
-    Santé corrigé en entier (les trois polices ensemble)."""
+    """Ce qui empêche de rouvrir le devis du contrat dans l'écran de sa branche (liste vide : correction possible). oreole : police
+    d'un package Oreole Santé corrigé en entier (les trois polices ensemble)."""
     id_contrat, id_devis, police = c["idcontrat"], c["iddevis"], (c["numeropolice"] or "").strip()
     liste = []
-    if c["idproduit"] not in PRODUITS_IMPORT or (c["idproduit"] == 1 and not c["flotte"]):
-        liste.append("Cette branche ne s'importe pas d'un fichier : corrigez le contrat champ par champ.")
+    if c["idproduit"] not in BRANCHES or not id_devis:
+        liste.append("Ce contrat n'a pas d'écran de devis où se rouvrir : corrigez-le champ par champ.")
         return liste
     if c["codeavenant"] not in CODES_BASE:
-        liste.append(f"Mouvement « {c['mouvement'].lower()} » : seule une affaire nouvelle ou un renouvellement se corrige par un fichier.")
+        liste.append(f"Mouvement « {c['mouvement'].lower()} » : seule une affaire nouvelle ou un renouvellement se rouvre dans l'écran de sa branche.")
     if c["annule"]:
         liste.append("Ce contrat a été annulé ou résilié.")
     if a_l_ouverture and c["devis_confirme"] is False:
@@ -209,6 +218,13 @@ def _module(c):
     return MODULES.get(c["idproduit"])
 
 
+def _branche(c):
+    """Libellé de l'écran de la branche (« flotte Automobile » pour une flotte)."""
+    if c["idproduit"] == 1 and c["flotte"]:
+        return PRODUITS_IMPORT[1]
+    return BRANCHES.get(c["idproduit"]) or c["produit"]
+
+
 def etat(id_contrat):
     """Onglet « Fichier » : branche, correction possible ou non (et pourquoi), correction ouverte."""
     with connection.cursor() as cursor:
@@ -222,7 +238,7 @@ def etat(id_contrat):
         refus = [] if ouverte else blocages(cursor, c)
         return {
             "IdContrat": id_contrat, "IdDevis": c["iddevis"], "NumeroDevis": c["numerodevis"], "NumeroPolice": c["numeropolice"],
-            "Module": _module(c), "Route": _route(c), "Branche": PRODUITS_IMPORT.get(c["idproduit"], c["produit"]),
+            "Module": _module(c), "Route": _route(c), "Branche": _branche(c),
             "Importable": c["idproduit"] in PRODUITS_IMPORT and (c["idproduit"] != 1 or c["flotte"]),
             "Blocages": refus,
             "Correction": None if not ouverte else {
@@ -264,7 +280,7 @@ def _ouvrir_package(request, package, motif):
         if not contrats or contrats[0][0] != "Santé":
             raise ErreurCorrectionFichier("Police Santé du package introuvable.")
         if any(correction_ouverte(cursor, id_devis=c["iddevis"]) for _l, c in contrats):
-            raise ErreurCorrectionFichier("Une correction par fichier est déjà ouverte sur ce package : continuez-la.")
+            raise ErreurCorrectionFichier("Une correction est déjà ouverte sur ce package : continuez-la.")
         refus = [f"Police {libelle} : {r}" for libelle, c in contrats for r in blocages(cursor, c, oreole=True)]
         if refus:
             raise ErreurCorrectionFichier(" ".join(refus))
@@ -293,7 +309,7 @@ def _abandonner_package(request, package, motif):
         ouvertes = [(c, correction_ouverte(cursor, id_devis=c["iddevis"])) for _l, c in contrats]
         ouvertes = [(c, o) for c, o in ouvertes if o]
         if not ouvertes:
-            raise ErreurCorrectionFichier("Aucune correction par fichier n'est ouverte sur ce package.")
+            raise ErreurCorrectionFichier("Aucune correction n'est ouverte sur ce package.")
         if any(empreinte(cursor, c["iddevis"]) != o["empreinte"] for c, o in ouvertes):
             raise ErreurCorrectionFichier("Le package a été modifié depuis l'ouverture : émettez-le pour appliquer la correction aux polices, "
                                           "ou réimportez le fichier d'origine avant d'abandonner.")
@@ -319,7 +335,7 @@ def ouvrir(request, id_contrat, motif):
         if not c:
             raise ErreurCorrectionFichier("Contrat introuvable.")
         if correction_ouverte(cursor, id_contrat=id_contrat):
-            raise ErreurCorrectionFichier("Une correction par fichier est déjà ouverte sur ce contrat : continuez-la.")
+            raise ErreurCorrectionFichier("Une correction est déjà ouverte sur ce contrat : continuez-la.")
         refus = blocages(cursor, c)
         if refus:
             raise ErreurCorrectionFichier(" ".join(refus))
@@ -336,10 +352,10 @@ def ouvrir(request, id_contrat, motif):
         cursor.execute("UPDATE stddevis SET confirme = FALSE WHERE iddevis = %s", [c["iddevis"]])
         cursor.execute("UPDATE stdnumerosaisiesante SET saisieencours = TRUE, datemaj = CURRENT_TIMESTAMP WHERE iddevis = %s", [c["iddevis"]])
     completer_audit(request, module="corrections", action="corrections.contrat_fichier", objet_type="contrat", objet_id=id_contrat, motif=motif,
-                    description=f"Police {c['numeropolice']} : correction par fichier ouverte (devis {c['numerodevis']} rouvert)",
+                    description=f"Police {c['numeropolice']} : correction ouverte (devis {c['numerodevis']} rouvert dans l'écran {_branche(c)})",
                     avant={"PrimeTtc": float(c["primettc"] or 0)})
     return {"Id": id_correction, "IdDevis": c["iddevis"], "Module": _module(c), "Route": _route(c), "NumeroPolice": c["numeropolice"],
-            "Message": f"Correction ouverte : le devis {c['numerodevis']} s'ouvre dans l'écran de sa branche."}
+            "Message": f"Correction ouverte : le devis {c['numerodevis']} s'ouvre en modification dans l'écran {_branche(c)}."}
 
 
 def abandonner(request, id_contrat, motif):
@@ -351,17 +367,17 @@ def abandonner(request, id_contrat, motif):
         c = _contrat(cursor, id_contrat, verrou=True)
         ouverte = correction_ouverte(cursor, id_contrat=id_contrat) if c else None
         if not ouverte:
-            raise ErreurCorrectionFichier("Aucune correction par fichier n'est ouverte sur ce contrat.")
+            raise ErreurCorrectionFichier("Aucune correction n'est ouverte sur ce contrat.")
         if empreinte(cursor, c["iddevis"]) != ouverte["empreinte"]:
             raise ErreurCorrectionFichier("Le devis a été modifié depuis l'ouverture : confirmez-le pour appliquer la correction au contrat, "
-                                          "ou réimportez le fichier d'origine avant d'abandonner.")
+                                          "ou remettez-y la saisie d'origine avant d'abandonner.")
         cursor.execute("UPDATE stddevis SET confirme = TRUE WHERE iddevis = %s", [c["iddevis"]])
         cursor.execute("UPDATE stdnumerosaisiesante SET saisieencours = FALSE, datemaj = CURRENT_TIMESTAMP WHERE iddevis = %s AND saisieencours",
                        [c["iddevis"]])
         cursor.execute("""UPDATE lephare_correction_contrat SET statut = %s, idfermepar = %s, datefermeture = NOW(),
                                  motif = motif || ' / abandon : ' || %s WHERE id = %s""", [ABANDONNEE, request.user.id, motif, ouverte["id"]])
     completer_audit(request, module="corrections", action="corrections.contrat_fichier", objet_type="contrat", objet_id=id_contrat, motif=motif,
-                    description=f"Police {c['numeropolice']} : correction par fichier abandonnée, contrat inchangé")
+                    description=f"Police {c['numeropolice']} : correction abandonnée, contrat inchangé")
     return {"Message": f"Correction abandonnée : le contrat {c['numeropolice']} est inchangé."}
 
 

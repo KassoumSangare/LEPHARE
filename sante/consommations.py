@@ -91,6 +91,9 @@ COLONNES_COTISATIONS = [
 MONTANTS_COTISATIONS = ("prime_ht", "prime_ttc", "prime_ia", "prime_afa", "cotisation_pure", "honoraires", "commissions", "apporteurs", "provision")
 SEUIL_ALERTE_PROVISION = Decimal("0.8")
 DATES = {"date_cloture", "date_naissance", "date_soins", "date_reception", "date_effet", "date_sortie"}
+# Dates sans lesquelles une prestation n'a pas de mois : illisibles, le relevé est refusé
+DATES_OBLIGATOIRES = ("date_cloture", "date_soins")
+LIBELLES_DATES = {"date_cloture": "date de clôture", "date_soins": "date de soins"}
 MONTANTS = {"mt_reclame", "base_decomptee", "ticket_moderateur", "exclusion", "depassement", "mt_rembourse"}
 ENTIERS = {"numero_prest", "numero_garant", "npol", "matricule_beneficiaire", "matricule_assure"}
 
@@ -164,12 +167,15 @@ def lire_date(valeur):
                 return dt.datetime.strptime(valeur.strip()[:10], fmt).date()
             except ValueError:
                 pass
-        # Clôture au mois des états personnalisés (« 01/2026 ») : dernier jour du mois
-        mois = re.fullmatch(r"(\d{1,2})/(\d{4})", valeur.strip())
+        # Clôture au mois des états personnalisés (« 01/2026 », « 010/2026 » dans le relevé MINENE d'octobre 2026) : dernier jour du mois
+        mois = re.fullmatch(r"0*(\d{1,2})\s*[/-]\s*(\d{4})", valeur.strip())
         if mois and 1 <= int(mois.group(1)) <= 12:
-            annee, numero = int(mois.group(2)), int(mois.group(1))
-            return dt.date(annee + numero // 12, numero % 12 + 1, 1) - dt.timedelta(days=1)
+            return fin_de_mois(dt.date(int(mois.group(2)), int(mois.group(1)), 1))
     return None
+
+
+def fin_de_mois(jour):
+    return dt.date(jour.year + jour.month // 12, jour.month % 12 + 1, 1) - dt.timedelta(days=1)
 
 
 def lire_montant(valeur):
@@ -326,6 +332,8 @@ def _convertir(tete, ligne, colonnes):
             # 1900 et avant : cellule vide ou zéro d'Excel (DATE SORTIE au 02/01/1900 des bases d'OREOLE), pas une date
             jour = lire_date(valeur)
             sortie[cle] = jour if jour and jour.year > 1900 else None
+            if jour is None:
+                sortie.setdefault("_illisibles", {})[cle] = valeur
         elif cle in MONTANTS:
             sortie[cle] = lire_montant(valeur)
         elif cle in ENTIERS:
@@ -342,7 +350,7 @@ def lire_fichier(contenu):
 
 def _lire(contenu):
     """Prestations, effectif, feuilles, colonnes manquantes, état des cotisations et effectif de l'exercice précédent du classeur ; aucune écriture."""
-    prestations, effectif, feuilles, manquantes, cotisations, precedent = {}, {}, [], [], [], {}
+    prestations, effectif, feuilles, manquantes, cotisations, precedent, refus = {}, {}, [], [], [], {}, []
     for titre, nature, tete, lignes in _feuilles(contenu):
         if nature == "COTISATIONS":
             lues = _lire_cotisations(tete, lignes)
@@ -366,19 +374,29 @@ def _lire(contenu):
         # (contrôle Q01 de la qualité de l'effectif, consommations_qualite.py)
         doublons = Counter()
         periode = tete.index("PERIODE") if nature == "EFFECTIF_PERIODES" else None
+        illisibles = defaultdict(Counter)
         for ligne in lignes:
             l = _convertir(tete, ligne, colonnes)
+            dates_illisibles = l.pop("_illisibles", {})
             if nature == "PRESTATIONS":
                 if not l.get("numero_prest") or not l.get("matricule_beneficiaire"):
                     continue
+                # Date de clôture ou de soins présente mais illisible : la prestation serait gardée sans mois (relevé MINENE d'octobre 2026,
+                # clôture « 010/2026 » lue vide) ; le fichier est refusé en entier
+                for champ in DATES_OBLIGATOIRES:
+                    if champ in dates_illisibles:
+                        illisibles[champ][str(dates_illisibles[champ]).strip()] += 1
                 l["beneficiaire"] = l.get("beneficiaire") or l.get("beneficiaire_brut") or ""
                 l["assure"] = l.get("assure") or l.get("assure_brut") or ""
                 if etats:
                     # Familles de prestations en majuscules sans accent, comme les relevés d'Oreole (« AUXILIAIRES MÉDICAUX ») ;
-                    # base décomptée = réclamé moins les exclusions (colonne absente du format)
+                    # base décomptée = réclamé moins les exclusions (colonne absente du format) ; clôture au mois : une date
+                    # (cellule convertie par Excel au 1er du mois) est ramenée au dernier jour de son mois
                     l["famille"] = normaliser(l.get("famille"))
                     l["type_affection"] = normaliser(l.get("type_affection"))
                     l.setdefault("base_decomptee", l.get("mt_reclame", ZERO) - l.get("exclusion", ZERO))
+                    if l.get("date_cloture"):
+                        l["date_cloture"] = fin_de_mois(l["date_cloture"])
                 l["date_soins_retenue"] = date_retenue(l.get("date_soins"), l.get("date_cloture"))
                 prestations.setdefault(l["numero_prest"], l)
             else:
@@ -394,11 +412,16 @@ def _lire(contenu):
                     doublons[l["matricule_beneficiaire"]] += 1
                 cible.setdefault(l["matricule_beneficiaire"], l)
             nombre += 1
+        for champ, valeurs in illisibles.items():
+            exemples = ", ".join(f"« {v} »" for v, _n in valeurs.most_common(3))
+            refus.append(f"feuille {titre}, {LIBELLES_DATES[champ]} illisible sur {sum(valeurs.values())} prestation(s) ({exemples})")
         feuille_lue = {"Feuille": titre, "Nature": nature, "Lignes": nombre}
         if doublons:
             sources = {**precedent, **effectif}
             feuille_lue["Doublons"] = [{"Matricule": m, "Lignes": n + 1, "Entreprise": (sources.get(m) or {}).get("police", "")} for m, n in sorted(doublons.items())]
         feuilles.append(feuille_lue)
+    if refus:
+        raise ErreurConsommation(f"Fichier non importé, dates illisibles : {' ; '.join(refus)}. Corrigez ces dates dans le fichier puis importez-le de nouveau.")
     if not feuilles:
         raise ErreurConsommation("Aucune feuille reconnue : il faut un relevé de prestations (colonne NUMERO_PREST), un effectif du gestionnaire "
                                  "(colonne MATBENEF) ou l'état des cotisations (colonnes ENTREPRISES, COTISATIONS SANTE PURE, PROVISIONS POUR PAIEMENT)."
@@ -432,18 +455,21 @@ def verifier_programme(programme, prestations, effectif, precedent, cotisations)
 def analyser(contenu, cursor, nom_fichier="", exercice=None, programme=None):
     prestations, effectif, feuilles, manquantes, cotisations, precedent = _lire(contenu)
     verifier_programme(programme, prestations, effectif, precedent, cotisations)
-    connues, ecarts = set(), 0
+    connues, ecarts, sans_cloture = set(), 0, 0
     if prestations:
-        cursor.execute("SELECT numero_prest, mt_reclame, mt_rembourse FROM lephare_sante_prestation WHERE numero_prest = ANY(%s)", [list(prestations)])
-        for num, reclame, rembourse in cursor.fetchall():
+        cursor.execute("SELECT numero_prest, mt_reclame, mt_rembourse, date_cloture FROM lephare_sante_prestation WHERE numero_prest = ANY(%s)",
+                       [list(prestations)])
+        for num, reclame, rembourse, cloture in cursor.fetchall():
             connues.add(num)
             p = prestations[num]
             if p.get("mt_reclame", ZERO) != reclame or p.get("mt_rembourse", ZERO) != rembourse:
                 ecarts += 1
+            if cloture is None and p.get("date_cloture"):
+                sans_cloture += 1
     clotures = [p["date_cloture"] for p in prestations.values() if p.get("date_cloture")]
     return {
         "Feuilles": feuilles, "ColonnesManquantes": manquantes, "Prestations": len(prestations), "Nouvelles": len(prestations) - len(connues), "Connues": len(connues),
-        "MontantsChanges": ecarts, "DatesCorrigees": sum(1 for p in prestations.values() if p.get("date_soins_retenue") != p.get("date_soins")),
+        "MontantsChanges": ecarts, "CloturesCompletees": sans_cloture, "DatesCorrigees": sum(1 for p in prestations.values() if p.get("date_soins_retenue") != p.get("date_soins")),
         "Effectif": len(effectif), "SortisDates": sum(1 for e in effectif.values() if e.get("date_sortie")), "EffectifPrecedent": len(precedent),
         "Garants": sorted({p.get("garant", "") for p in prestations.values()} | {e.get("garant", "") for e in (*effectif.values(), *precedent.values())} - {""}),
         "ClotureDu": _iso(min(clotures)) if clotures else None, "ClotureAu": _iso(max(clotures)) if clotures else None,
@@ -539,13 +565,26 @@ def importer(contenu, nom_fichier, user, situation=None, exercice=None, programm
             _photographier(cursor, id_precedent, precedent)
             resume["EffectifPrecedent"], resume["SituationPrecedent"] = len(precedent), _iso(date_precedent)
         if prestations:
-            cursor.execute("SELECT numero_prest, mt_reclame, mt_rembourse, base_decomptee FROM lephare_sante_prestation WHERE numero_prest = ANY(%s)", [list(prestations)])
-            for num, reclame, rembourse, base in cursor.fetchall():
+            cursor.execute("""SELECT numero_prest, mt_reclame, mt_rembourse, base_decomptee, date_cloture, date_soins, idreleve
+                              FROM lephare_sante_prestation WHERE numero_prest = ANY(%s)""", [list(prestations)])
+            completees = []
+            for num, reclame, rembourse, base, cloture, soins, releve_origine in cursor.fetchall():
                 p = prestations.pop(num)
                 for champ, ancienne in (("mt_reclame", reclame), ("mt_rembourse", rembourse), ("base_decomptee", base)):
                     if p.get(champ, ZERO) != ancienne:
                         cursor.execute("INSERT INTO lephare_sante_prestation_ecart (numero_prest, idreleve, champ, ancienne, nouvelle) VALUES (%s, %s, %s, %s, %s)",
                                        [num, id_releve, champ, str(ancienne), str(p.get(champ, ZERO))])
+                # Prestation importée sans date de clôture (clôture illisible avant le 2026-12-09) : la date du fichier la complète,
+                # rien d'autre n'est réécrit
+                if cloture is None and p.get("date_cloture"):
+                    completees.append((p["date_cloture"], date_retenue(soins, p["date_cloture"]), num, releve_origine))
+            if completees:
+                cursor.executemany("UPDATE lephare_sante_prestation SET date_cloture = %s, date_soins_retenue = %s WHERE numero_prest = %s AND date_cloture IS NULL",
+                                   [c[:3] for c in completees])
+                cursor.execute("""UPDATE lephare_sante_releve r SET cloture_du = s.du, cloture_au = s.au
+                                  FROM (SELECT idreleve, min(date_cloture) AS du, max(date_cloture) AS au FROM lephare_sante_prestation
+                                        WHERE idreleve = ANY(%s) GROUP BY idreleve) s
+                                  WHERE r.idreleve = s.idreleve""", [sorted({c[3] for c in completees})])
             champs = CHAMPS_PRESTATION + colonnes_detail(cursor)
             colonnes = ", ".join(champs + ["idreleve"])
             marques = ", ".join(["%s"] * (len(champs) + 1))

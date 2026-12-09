@@ -148,10 +148,10 @@ def date(valeur):
 
 
 def mois_cloture(valeur):
-    """DateCloture : 1er jour du mois ; texte « 09/2026 » accepté ; « TOTAL » ou vide -> None."""
+    """DateCloture : 1er jour du mois ; texte « 09/2026 » ou « 010/2026 » accepté ; « TOTAL » ou vide -> None."""
     if isinstance(valeur, str):
         t = texte(valeur)
-        m = re.fullmatch(r"(\d{1,2})[/-](\d{4})", t)
+        m = re.fullmatch(r"0*(\d{1,2})\s*[/-]\s*(\d{4})", t)
         if m and 1 <= int(m.group(1)) <= 12:
             return dt.date(int(m.group(2)), int(m.group(1)), 1)
     d = date(valeur)

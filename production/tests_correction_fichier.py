@@ -4,7 +4,7 @@ from datetime import date, datetime
 
 from django.test import SimpleTestCase
 
-from .correction_fichier import ENTETE, _ecarts_entete, blocages
+from .correction_fichier import ENTETE, _branche, _ecarts_entete, _route, blocages
 
 
 class CurseurVide:
@@ -31,20 +31,30 @@ def contrat(**valeurs):
 
 
 class OuvertureCorrectionFichierTests(SimpleTestCase):
-    def test_branche_sans_import(self):
-        refus = blocages(CurseurVide(), contrat(idproduit=3))
+    def test_branche_sans_ecran_de_devis(self):
+        # Transport (produit 6) : corrigé champ par champ
+        refus = blocages(CurseurVide(), contrat(idproduit=6))
         self.assertEqual(len(refus), 1)
-        self.assertIn("ne s'importe pas", refus[0])
+        self.assertIn("pas d'écran de devis", refus[0])
 
-    def test_automobile_hors_flotte(self):
-        self.assertIn("ne s'importe pas", blocages(CurseurVide(), contrat(idproduit=1, flotte=False))[0])
+    def test_contrat_sans_devis(self):
+        self.assertIn("pas d'écran de devis", blocages(CurseurVide(), contrat(iddevis=None))[0])
 
-    def test_flotte_automobile_recevable(self):
+    def test_automobile_mono_et_flotte_recevables(self):
+        self.assertEqual(blocages(CurseurVide(), contrat(idproduit=1, flotte=False)), [])
         self.assertEqual(blocages(CurseurVide(), contrat(idproduit=1, flotte=True)), [])
 
-    def test_branches_importees_recevables(self):
-        for produit in (2, 4, 5, 10):
+    def test_toutes_les_branches_a_ecran_recevables(self):
+        # Demande du 2026-12-09 : un contrat émis se rouvre en modification comme un devis, quelle que soit sa branche
+        for produit in (2, 3, 4, 5, 7, 8, 9, 10):
             self.assertEqual(blocages(CurseurVide(), contrat(idproduit=produit)), [], produit)
+
+    def test_libelle_et_ecran_de_la_branche(self):
+        self.assertEqual(_branche(contrat(idproduit=1, flotte=False, produit="AUTOMOBILE")), "Automobile")
+        self.assertEqual(_branche(contrat(idproduit=1, flotte=True, produit="AUTOMOBILE")), "flotte Automobile")
+        self.assertEqual(_branche(contrat(idproduit=9, produit="")), "Tous Dommages")
+        self.assertEqual(_route(contrat(idproduit=3, iddevis=77)), "/user/quotes/voyage?edit=77")
+        self.assertEqual(_route(contrat(idproduit=8, iddevis=78)), "/user/quotes/rc?edit=78")
 
     def test_renouvellement_recevable_avenant_refuse(self):
         self.assertEqual(blocages(CurseurVide(), contrat(codeavenant="REN", mouvement="RENOUVELLEMENT")), [])

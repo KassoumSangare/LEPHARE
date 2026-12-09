@@ -547,6 +547,7 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
       ? `L'état des cotisations ${analyse.Exercice} (${fcfa(analyse.Cotisations)} entreprises) remplacera celui de cet exercice.`
       : `${fcfa(analyse.Nouvelles)} prestations nouvelles et ${fcfa(analyse.Effectif)} bénéficiaires d'effectif seront enregistrés`
         + (analyse.EffectifPrecedent ? `, ainsi que ${fcfa(analyse.EffectifPrecedent)} bénéficiaires de l'exercice précédent comme effectif de référence` : '')
+        + (analyse.CloturesCompletees ? `. ${fcfa(analyse.CloturesCompletees)} prestations déjà importées sans date de clôture recevront celle du fichier` : '')
         + '. Les prestations déjà connues ne sont pas réécrites.';
     if (!(await confirmer({ titre: 'Importer le fichier', message, confirmer: 'Importer' }))) return;
     setEnvoi(true);
@@ -556,6 +557,7 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
         : `Relevé importé : ${fcfa(r.Nouvelles)} prestations nouvelles${r.Sorties ? `, ${fcfa(r.Sorties)} bénéficiaires sortis` : ''}`
           + (r.EffectifPrecedent ? `, effectif de référence au ${dateFr(r.SituationPrecedent)} : ${fcfa(r.EffectifPrecedent)} bénéficiaires` : '')
           + (r.Anterieur ? `. Effectif plus ancien que l'effectif courant du ${dateFr(r.Anterieur)} : gardé comme effectif de référence, l'effectif courant n'est pas modifié` : '')
+          + (r.CloturesCompletees ? `, ${fcfa(r.CloturesCompletees)} dates de clôture complétées` : '')
           + (r.MatriculesEnDouble ? `. ${fcfa(r.MatriculesEnDouble)} matricule(s) bénéficiaire(s) en double dans le fichier : première ligne gardée, cas listés dans l'onglet Contrôles et le rapport` : '')
           + '.');
       setAnalyse(null);
@@ -626,6 +628,7 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
             <Tuile libelle="Nouvelles" valeur={fcfa(analyse.Nouvelles)} couleur="var(--primary-500)" detail={`${fcfa(analyse.Connues)} déjà connues`} />
             <Tuile libelle="Montants changés" valeur={fcfa(analyse.MontantsChanges)} detail="signalés, non réécrits" />
             <Tuile libelle="Dates corrigées" valeur={fcfa(analyse.DatesCorrigees)} detail="jour et mois inversés" />
+            {analyse.CloturesCompletees > 0 && <Tuile libelle="Clôtures à compléter" valeur={fcfa(analyse.CloturesCompletees)} detail="prestations déjà importées sans date de clôture" />}
             <Tuile libelle="Effectif lu" valeur={fcfa(analyse.Effectif)} detail={analyse.Garants.join(', ')} />
             {analyse.EffectifPrecedent > 0 && <Tuile libelle="Effectif de l'exercice précédent" valeur={fcfa(analyse.EffectifPrecedent)} detail="référence des sortants et des nouveaux entrants" />}
             <Tuile libelle="Remboursé du fichier" valeur={montant(analyse.Rembourse)} />
