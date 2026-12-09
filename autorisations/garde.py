@@ -416,10 +416,11 @@ REGLES = [
              r"brouillons|devisdetgarantie|valeursusuelles)(/|$)", "devis.view"),
     # BNS Automobile d'un assuré selon son ancienneté sans sinistre (calcul sans enregistrement, production/bns_auto.py)
     R("GET", r"auto/bns/?$", "devis.view"),
-    # Pièces du véhicule Automobile mono (production/documents_auto.py) : retrait d'une pièce d'un contrat émis vérifié
-    # aussi dans la vue (contrats.update)
+    # Pièces du véhicule Automobile, mono et flotte (production/documents_auto.py) : retrait d'une pièce d'un contrat émis vérifié
+    # aussi dans la vue (contrats.update) ; immatriculation d'un véhicule de flotte corrigée dans le devis : ses pièces la suivent
     R("GET", r"auto/documents/devis/\d+/?$", "devis.view"),
     R("POST", r"auto/documents/devis/(?P<iddevis>\d+)/?$", _piece_devis, objet="document_auto", cles=("iddevis",)),
+    R("POST", r"auto/documents/devis/(?P<iddevis>\d+)/vehicule/?$", _piece_devis, objet="document_auto", cles=("iddevis",)),
     R("GET", r"auto/documents/contrat/\d+/?$", "contrats.view"),
     R("POST", r"auto/documents/contrat/(?P<idcontrat>\d+)/?$", "contrats.update", objet="document_auto", cles=("idcontrat",)),
     R("GET", r"auto/documents/\d+/fichier/?$", _lecture_devis_ou_contrat),

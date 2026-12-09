@@ -1867,18 +1867,22 @@ export const piecesJointesApi = {
   },
 };
 
-// Pièces du véhicule Automobile mono (production/documents_auto.py) : carte grise, visite technique, preuve de paiement.
-// cible : { devis: id } ou { contrat: id } ; jamais exigées pour enregistrer ni confirmer le devis
+// Pièces du véhicule Automobile (production/documents_auto.py) : carte grise, visite technique, preuve de paiement.
+// cible : { devis: id } ou { contrat: id }, plus { vehicule: immatriculation } pour un véhicule de flotte (sans vehicule, la
+// liste d'une flotte rend toutes ses pièces et ses véhicules) ; jamais exigées pour enregistrer ni confirmer le devis
 const cheminDocumentsAuto = (cible) => (cible?.contrat ? `/auto/documents/contrat/${cible.contrat}/` : `/auto/documents/devis/${cible?.devis}/`);
 export const documentsAutoApi = {
-  lister: async (cible) => (await apiClient.get(cheminDocumentsAuto(cible))).data,
+  lister: async (cible) => (await apiClient.get(cheminDocumentsAuto(cible), { params: cible?.vehicule ? { vehicule: cible.vehicule } : {} })).data,
   ajouter: async (cible, type, fichier, donnees = {}) => {
     const formulaire = new FormData();
     formulaire.append('type', type);
     formulaire.append('fichier', fichier, fichier.name);
     formulaire.append('donnees', JSON.stringify(donnees || {}));
+    if (cible?.vehicule) formulaire.append('vehicule', cible.vehicule);
     return (await apiClient.post(cheminDocumentsAuto(cible), formulaire, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 })).data;
   },
+  // Flotte : immatriculation d'un véhicule corrigée dans le devis, ses pièces la suivent
+  renommerVehicule: async (idDevis, ancien, nouveau) => (await apiClient.post(`/auto/documents/devis/${idDevis}/vehicule/`, { Ancien: ancien, Nouveau: nouveau })).data,
   fichier: async (id) => (await apiClient.get(`/auto/documents/${id}/fichier/`, { responseType: 'blob', timeout: 120000 })).data,
   telecharger: async (id, nom) => enregistrerFichier(await documentsAutoApi.fichier(id), nom),
   retirer: async (id) => (await apiClient.delete(`/auto/documents/${id}/`)).data,

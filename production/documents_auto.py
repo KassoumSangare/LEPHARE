@@ -1,5 +1,5 @@
 """
-Pièces réglementaires d'un véhicule Automobile mono (demande du 2026-12-09) : « pour la souscription ou le renouvellement
+Pièces réglementaires d'un véhicule Automobile (demande du 2026-12-09) : « pour la souscription ou le renouvellement
 d'un contrat automobile [...] la carte grise du véhicule ; une visite technique en cours de validité lorsqu'elle est
 exigée ; la preuve du paiement de la prime d'assurance [...] ces documents peuvent être en format photo ou pdf. je veux
 que les fichiers uploadés puissent remplir certains champs de saisie si possible mais le téléchargement de ces fichiers ne
@@ -11,6 +11,10 @@ doit pas être un facteur bloquant ».
   confirmer le devis. Une pièce manquante s'ajoute plus tard, depuis le devis ou depuis la fiche du contrat.
 - Fichier : PDF, JPEG ou PNG reconnu à son contenu, 10 Mo au plus ; affiché dans l'application, jamais exécuté
   (pieces_jointes.reponse_fichier).
+- Flotte (demande du 2026-12-09 : « ajoute le module d'importation des documents à la partie flotte en auto ») : chaque
+  pièce est rattachée à son véhicule par l'immatriculation (cle_vehicule), exigée à l'ajout ; la liste se lit par véhicule
+  (?vehicule=) et rend les véhicules du devis. Une immatriculation corrigée dans le devis emporte ses pièces
+  (renommer_vehicule).
 
 Droits (autorisations/garde.py) : lecture du devis ou du contrat ; ajout avec le droit de modifier ou de créer les devis
 (pièces envoyées à l'enregistrement d'un nouveau devis), ou de modifier les contrats ; retrait d'une pièce d'un devis non
@@ -18,6 +22,7 @@ confirmé avec devis.update (ou par son auteur avec devis.create), d'un contrat 
 """
 import json
 import posixpath
+import re
 import uuid
 
 from django.db import DatabaseError, connection, transaction
@@ -55,15 +60,34 @@ INDISPONIBLE = ("Les pièces Automobile ne sont pas encore installées sur ce se
                 "le devis s'enregistre sans elles.")
 
 
+def cle_vehicule(valeur):
+    """Immatriculation d'un véhicule de flotte réduite à ses lettres et chiffres, en majuscules (« AA-831 JJ 01 » -> « AA831JJ01 ») :
+    même clé que l'écran du devis (cleImmatriculation)."""
+    return re.sub(r"[^A-Za-z0-9]", "", str(valeur or "")).upper()[:30]
+
+
 def _devis(iddevis):
     with connection.cursor() as cur:
         cur.execute("""SELECT d.iddevis, d.idproduit, COALESCE(d.confirme, false),
-                              EXISTS (SELECT 1 FROM stdcontrat c WHERE c.iddevis = d.iddevis)
+                              EXISTS (SELECT 1 FROM stdcontrat c WHERE c.iddevis = d.iddevis), COALESCE(d.flotte, false)
                        FROM stddevis d WHERE d.iddevis = %s""", [iddevis])
         ligne = cur.fetchone()
     if not ligne:
         raise Http404("Devis introuvable.")
-    return {"iddevis": ligne[0], "idproduit": ligne[1], "confirme": bool(ligne[2]), "contrat": bool(ligne[3])}
+    return {"iddevis": ligne[0], "idproduit": ligne[1], "confirme": bool(ligne[2]), "contrat": bool(ligne[3]), "flotte": bool(ligne[4])}
+
+
+def _vehicules(iddevis):
+    """Véhicules d'un devis flotte, dans l'ordre de saisie : clé de la pièce et immatriculation affichée."""
+    with connection.cursor() as cur:
+        cur.execute("SELECT TRIM(COALESCE(matricule, '')) FROM stddevisdetail WHERE iddevis = %s ORDER BY iddevisdetail", [iddevis])
+        vus, vehicules = set(), []
+        for (immatriculation,) in cur.fetchall():
+            cle = cle_vehicule(immatriculation)
+            if cle and cle not in vus:
+                vus.add(cle)
+                vehicules.append({"Vehicule": cle, "Immatriculation": immatriculation})
+    return vehicules
 
 
 def _devis_du_contrat(idcontrat):
@@ -104,6 +128,7 @@ def _ligne(doc):
     return {
         "Id": doc.pk,
         "IdDevis": doc.iddevis,
+        "Vehicule": doc.matricule or "",
         "Type": doc.type_document,
         "Libelle": LIBELLES.get(doc.type_document, doc.type_document),
         "Nom": piece.get("Nom"),
@@ -117,9 +142,15 @@ def _ligne(doc):
     }
 
 
-def _liste(devis):
+def _liste(devis, vehicule=None):
+    """Pièces du devis ; flotte : celles d'un véhicule (vehicule = immatriculation) ou toutes, avec les véhicules du devis."""
     documents = DocumentAuto.objects.filter(iddevis=devis["iddevis"]).select_related("piece")
-    return {"IdDevis": devis["iddevis"], "Confirme": devis["confirme"], "Documents": [_ligne(d) for d in documents]}
+    if vehicule is not None:
+        documents = documents.filter(matricule=cle_vehicule(vehicule))
+    reponse = {"IdDevis": devis["iddevis"], "Confirme": devis["confirme"], "Flotte": devis["flotte"], "Documents": [_ligne(d) for d in documents]}
+    if devis["flotte"]:
+        reponse["Vehicules"] = _vehicules(devis["iddevis"])
+    return reponse
 
 
 def _verifier_fichier(fichier):
@@ -152,8 +183,12 @@ def _ajouter(request, devis):
     if erreur:
         return Response({"detail": erreur}, status=status.HTTP_400_BAD_REQUEST)
     type_mime, extension = reconnu
-    if DocumentAuto.objects.filter(iddevis=devis["iddevis"], type_document=type_document).count() >= PAR_TYPE_MAX:
-        return Response({"detail": f"{LIBELLES[type_document]} : {PAR_TYPE_MAX} fichiers au plus."},
+    # Flotte : pièce d'un véhicule désigné par son immatriculation ; mono : pièce du seul véhicule du devis
+    matricule = cle_vehicule(request.data.get("vehicule")) if devis["flotte"] else ""
+    if devis["flotte"] and not matricule:
+        return Response({"detail": "Flotte : indiquez l'immatriculation du véhicule de la pièce."}, status=status.HTTP_400_BAD_REQUEST)
+    if DocumentAuto.objects.filter(iddevis=devis["iddevis"], matricule=matricule, type_document=type_document).count() >= PAR_TYPE_MAX:
+        return Response({"detail": f"{LIBELLES[type_document]} : {PAR_TYPE_MAX} fichiers au plus" + (" par véhicule." if matricule else ".")},
                         status=status.HTTP_400_BAD_REQUEST)
     nom_original = posixpath.basename(str(fichier.name or "").replace("\\", "/"))[:200] or f"piece.{extension}"
     with transaction.atomic():
@@ -161,7 +196,7 @@ def _ajouter(request, devis):
         # Nom stocké sans le nom d'origine (pas de donnée du client dans le chemin)
         piece.fichier.save(f"auto_{uuid.uuid4().hex}.{extension}", fichier, save=False)
         piece.save()
-        doc = DocumentAuto.objects.create(iddevis=devis["iddevis"], type_document=type_document, piece=piece,
+        doc = DocumentAuto.objects.create(iddevis=devis["iddevis"], matricule=matricule, type_document=type_document, piece=piece,
                                           donnees=_donnees(request.data.get("donnees")),
                                           idoperateur=request.user.id, operateur=_operateur(request.user))
     return Response(_ligne(doc), status=status.HTTP_201_CREATED)
@@ -189,12 +224,13 @@ def _indisponible():
 @permission_classes([permissions.IsAuthenticated])
 @parser_classes([MultiPartParser, FormParser, JSONParser])
 def documents_devis(request, iddevis):
-    """GET /api/auto/documents/devis/<iddevis>/ : pièces du véhicule ; POST (multipart : type, fichier, donnees) : ajout."""
+    """GET /api/auto/documents/devis/<iddevis>/[?vehicule=] : pièces du véhicule (flotte : d'un véhicule, ou de tous) ;
+    POST (multipart : type, fichier, donnees ; vehicule en flotte) : ajout."""
     devis = _devis(iddevis)
     try:
         if request.method == "POST":
             return _ajouter(request, devis)
-        return Response(_liste(devis))
+        return Response(_liste(devis, request.query_params.get("vehicule")))
     except DatabaseError:
         return _indisponible()
 
@@ -210,7 +246,7 @@ def documents_contrat(request, idcontrat):
     try:
         if request.method == "POST":
             return _ajouter(request, devis)
-        return Response(_liste(devis))
+        return Response(_liste(devis, request.query_params.get("vehicule")))
     except DatabaseError:
         return _indisponible()
 
@@ -254,3 +290,24 @@ def retirer_document(request, pk):
         if not piece.documents_auto.exists():
             piece.delete()
     return Response(status=status.HTTP_204_NO_CONTENT)
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+@parser_classes([JSONParser])
+def renommer_vehicule(request, iddevis):
+    """POST /api/auto/documents/devis/<iddevis>/vehicule/ {"Ancien", "Nouveau"} : immatriculation d'un véhicule de flotte corrigée
+    dans le devis (avant sa confirmation) ; ses pièces la suivent. Rend le nombre de pièces rattachées au nouveau numéro."""
+    devis = _devis(iddevis)
+    ancien, nouveau = cle_vehicule(request.data.get("Ancien")), cle_vehicule(request.data.get("Nouveau"))
+    if not devis["flotte"] or not ancien or not nouveau:
+        return Response({"detail": "Immatriculations du véhicule de flotte attendues."}, status=status.HTTP_400_BAD_REQUEST)
+    if devis["confirme"]:
+        return Response({"detail": "Contrat émis : les pièces gardent l'immatriculation du contrat."}, status=status.HTTP_400_BAD_REQUEST)
+    try:
+        with transaction.atomic():
+            deplaces = DocumentAuto.objects.filter(iddevis=devis["iddevis"], matricule=ancien).update(matricule=nouveau) if ancien != nouveau else 0
+    except DatabaseError:
+        return _indisponible()
+    return Response({"IdDevis": devis["iddevis"], "Vehicule": nouveau, "Deplaces": deplaces})

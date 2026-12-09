@@ -4612,12 +4612,14 @@ class DocumentAuto(models.Model):
     """Pièce réglementaire d'un véhicule Automobile mono (production/documents_auto.py, demande du 2026-12-09) : carte grise,
     visite technique, preuve du paiement de la prime, en photo ou en PDF. Rattachée au devis, donc au contrat qui en
     est issu ; jamais exigée (le devis s'enregistre et se confirme sans elle). Données : champs lus sur la pièce à
-    l'envoi (immatriculation, date de validité, montant...), pour mémoire."""
+    l'envoi (immatriculation, date de validité, montant...), pour mémoire. Flotte (demande du 2026-12-09) : matricule =
+    immatriculation du véhicule de la flotte, sans espaces ni tirets, en majuscules ; vide en mono (pièces du seul véhicule)."""
 
     CARTE_GRISE, VISITE_TECHNIQUE, PREUVE_PAIEMENT = "CARTE_GRISE", "VISITE_TECHNIQUE", "PREUVE_PAIEMENT"
     TYPES = ((CARTE_GRISE, "Carte grise"), (VISITE_TECHNIQUE, "Visite technique"), (PREUVE_PAIEMENT, "Preuve de paiement"))
 
     iddevis = models.IntegerField(db_column="iddevis", db_index=True)
+    matricule = models.CharField(max_length=30, blank=True, default="", db_column="matricule", db_index=True)
     type_document = models.CharField(max_length=20, choices=TYPES, db_column="type_document")
     piece = models.ForeignKey(PieceJointe, on_delete=models.CASCADE, db_column="idpiece", related_name="documents_auto")
     donnees = models.JSONField(default=dict, blank=True, db_column="donnees")

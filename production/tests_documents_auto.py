@@ -115,3 +115,92 @@ class ConsultationPieceAutoTests(SimpleTestCase):
         self.assertTrue(self.consulte({"contrats.view"}, True))
         self.assertTrue(self.consulte({"devis.view"}, True))
         self.assertFalse(self.consulte(set(), True))
+
+
+class FlottePiecesAutoTests(SimpleTestCase):
+    """Pièces des véhicules d'une flotte (demande du 2026-12-09) : rattachées au véhicule par son immatriculation."""
+
+    def test_cle_du_vehicule(self):
+        from .documents_auto import cle_vehicule
+
+        self.assertEqual(cle_vehicule(" aa-831 jj-01 "), "AA831JJ01")
+        self.assertEqual(cle_vehicule("1234 FH 01"), "1234FH01")
+        self.assertEqual(cle_vehicule(None), "")
+        self.assertEqual(len(cle_vehicule("X" * 50)), 30)
+
+    def requete(self, donnees):
+        fichier = SimpleUploadedFile("cg.pdf", PDF)
+        return mock.Mock(data=donnees, FILES={"fichier": fichier}, user=mock.Mock(id=7))
+
+    def test_ajout_sans_vehicule_refuse_en_flotte(self):
+        from .documents_auto import _ajouter
+
+        with mock.patch("production.documents_auto.DocumentAuto") as modele:
+            reponse = _ajouter(self.requete({"type": "CARTE_GRISE"}), {"iddevis": 5, "idproduit": 1, "flotte": True})
+        self.assertEqual(reponse.status_code, 400)
+        self.assertIn("immatriculation du véhicule", reponse.data["detail"])
+        modele.objects.create.assert_not_called()
+
+    def test_ajout_rattache_au_vehicule_en_flotte_et_libre_en_mono(self):
+        from .documents_auto import _ajouter
+
+        for flotte, attendu in ((True, "AA831JJ01"), (False, "")):
+            with mock.patch("production.documents_auto.DocumentAuto") as modele, \
+                    mock.patch("production.documents_auto.PieceJointe"), \
+                    mock.patch("production.documents_auto.transaction"), \
+                    mock.patch("production.documents_auto._ligne", return_value={}):
+                modele.objects.filter.return_value.count.return_value = 0
+                reponse = _ajouter(self.requete({"type": "CARTE_GRISE", "vehicule": "aa-831-jj-01"}),
+                                   {"iddevis": 5, "idproduit": 1, "flotte": flotte})
+            self.assertEqual(reponse.status_code, 201, flotte)
+            self.assertEqual(modele.objects.filter.call_args.kwargs["matricule"], attendu)
+            self.assertEqual(modele.objects.create.call_args.kwargs["matricule"], attendu)
+
+    def test_liste_par_vehicule_avec_les_vehicules_du_devis(self):
+        from .documents_auto import _liste
+
+        vehicules = [{"Vehicule": "AA831JJ01", "Immatriculation": "AA-831-JJ-01"}]
+        with mock.patch("production.documents_auto.DocumentAuto") as modele, \
+                mock.patch("production.documents_auto._vehicules", return_value=vehicules):
+            requete = modele.objects.filter.return_value.select_related.return_value
+            requete.filter.return_value = []
+            flotte = _liste({"iddevis": 5, "confirme": False, "flotte": True}, "aa 831 jj 01")
+            mono = _liste({"iddevis": 6, "confirme": False, "flotte": False})
+        requete.filter.assert_called_once_with(matricule="AA831JJ01")
+        self.assertEqual(flotte["Vehicules"], vehicules)
+        self.assertTrue(flotte["Flotte"])
+        self.assertNotIn("Vehicules", mono)
+
+    def renommer(self, devis, corps):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from .documents_auto import renommer_vehicule
+
+        requete = APIRequestFactory().post("/api/auto/documents/devis/5/vehicule/", corps, format="json")
+        force_authenticate(requete, user=mock.Mock(id=7, is_authenticated=True))
+        # Garde centrale (droits, compte) hors sujet ici : ses règles sont vérifiées par test_garde_du_renommage
+        with mock.patch("autorisations.garde.controler"), \
+                mock.patch("production.documents_auto._devis", return_value=devis), \
+                mock.patch("production.documents_auto.DocumentAuto") as modele, \
+                mock.patch("production.documents_auto.transaction"):
+            modele.objects.filter.return_value.update.return_value = 2
+            return renommer_vehicule(requete, iddevis=5), modele
+
+    def test_immatriculation_corrigee_emporte_les_pieces(self):
+        reponse, modele = self.renommer({"iddevis": 5, "flotte": True, "confirme": False}, {"Ancien": "AA-831-JJ-01", "Nouveau": "AA 832 JJ 01"})
+        self.assertEqual(reponse.status_code, 200)
+        self.assertEqual(reponse.data["Deplaces"], 2)
+        modele.objects.filter.assert_called_once_with(iddevis=5, matricule="AA831JJ01")
+        modele.objects.filter.return_value.update.assert_called_once_with(matricule="AA832JJ01")
+
+    def test_renommage_refuse_hors_flotte_ou_contrat_emis(self):
+        for devis in ({"iddevis": 5, "flotte": False, "confirme": False}, {"iddevis": 5, "flotte": True, "confirme": True}):
+            reponse, modele = self.renommer(devis, {"Ancien": "A1", "Nouveau": "B2"})
+            self.assertEqual(reponse.status_code, 400, devis)
+            modele.objects.filter.assert_not_called()
+
+    def test_garde_du_renommage(self):
+        regle, _ = _regle(REGLES, "POST", "auto/documents/devis/12/vehicule/")
+        self.assertIsNotNone(regle)
+        self.assertTrue(callable(regle.droit))
+        self.assertEqual(regle.objet, "document_auto")

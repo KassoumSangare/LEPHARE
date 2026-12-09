@@ -10,13 +10,14 @@ import { aLeDroit } from '../../../utils/droits';
 import { TYPES_PIECES_AUTO, donneesAGarder, lirePiece } from '../../../utils/lectureDocumentsAuto';
 
 /* =========================================================================
-   PIÈCES DU VÉHICULE AUTOMOBILE MONO (demande du 2026-12-09)
+   PIÈCES DU VÉHICULE AUTOMOBILE, MONO ET FLOTTE (demandes du 2026-12-09)
    Carte grise, visite technique, preuve du paiement de la prime : photo ou PDF. Chaque fichier ajouté est lu dans le
    navigateur (utils/ocrDocuments.js) ; les champs lus remplissent la saisie (onLecture, écran du devis). Rien n'est
    exigé : le devis s'enregistre et se confirme sans pièce, une pièce manquante s'ajoute plus tard, depuis le devis ou
    depuis la fiche du contrat.
-   cible : { devis } ou { contrat } ; sans cible (devis pas encore enregistré), les fichiers attendent l'enregistrement
-   (enAttente, puis envoyerPiecesEnAttente).
+   cible : { devis } ou { contrat }, plus { vehicule } (immatriculation) pour un véhicule de flotte ; sans cible (devis ou
+   véhicule de flotte pas encore enregistré), les fichiers attendent l'enregistrement (enAttente, puis envoyerPiecesEnAttente).
+   onModification : appelé après l'ajout ou le retrait d'une pièce enregistrée (décompte des pièces de la flotte).
    ========================================================================= */
 
 const TAILLE_MAX = 10 * 1024 * 1024;
@@ -104,7 +105,7 @@ const fusionnerBilans = (avant, apres) => {
 const Icone = ({ type }) => (/^image\//.test(type || '') ? <IconeImage size={18} aria-hidden="true" /> : <FileText size={18} aria-hidden="true" />);
 
 export const PiecesVehiculeAuto = ({
-  cible = null, enAttente = [], setEnAttente, listes = {}, onLecture, dateReference, titre = 'Pièces du véhicule',
+  cible = null, enAttente = [], setEnAttente, listes = {}, onLecture, dateReference, titre = 'Pièces du véhicule', onModification,
 }) => {
   const { error: toastError } = useToast();
   const [documents, setDocuments] = useState([]);
@@ -119,7 +120,9 @@ export const PiecesVehiculeAuto = ({
   listesRef.current = listes;
   const cibleRef = useRef(cible);
   cibleRef.current = cible;
-  const cleCible = cible?.contrat ? `contrat-${cible.contrat}` : cible?.devis ? `devis-${cible.devis}` : '';
+  const onModificationRef = useRef(onModification);
+  onModificationRef.current = onModification;
+  const cleCible = cible?.contrat ? `contrat-${cible.contrat}-${cible.vehicule || ''}` : cible?.devis ? `devis-${cible.devis}-${cible.vehicule || ''}` : '';
   const pourContrat = Boolean(cible?.contrat);
   const peutAjouter = pourContrat ? aLeDroit('contrats.update') : aLeDroit('devis.update') || aLeDroit('devis.create');
 
@@ -167,6 +170,7 @@ export const PiecesVehiculeAuto = ({
         try {
           await documentsAutoApi.ajouter(actuelle, type, aEnvoyer, donnees);
           await recharger();
+          onModificationRef.current?.();
         } catch (e) {
           toastError(`${libelle} « ${fichier.name} » non enregistrée : ${messageErreur(e)}.`);
         }
@@ -197,6 +201,7 @@ export const PiecesVehiculeAuto = ({
     try {
       await documentsAutoApi.retirer(document.Id);
       await recharger();
+      onModificationRef.current?.();
     } catch (e) {
       toastError(`La pièce n'a pas été retirée : ${messageErreur(e)}.`);
     }
@@ -335,6 +340,55 @@ export const PiecesVehiculeAuto = ({
           .catch(() => toastError(`« ${consulte.Nom} » n'a pas pu être téléchargé.`))}
       />
     </section>
+  );
+};
+
+/** Flotte, fiche du contrat : véhicules du contrat avec leurs pièces ; le véhicule choisi montre les siennes, à consulter ou compléter.
+    Une pièce rattachée à une immatriculation absente du contrat (véhicule retiré du devis) reste accessible. */
+export const PiecesFlotteAuto = ({ cible }) => {
+  const [etat, setEtat] = useState({ chargement: true, vehicules: [], documents: [], erreur: '' });
+  const [choisi, setChoisi] = useState('');
+  const charger = useCallback(async () => {
+    try {
+      const reponse = await documentsAutoApi.lister({ contrat: cible?.contrat, devis: cible?.devis });
+      const vehicules = reponse.Vehicules || [];
+      const documents = reponse.Documents || [];
+      const connus = new Set(vehicules.map((v) => v.Vehicule));
+      const autres = [...new Set(documents.map((d) => d.Vehicule).filter((v) => v && !connus.has(v)))]
+        .map((v) => ({ Vehicule: v, Immatriculation: v }));
+      const tous = [...vehicules, ...autres];
+      setEtat({ chargement: false, vehicules: tous, documents, erreur: '' });
+      setChoisi((actuel) => (tous.some((v) => v.Vehicule === actuel) ? actuel : tous[0]?.Vehicule || ''));
+    } catch (e) {
+      setEtat({ chargement: false, vehicules: [], documents: [], erreur: e?.response?.status === 503 ? messageErreur(e) : 'Pièces indisponibles pour le moment.' });
+    }
+  }, [cible?.contrat, cible?.devis]);
+  useEffect(() => { charger(); }, [charger]);
+  const vehicule = etat.vehicules.find((v) => v.Vehicule === choisi);
+  return (
+    <div className="pieces-flotte">
+      {etat.chargement && <div className="pieces-auto-travail" role="status"><Loader2 size={14} className="spin" aria-hidden="true" /> Chargement…</div>}
+      {etat.erreur && <div className="pieces-auto-alerte"><AlertTriangle size={14} aria-hidden="true" /> {etat.erreur}</div>}
+      {!etat.chargement && !etat.erreur && !etat.vehicules.length && <div className="pieces-auto-vide">Aucun véhicule</div>}
+      {etat.vehicules.length > 0 && (
+        <div className="pieces-flotte-vehicules" role="tablist" aria-label="Véhicules de la flotte">
+          {etat.vehicules.map((v) => {
+            const nombre = etat.documents.filter((d) => d.Vehicule === v.Vehicule).length;
+            return (
+              <button key={v.Vehicule} type="button" role="tab" aria-selected={choisi === v.Vehicule}
+                className={`pieces-flotte-vehicule${choisi === v.Vehicule ? ' actif' : ''}`} onClick={() => setChoisi(v.Vehicule)}>
+                <span>{v.Immatriculation}</span>
+                <span className="pieces-auto-detail">{nombre ? `${nombre} pièce${nombre > 1 ? 's' : ''}` : 'Aucune pièce'}</span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+      {vehicule && (
+        <PiecesVehiculeAuto key={vehicule.Vehicule} cible={{ ...cible, vehicule: vehicule.Vehicule }}
+          titre={`Pièces du véhicule ${vehicule.Immatriculation}`} onModification={charger} />
+      )}
+    </div>
   );
 };
 

@@ -7,7 +7,7 @@ import { estAvenantPolice, imprimerAvenantPolice } from '../../../utils/impressi
 import { FenetrePieceJointe, usePieceJointe } from '../../../components/common/PieceJointe';
 import { Modal } from '../../../components/common/Modal';
 import { TYPES_PIECES_AUTO } from '../../../utils/lectureDocumentsAuto';
-import { PiecesVehiculeAuto } from '../quotes/PiecesVehiculeAuto';
+import { PiecesFlotteAuto, PiecesVehiculeAuto } from '../quotes/PiecesVehiculeAuto';
 import { ContractDocumentsModal } from './ContractDocumentsModal';
 import { ReleveCompteModal } from './ReleveCompteModal';
 import { CourrierRenouvellementModal } from '../clients/CourrierRenouvellementModal';
@@ -47,23 +47,31 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
   const pieceJointe = usePieceJointe('contrat', contract ? id : null);
   const [pieceOuverte, setPieceOuverte] = useState(false);
 
-  // Automobile mono : carte grise, visite technique et preuve de paiement du véhicule (pièces du devis d'origine), à
-  // consulter ou à compléter après l'émission
+  // Automobile : carte grise, visite technique et preuve de paiement du véhicule (pièces du devis d'origine), à consulter ou
+  // à compléter après l'émission ; flotte : pièces de chaque véhicule
   const contratAutoMono = contratAuto && !contrat.raw?.flotte;
+  const contratAutoFlotte = contratAuto && Boolean(contrat.raw?.flotte);
   const [piecesVehicule, setPiecesVehicule] = useState(null);
   const [piecesVehiculeOuvertes, setPiecesVehiculeOuvertes] = useState(false);
   useEffect(() => {
     let actif = true;
-    if (id && contratAutoMono && !piecesVehiculeOuvertes) {
+    if (id && (contratAutoMono || contratAutoFlotte) && !piecesVehiculeOuvertes) {
       documentsAutoApi.lister({ contrat: id })
-        .then((r) => { if (actif) setPiecesVehicule(r.Documents || []); })
+        .then((r) => { if (actif) setPiecesVehicule({ documents: r.Documents || [], vehicules: r.Vehicules || [] }); })
         .catch(() => { if (actif) setPiecesVehicule(null); });
     }
     return () => { actif = false; };
-  }, [id, contratAutoMono, piecesVehiculeOuvertes]);
-  const resumePiecesVehicule = piecesVehicule
-    ? TYPES_PIECES_AUTO.filter((t) => piecesVehicule.some((d) => d.Type === t.cle)).map((t) => t.libelle).join(', ') || 'Aucune pièce'
-    : '';
+  }, [id, contratAutoMono, contratAutoFlotte, piecesVehiculeOuvertes]);
+  const resumePiecesVehicule = (() => {
+    if (!piecesVehicule) return '';
+    const { documents, vehicules } = piecesVehicule;
+    if (contratAutoFlotte) {
+      if (!documents.length) return 'Aucune pièce';
+      const avecPieces = vehicules.filter((v) => documents.some((d) => d.Vehicule === v.Vehicule)).length;
+      return `${documents.length} pièce${documents.length > 1 ? 's' : ''}, ${avecPieces} véhicule${avecPieces > 1 ? 's' : ''} sur ${vehicules.length}`;
+    }
+    return TYPES_PIECES_AUTO.filter((t) => documents.some((d) => d.Type === t.cle)).map((t) => t.libelle).join(', ') || 'Aucune pièce';
+  })();
 
   // Dommages : documents de production de la catégorie (ex. « Garantie de soumission » d'une caution de soumission,
   // Réglages Dommages), proposés d'après le risque saisi
@@ -150,9 +158,9 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
       { cle: 'attestation', libelle: 'Editions Attestation', action: 'Editer', ouvrir: () => setFenetreDocument('attestation'), fenetre: true },
       { cle: 'carte_brune', libelle: 'Carte Brune', action: 'Imprimer', ouvrir: () => setFenetreDocument('carte_brune'), fenetre: true },
     ] : []),
-    ...(contratAutoMono ? [
-      { cle: 'pieces-vehicule', libelle: 'Pièces du véhicule', detail: resumePiecesVehicule, action: 'Consulter',
-        ouvrir: () => setPiecesVehiculeOuvertes(true), fenetre: true },
+    ...(contratAutoMono || contratAutoFlotte ? [
+      { cle: 'pieces-vehicule', libelle: contratAutoFlotte ? 'Pièces des véhicules' : 'Pièces du véhicule', detail: resumePiecesVehicule,
+        action: 'Consulter', ouvrir: () => setPiecesVehiculeOuvertes(true), fenetre: true },
     ] : []),
     ...(pieceJointe?.Presente ? [
       { cle: 'piece-jointe', libelle: 'Pièce jointe', detail: pieceJointe.Nom, action: 'Consulter', ouvrir: () => setPieceOuverte(true), fenetre: true },
@@ -173,10 +181,10 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
       {/* Relevé de compte (quittance remise au client, modèle OREOLE) */}
       <ReleveCompteModal isOpen={releveOuvert} onClose={() => setReleveOuvert(false)} idContrat={id} />
       <FenetrePieceJointe type="contrat" id={id} fiche={pieceJointe} isOpen={pieceOuverte} onClose={() => setPieceOuverte(false)} />
-      {contratAutoMono && (
-        <Modal isOpen={piecesVehiculeOuvertes} onClose={() => setPiecesVehiculeOuvertes(false)} title="Pièces du véhicule"
-          subtitle={contrat.numeropolice || ''} maxWidth="min(1000px, 96vw)">
-          {piecesVehiculeOuvertes && <PiecesVehiculeAuto cible={{ contrat: id }} titre="" />}
+      {(contratAutoMono || contratAutoFlotte) && (
+        <Modal isOpen={piecesVehiculeOuvertes} onClose={() => setPiecesVehiculeOuvertes(false)}
+          title={contratAutoFlotte ? 'Pièces des véhicules' : 'Pièces du véhicule'} subtitle={contrat.numeropolice || ''} maxWidth="min(1000px, 96vw)">
+          {piecesVehiculeOuvertes && (contratAutoFlotte ? <PiecesFlotteAuto cible={{ contrat: id }} /> : <PiecesVehiculeAuto cible={{ contrat: id }} titre="" />)}
         </Modal>
       )}
       {courrierAutresBranches && (

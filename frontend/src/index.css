@@ -5380,6 +5380,17 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .pieces-auto-ecart .btn { font-size: 0.72rem; padding: 0.2rem 0.55rem; flex: none; }
 .pieces-auto-alerte { display: flex; align-items: center; gap: 0.35rem; font-size: 0.76rem; color: var(--accent-amber); }
 .pieces-auto-alerte svg { flex: none; }
+/* Flotte, fiche du contrat : un onglet par véhicule (PiecesFlotteAuto) */
+.pieces-flotte { display: flex; flex-direction: column; gap: 1rem; }
+.pieces-flotte-vehicules { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pieces-flotte-vehicule {
+  display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem; padding: 0.45rem 0.75rem; border-radius: 8px;
+  border: 1px solid var(--border-subtle); background: rgba(148, 163, 184, 0.06); color: var(--text-primary);
+  font-size: 0.82rem; font-weight: 700; cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;
+}
+.pieces-flotte-vehicule:hover { border-color: var(--primary-500); }
+.pieces-flotte-vehicule.actif { border-color: var(--primary-500); background: rgba(59, 130, 246, 0.12); }
+.pieces-flotte-vehicule:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
   .pieces-auto-carte, .pieces-auto-fichier, .pieces-auto-lus span { animation: none; }
   .pieces-auto-barre span { transition: none; }

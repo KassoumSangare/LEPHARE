@@ -4,7 +4,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useNavigate } from '../../../utils/navigationDevis';
 import { dataStore } from '../../../api/dataStore';
 import { formatDate, joursAnneeDepuis, joursInclusifs } from '../../../utils/dateUtils';
-import { quoteApi, customerApi, settingsApi, contractApi, brouillonApi } from '../../../api/endpoints';
+import { quoteApi, customerApi, settingsApi, contractApi, brouillonApi, documentsAutoApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import {
   Car,
@@ -31,6 +31,7 @@ import {
   X,
   Edit3,
   FileSpreadsheet,
+  Paperclip,
 } from 'lucide-react';
 import { ViewQuoteModal } from './ViewQuoteModal';
 import { GarantiesVehiculeFlotteModal } from './GarantiesVehiculeFlotteModal';
@@ -485,6 +486,16 @@ export const NewAutoQuotePage = () => {
   // Pièces du véhicule mono (carte grise, visite technique, preuve de paiement) choisies avant le premier
   // enregistrement du devis : jointes au devis dès qu'il est enregistré (PiecesVehiculeAuto)
   const [piecesEnAttente, setPiecesEnAttente] = useState([]);
+  // Flotte (demande du 2026-12-09) : pièces de chaque véhicule, par clé du véhicule dans la liste (CLE_SAISIE pour le véhicule en
+  // cours de saisie), jointes à l'enregistrement de la flotte ; pièces enregistrées de tout le devis (décompte par véhicule)
+  const [piecesFlotte, setPiecesFlotte] = useState({});
+  const [piecesFlotteEnregistrees, setPiecesFlotteEnregistrees] = useState([]);
+  // Clé du véhicule en cours de saisie (pas encore ajouté à la liste) : il la garde à son ajout, avec ses pièces
+  const [clePiecesSaisie, setClePiecesSaisie] = useState(() => `p${Date.now()}`);
+  // Valeurs laissées par le véhicule précédent au début de la saisie d'un nouveau véhicule de flotte : une pièce lue les remplace
+  const departFlotteRef = useRef(null);
+  // Véhicule dont les pièces sont affichées : une lecture terminée après un changement de véhicule ne remplit pas la saisie
+  const clePiecesAfficheeRef = useRef(null);
 
   // Checkboxes techniques métier OREOLE
   const [carburantAutreMatiere, setCarburantAutreMatiere] = useState(false);
@@ -1104,13 +1115,15 @@ export const NewAutoQuotePage = () => {
       && motif(idSousGarantie);
   };
   // Pièce du véhicule lue (carte grise, visite technique) : chaque champ lu remplit la saisie s'il est vide ou encore à
-  // sa valeur de départ (nouveau devis) ; un champ déjà saisi autrement est proposé au remplacement. Rend le bilan
-  // affiché sous la pièce (PiecesVehiculeAuto).
+  // sa valeur de départ (nouveau devis, ou nouveau véhicule de flotte) ; un champ déjà saisi autrement est proposé au
+  // remplacement. Rend le bilan affiché sous la pièce (PiecesVehiculeAuto).
   const departVehicule = useRef({ marqueVehicule, genreVehicule, energie, puissanceFiscale, nombrePlace, chargeUtile, dateMec }).current;
   const appliquerLecturePiece = (type, lecture) => {
     if (type === 'PREUVE_PAIEMENT') return null;
     const champs = lecture?.champs || {};
-    const nouveau = !editIddevis && !brouillonParam;
+    const nouveauFlotte = typeContrat === 'FLOTTE' && editingFlotteIndex === null;
+    const nouveau = nouveauFlotte || (!editIddevis && !brouillonParam);
+    const depart = (nouveauFlotte && departFlotteRef.current) || departVehicule;
     const bilan = { appliques: [], differents: [], alertes: [] };
     const proposer = (cle, lu, actuel, depart, appliquer) => {
       if (lu === undefined || lu === null || lu === '') return;
@@ -1135,23 +1148,23 @@ export const NewAutoQuotePage = () => {
       return bilan;
     }
     proposer('chassis', champs.chassis, numeroChassis, '', () => setNumeroChassis(champs.chassis));
-    proposer('marque', champs.marque, marqueVehicule, departVehicule.marqueVehicule, () => {
+    proposer('marque', champs.marque, marqueVehicule, depart.marqueVehicule, () => {
       setMarqueVehicule(champs.marque.libelle);
       setMarqueId(champs.marque.id);
     });
     proposer('modele', champs.modele, modeleVehicule, '', () => setModeleVehicule(champs.modele));
-    proposer('genre', champs.genre, genreVehicule, departVehicule.genreVehicule, () => {
+    proposer('genre', champs.genre, genreVehicule, depart.genreVehicule, () => {
       setGenreVehicule(champs.genre.libelle);
       setGenreId(champs.genre.id);
     });
-    proposer('energie', champs.energie, energie, departVehicule.energie, () => {
+    proposer('energie', champs.energie, energie, depart.energie, () => {
       setEnergie(champs.energie);
       setEnergieId({ Essence: 1, Diesel: 2, Électrique: 3, Hybride: 4 }[champs.energie] || 1);
     });
-    proposer('puissance', champs.puissance, puissanceFiscale, departVehicule.puissanceFiscale, () => setPuissanceFiscale(champs.puissance));
-    proposer('places', champs.places, nombrePlace, departVehicule.nombrePlace, () => setNombrePlace(champs.places));
-    proposer('chargeUtile', champs.chargeUtile, chargeUtile, departVehicule.chargeUtile, () => setChargeUtile(champs.chargeUtile));
-    proposer('dateMec', champs.dateMec, dateMec, departVehicule.dateMec, () => { mecSaisieRef.current = true; setDateMec(champs.dateMec); });
+    proposer('puissance', champs.puissance, puissanceFiscale, depart.puissanceFiscale, () => setPuissanceFiscale(champs.puissance));
+    proposer('places', champs.places, nombrePlace, depart.nombrePlace, () => setNombrePlace(champs.places));
+    proposer('chargeUtile', champs.chargeUtile, chargeUtile, depart.chargeUtile, () => setChargeUtile(champs.chargeUtile));
+    proposer('dateMec', champs.dateMec, dateMec, depart.dateMec, () => { mecSaisieRef.current = true; setDateMec(champs.dateMec); });
     if (lecture?.infos?.marqueLue) bilan.alertes.push(`Marque lue absente de la liste : ${lecture.infos.marqueLue}`);
     return bilan;
   };
@@ -1185,6 +1198,7 @@ export const NewAutoQuotePage = () => {
     || Boolean(garantiesFlotte[v.cle]?.bareme);
 
   const viderSaisieVehicule = () => {
+    departFlotteRef.current = { marqueVehicule, genreVehicule, energie, puissanceFiscale, nombrePlace, chargeUtile, dateMec };
     setImmatriculation('');
     setNumeroCarteBrune('');
     setNumeroChassis('');
@@ -1211,7 +1225,9 @@ export const NewAutoQuotePage = () => {
       setEditingFlotteIndex(null);
       success(`Véhicule ${v.immatriculation} mis à jour dans la flotte.`);
     } else {
-      const cle = nouvelleCleVehicule();
+      // Clé de la saisie : les pièces choisies pendant la saisie suivent le véhicule
+      const cle = clePiecesSaisie;
+      setClePiecesSaisie(nouvelleCleVehicule());
       setFlotteVehicules((prev) => [...prev, { ...v, cle, idDevisDetail: null, enregistre: false, origine: null }]);
       // Les garanties personnalisées pendant la saisie suivent le véhicule ajouté
       setGarantiesFlotte((prev) => {
@@ -1280,6 +1296,7 @@ export const NewAutoQuotePage = () => {
     }
     setFlotteVehicules((prev) => prev.filter((_, i) => i !== idx));
     oublierGarantiesVehicule(veh.cle);
+    setPiecesFlotte((prev) => { const { [veh.cle]: _retirees, ...reste } = prev; return reste; });
     if (editingFlotteIndex === idx) handleAnnulerModificationVehicule();
     else if (editingFlotteIndex !== null && editingFlotteIndex > idx) setEditingFlotteIndex(editingFlotteIndex - 1);
     info(veh.enregistre
@@ -1893,6 +1910,8 @@ export const NewAutoQuotePage = () => {
               cle: `d${l.iddevisdetail}`,
               idDevisDetail: l.iddevisdetail,
               enregistre: true,
+              // Immatriculation en base : ses pièces y sont rattachées (corrigée, elle les emporte à l'enregistrement)
+              immatEnregistree: l.matricule,
               // Garanties du véhicule en base, montrées par « Garanties de l'offre » tant qu'il est
               // inchangé ; dans l'ordre du barème (RC en tête), rendu par le serveur
               garantiesEnregistrees: garantiesDepuisDevis(l.garanties_enregistrees, Number(l.nombreplace) || 5),
@@ -1910,6 +1929,7 @@ export const NewAutoQuotePage = () => {
           setFlotteVehicules(vehicules);
           setVehiculesRetires([]);
           setGarantiesFlotte({});
+          setPiecesFlotte({});
           // L'écran Véhicule montre le premier véhicule, en modification
           if (vehicules.length) setEditingFlotteIndex(0);
         }
@@ -2554,7 +2574,7 @@ export const NewAutoQuotePage = () => {
         prises.add(id);
         repris += 1;
         retires = retires.filter((r) => Number(r.idDevisDetail) !== id);
-        return { ...v, idDevisDetail: id, enregistre: true, origine: null };
+        return { ...v, idDevisDetail: id, enregistre: true, origine: null, immatEnregistree: v.immatriculation };
       });
       // Gardé tout de suite : un essai interrompu ne doit plus supprimer la ligne reprise
       if (repris) {
@@ -2623,9 +2643,18 @@ export const NewAutoQuotePage = () => {
         idDevis = obj.IdDevis;
         setEditIddevis(idDevis);
       }
-      const maj = { ...v, idDevisDetail: obj.IdDevisDetail || v.idDevisDetail, enregistre: true };
+      const maj = { ...v, idDevisDetail: obj.IdDevisDetail || v.idDevisDetail, enregistre: true, immatEnregistree: v.immatriculation };
       maj.origine = empreinteVehicule(maj);
       vehicules = vehicules.map((x) => (x.cle === v.cle ? maj : x));
+      // Immatriculation corrigée d'un véhicule déjà enregistré : ses pièces la suivent (sans bloquer l'enregistrement)
+      if (v.enregistre && v.immatEnregistree && cleImmatriculation(v.immatEnregistree) !== cleImmatriculation(v.immatriculation)) {
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await documentsAutoApi.renommerVehicule(idDevis, v.immatEnregistree, v.immatriculation);
+        } catch (e) {
+          warning(`Pièces du véhicule ${v.immatriculation} restées sous son ancienne immatriculation ${v.immatEnregistree} : ${messageEnregistrement(e)}.`);
+        }
+      }
     }
     setFlotteVehicules(vehicules);
 
@@ -2736,8 +2765,52 @@ export const NewAutoQuotePage = () => {
     setEnteteOrigine(enteteDevis);
     // Tout est enregistré : seules restent les garanties d'un véhicule saisi hors de la liste
     setGarantiesFlotte((prev) => (prev[CLE_SAISIE] ? { [CLE_SAISIE]: prev[CLE_SAISIE] } : {}));
+    await joindrePiecesFlotte(idDevis, vehicules);
     return idDevis;
   };
+
+  // Pièces des véhicules de la flotte (carte grise, visite technique, preuve de paiement) choisies avant leur enregistrement :
+  // jointes à chaque véhicule par son immatriculation, sans bloquer le devis ; une pièce refusée reste en attente
+  const chargerPiecesFlotte = async (idDevis) => {
+    if (!idDevis) { setPiecesFlotteEnregistrees([]); return; }
+    try {
+      setPiecesFlotteEnregistrees((await documentsAutoApi.lister({ devis: idDevis })).Documents || []);
+    } catch {
+      setPiecesFlotteEnregistrees([]);
+    }
+  };
+  const joindrePiecesFlotte = async (idDevis, vehicules) => {
+    const restes = {};
+    let nonJointes = 0;
+    let erreur = '';
+    for (const v of vehicules) {
+      const pieces = piecesFlotte[v.cle] || [];
+      if (!pieces.length) continue;
+      // eslint-disable-next-line no-await-in-loop
+      const echecs = await envoyerPiecesEnAttente({ devis: idDevis, vehicule: cleImmatriculation(v.immatriculation) }, pieces);
+      restes[v.cle] = { envoyees: new Set(pieces.map((p) => p.cle)), echecs };
+      nonJointes += echecs.length;
+      erreur = erreur || echecs[0]?.erreur || '';
+    }
+    if (Object.keys(restes).length) {
+      setPiecesFlotte((prev) => {
+        const suite = { ...prev };
+        for (const [cle, { envoyees, echecs }] of Object.entries(restes)) {
+          suite[cle] = [...echecs, ...(prev[cle] || []).filter((p) => !envoyees.has(p.cle))];
+          if (!suite[cle].length) delete suite[cle];
+        }
+        return suite;
+      });
+      if (nonJointes) {
+        warning(`Devis enregistré sans ${nonJointes > 1 ? `${nonJointes} pièces` : 'une pièce'} des véhicules (${erreur}) : à joindre depuis le devis.`);
+      }
+    }
+    await chargerPiecesFlotte(idDevis);
+  };
+  useEffect(() => {
+    if (typeContrat === 'FLOTTE' && editIddevis) chargerPiecesFlotte(editIddevis);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [typeContrat, editIddevis]);
 
   // ----------------------------------------------------
   // ENREGISTREMENT & VALIDATION DU DEVIS AUTOMOBILE
@@ -3617,6 +3690,35 @@ export const NewAutoQuotePage = () => {
             />
           )}
 
+          {/* Flotte : pièces du véhicule saisi ou modifié, rattachées à son immatriculation */}
+          {typeContrat === 'FLOTTE' && (() => {
+            const vehiculeEdite = editingFlotteIndex !== null ? flotteVehicules[editingFlotteIndex] : null;
+            const cle = vehiculeEdite?.cle || clePiecesSaisie;
+            const cible = editIddevis && vehiculeEdite?.enregistre && vehiculeEdite.immatEnregistree
+              ? { devis: editIddevis, vehicule: cleImmatriculation(vehiculeEdite.immatEnregistree) }
+              : null;
+            clePiecesAfficheeRef.current = cle;
+            const immat = String(immatriculation || '').trim().toUpperCase();
+            return (
+              <PiecesVehiculeAuto
+                key={cle}
+                cible={cible}
+                enAttente={piecesFlotte[cle] || []}
+                setEnAttente={(maj) => setPiecesFlotte((prev) => {
+                  const liste = typeof maj === 'function' ? maj(prev[cle] || []) : maj;
+                  const suite = { ...prev, [cle]: liste };
+                  if (!liste.length) delete suite[cle];
+                  return suite;
+                })}
+                listes={{ marques, genres }}
+                onLecture={(type, lecture) => (clePiecesAfficheeRef.current === cle ? appliquerLecturePiece(type, lecture) : null)}
+                onModification={() => chargerPiecesFlotte(editIddevis)}
+                dateReference={dateEffet}
+                titre={`Pièces du véhicule${immat ? ` ${immat}` : ''}`}
+              />
+            );
+          })()}
+
           {/* Ligne 1 : Énergie du véhicule (* requis) | Système de sécurité (* requis) | Formule de sécurité | Formule d'assistance */}
           <div className="responsive-form-row" style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '1.25rem', marginBottom: '1.25rem' }}>
             <div className="form-group">
@@ -4062,7 +4164,19 @@ export const NewAutoQuotePage = () => {
                           key={veh.cle || idx}
                           style={{ borderTop: '1px solid var(--border-subtle)', background: editingFlotteIndex === idx ? 'rgba(245, 158, 11, 0.08)' : 'transparent' }}
                         >
-                          <td style={{ padding: '0.65rem 0.8rem', fontWeight: 700, color: '#38bdf8' }}>{veh.immatriculation}</td>
+                          <td style={{ padding: '0.65rem 0.8rem', fontWeight: 700, color: '#38bdf8' }}>
+                            {veh.immatriculation}
+                            {(() => {
+                              const cleEnBase = veh.immatEnregistree ? cleImmatriculation(veh.immatEnregistree) : '';
+                              const nombre = (cleEnBase ? piecesFlotteEnregistrees.filter((d) => d.Vehicule === cleEnBase).length : 0)
+                                + (piecesFlotte[veh.cle]?.length || 0);
+                              return nombre > 0 && (
+                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.72rem', fontWeight: 500, color: 'var(--text-muted)' }}>
+                                  <Paperclip size={11} aria-hidden="true" /> {nombre} pièce{nombre > 1 ? 's' : ''}
+                                </div>
+                              );
+                            })()}
+                          </td>
                           <td style={{ padding: '0.65rem 0.8rem', color: '#fff' }}>{veh.marqueVehicule} {veh.modeleVehicule}</td>
                           <td style={{ padding: '0.65rem 0.8rem', color: '#cbd5e1' }}>{veh.genreVehicule}</td>
                           <td style={{ padding: '0.65rem 0.8rem', color: '#cbd5e1' }}>

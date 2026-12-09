@@ -679,8 +679,10 @@ urlpatterns = [
     path("courrier-renouvellement/", courrier_renouvellement.courrier_renouvellement, name="courrier-renouvellement"),
     # BNS Automobile de l'assuré selon son ancienneté sans sinistre (production/bns_auto.py)
     path("auto/bns/", bns_auto.bns_client, name="auto-bns"),
-    # Pièces du véhicule Automobile mono : carte grise, visite technique, preuve de paiement (production/documents_auto.py)
+    # Pièces du véhicule Automobile (mono, et par véhicule en flotte) : carte grise, visite technique, preuve de paiement
+    # (production/documents_auto.py)
     path("auto/documents/devis/<int:iddevis>/", documents_auto.documents_devis, name="auto-documents-devis"),
+    path("auto/documents/devis/<int:iddevis>/vehicule/", documents_auto.renommer_vehicule, name="auto-documents-vehicule"),
     path("auto/documents/contrat/<int:idcontrat>/", documents_auto.documents_contrat, name="auto-documents-contrat"),
     path("auto/documents/<int:pk>/fichier/", documents_auto.fichier_document, name="auto-documents-fichier"),
     path("auto/documents/<int:pk>/", documents_auto.retirer_document, name="auto-documents-retrait"),
