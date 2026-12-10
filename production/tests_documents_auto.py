@@ -141,20 +141,31 @@ class FlottePiecesAutoTests(SimpleTestCase):
         self.assertIn("immatriculation du véhicule", reponse.data["detail"])
         modele.objects.create.assert_not_called()
 
-    def test_ajout_rattache_au_vehicule_en_flotte_et_libre_en_mono(self):
+    def ajout(self, vehicule, flotte, vehicules=("AA831JJ01",)):
         from .documents_auto import _ajouter
 
+        with mock.patch("production.documents_auto.DocumentAuto") as modele, \
+                mock.patch("production.documents_auto.PieceJointe"), \
+                mock.patch("production.documents_auto.transaction"), \
+                mock.patch("production.documents_auto._vehicules", return_value=[{"Vehicule": v} for v in vehicules]), \
+                mock.patch("production.documents_auto._ligne", return_value={}):
+            modele.objects.filter.return_value.count.return_value = 0
+            reponse = _ajouter(self.requete({"type": "CARTE_GRISE", "vehicule": vehicule}), {"iddevis": 5, "idproduit": 1, "flotte": flotte})
+        return reponse, modele
+
+    def test_ajout_rattache_au_vehicule_en_flotte_et_libre_en_mono(self):
         for flotte, attendu in ((True, "AA831JJ01"), (False, "")):
-            with mock.patch("production.documents_auto.DocumentAuto") as modele, \
-                    mock.patch("production.documents_auto.PieceJointe"), \
-                    mock.patch("production.documents_auto.transaction"), \
-                    mock.patch("production.documents_auto._ligne", return_value={}):
-                modele.objects.filter.return_value.count.return_value = 0
-                reponse = _ajouter(self.requete({"type": "CARTE_GRISE", "vehicule": "aa-831-jj-01"}),
-                                   {"iddevis": 5, "idproduit": 1, "flotte": flotte})
+            reponse, modele = self.ajout("aa-831-jj-01", flotte)
             self.assertEqual(reponse.status_code, 201, flotte)
             self.assertEqual(modele.objects.filter.call_args.kwargs["matricule"], attendu)
             self.assertEqual(modele.objects.create.call_args.kwargs["matricule"], attendu)
+
+    def test_ajout_refuse_pour_un_vehicule_absent_du_devis(self):
+        # Une immatriculation inventée ne contourne pas le plafond de fichiers par type
+        reponse, modele = self.ajout("ZZ 999 ZZ 01", True)
+        self.assertEqual(reponse.status_code, 400)
+        self.assertIn("pas dans la flotte", reponse.data["detail"])
+        modele.objects.create.assert_not_called()
 
     def test_liste_par_vehicule_avec_les_vehicules_du_devis(self):
         from .documents_auto import _liste
@@ -171,7 +182,9 @@ class FlottePiecesAutoTests(SimpleTestCase):
         self.assertTrue(flotte["Flotte"])
         self.assertNotIn("Vehicules", mono)
 
-    def renommer(self, devis, corps):
+    DEVIS = {"iddevis": 5, "idproduit": 1, "flotte": True, "confirme": False, "contrat": False}
+
+    def renommer(self, devis, corps, droits=("devis.update",), vehicules=("AA832JJ01",)):
         from rest_framework.test import APIRequestFactory, force_authenticate
 
         from .documents_auto import renommer_vehicule
@@ -181,21 +194,38 @@ class FlottePiecesAutoTests(SimpleTestCase):
         # Garde centrale (droits, compte) hors sujet ici : ses règles sont vérifiées par test_garde_du_renommage
         with mock.patch("autorisations.garde.controler"), \
                 mock.patch("production.documents_auto._devis", return_value=devis), \
+                mock.patch("production.documents_auto._vehicules", return_value=[{"Vehicule": v} for v in vehicules]), \
+                mock.patch("production.documents_auto.a_le_droit", side_effect=lambda u, d: d in droits), \
                 mock.patch("production.documents_auto.DocumentAuto") as modele, \
                 mock.patch("production.documents_auto.transaction"):
-            modele.objects.filter.return_value.update.return_value = 2
+            selection = modele.objects.filter.return_value
+            selection.update.return_value = 2
+            selection.filter.return_value.update.return_value = 1
             return renommer_vehicule(requete, iddevis=5), modele
 
     def test_immatriculation_corrigee_emporte_les_pieces(self):
-        reponse, modele = self.renommer({"iddevis": 5, "flotte": True, "confirme": False}, {"Ancien": "AA-831-JJ-01", "Nouveau": "AA 832 JJ 01"})
+        reponse, modele = self.renommer(self.DEVIS, {"Ancien": "AA-831-JJ-01", "Nouveau": "AA 832 JJ 01"})
         self.assertEqual(reponse.status_code, 200)
         self.assertEqual(reponse.data["Deplaces"], 2)
         modele.objects.filter.assert_called_once_with(iddevis=5, matricule="AA831JJ01")
         modele.objects.filter.return_value.update.assert_called_once_with(matricule="AA832JJ01")
 
-    def test_renommage_refuse_hors_flotte_ou_contrat_emis(self):
-        for devis in ({"iddevis": 5, "flotte": False, "confirme": False}, {"iddevis": 5, "flotte": True, "confirme": True}):
-            reponse, modele = self.renommer(devis, {"Ancien": "A1", "Nouveau": "B2"})
+    def test_sans_droit_de_modifier_les_devis_seules_ses_pieces_suivent(self):
+        reponse, modele = self.renommer(self.DEVIS, {"Ancien": "AA831JJ01", "Nouveau": "AA832JJ01"}, droits=("devis.create",))
+        self.assertEqual(reponse.data["Deplaces"], 1)
+        modele.objects.filter.return_value.filter.assert_called_once_with(idoperateur=7)
+        modele.objects.filter.return_value.update.assert_not_called()
+
+    def test_renommage_refuse(self):
+        cas = (
+            ({**self.DEVIS, "flotte": False}, ("AA832JJ01",)),
+            ({**self.DEVIS, "confirme": True}, ("AA832JJ01",)),
+            ({**self.DEVIS, "contrat": True}, ("AA832JJ01",)),
+            ({**self.DEVIS, "idproduit": 8}, ("AA832JJ01",)),
+            (self.DEVIS, ("BB111BB01",)),  # nouvelle immatriculation absente du devis
+        )
+        for devis, vehicules in cas:
+            reponse, modele = self.renommer(devis, {"Ancien": "AA831JJ01", "Nouveau": "AA832JJ01"}, vehicules=vehicules)
             self.assertEqual(reponse.status_code, 400, devis)
             modele.objects.filter.assert_not_called()
 

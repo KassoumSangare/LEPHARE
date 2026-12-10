@@ -187,6 +187,9 @@ def _ajouter(request, devis):
     matricule = cle_vehicule(request.data.get("vehicule")) if devis["flotte"] else ""
     if devis["flotte"] and not matricule:
         return Response({"detail": "Flotte : indiquez l'immatriculation du véhicule de la pièce."}, status=status.HTTP_400_BAD_REQUEST)
+    # Véhicule enregistré dans le devis seulement : le plafond par type vaut par véhicule réel, pas par immatriculation inventée
+    if devis["flotte"] and matricule not in {v["Vehicule"] for v in _vehicules(devis["iddevis"])}:
+        return Response({"detail": "Ce véhicule n'est pas dans la flotte de ce devis : enregistrez-le d'abord."}, status=status.HTTP_400_BAD_REQUEST)
     if DocumentAuto.objects.filter(iddevis=devis["iddevis"], matricule=matricule, type_document=type_document).count() >= PAR_TYPE_MAX:
         return Response({"detail": f"{LIBELLES[type_document]} : {PAR_TYPE_MAX} fichiers au plus" + (" par véhicule." if matricule else ".")},
                         status=status.HTTP_400_BAD_REQUEST)
@@ -298,16 +301,22 @@ def retirer_document(request, pk):
 @parser_classes([JSONParser])
 def renommer_vehicule(request, iddevis):
     """POST /api/auto/documents/devis/<iddevis>/vehicule/ {"Ancien", "Nouveau"} : immatriculation d'un véhicule de flotte corrigée
-    dans le devis (avant sa confirmation) ; ses pièces la suivent. Rend le nombre de pièces rattachées au nouveau numéro."""
+    dans le devis (avant sa confirmation) ; ses pièces la suivent. Nouveau : véhicule enregistré dans le devis. Sans le droit de
+    modifier les devis, seules les pièces envoyées par l'utilisateur lui-même sont déplacées. Rend le nombre de pièces déplacées."""
     devis = _devis(iddevis)
     ancien, nouveau = cle_vehicule(request.data.get("Ancien")), cle_vehicule(request.data.get("Nouveau"))
-    if not devis["flotte"] or not ancien or not nouveau:
+    if devis["idproduit"] != ID_PRODUIT_AUTO or not devis["flotte"] or not ancien or not nouveau:
         return Response({"detail": "Immatriculations du véhicule de flotte attendues."}, status=status.HTTP_400_BAD_REQUEST)
-    if devis["confirme"]:
+    if devis["confirme"] or devis["contrat"]:
         return Response({"detail": "Contrat émis : les pièces gardent l'immatriculation du contrat."}, status=status.HTTP_400_BAD_REQUEST)
     try:
+        if nouveau not in {v["Vehicule"] for v in _vehicules(devis["iddevis"])}:
+            return Response({"detail": "Ce véhicule n'est pas dans la flotte de ce devis."}, status=status.HTTP_400_BAD_REQUEST)
+        documents = DocumentAuto.objects.filter(iddevis=devis["iddevis"], matricule=ancien)
+        if not a_le_droit(request.user, "devis.update"):
+            documents = documents.filter(idoperateur=request.user.id)
         with transaction.atomic():
-            deplaces = DocumentAuto.objects.filter(iddevis=devis["iddevis"], matricule=ancien).update(matricule=nouveau) if ancien != nouveau else 0
+            deplaces = documents.update(matricule=nouveau) if ancien != nouveau else 0
     except DatabaseError:
         return _indisponible()
     return Response({"IdDevis": devis["iddevis"], "Vehicule": nouveau, "Deplaces": deplaces})
