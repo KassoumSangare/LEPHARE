@@ -1,14 +1,15 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { saisirTexte } from '../../../utils/dialogue';
 import {
-  Ban, Banknote, CalendarDays, CheckCircle2, ClipboardList, Coins, FileSpreadsheet, FileText, Hourglass, Inbox, Loader2, Mail,
-  Printer, RefreshCw, Send, Wallet,
+  Ban, Banknote, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Coins, FileSpreadsheet, FileText, Hourglass,
+  Inbox, Loader2, Mail, Printer, RefreshCw, Send, Wallet,
 } from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
 import {
   Anime, Detail, francs, heureMaj, Jauge, MiniBarres, nombre, pluriel, pourcent, Repartition, Section, Tuile,
 } from '../../../components/common/Cockpit';
 import { Modal } from '../../../components/common/Modal';
+import { MontantSaisi } from '../../../components/common/MontantSaisi';
 import { SqueletteLignes } from '../../../components/common/Squelette';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { useToast } from '../../../context/ToastContext';
@@ -327,19 +328,50 @@ const DerniersReglements = ({ reglements, onOuvrir }) => (reglements.length ? (
 // Modes de règlement d'une commission (production/views_finance.MODES_REGLEMENT_COMMISSION). Demande du 2026-12-08 : espèces
 // et paiement mobile en plus du virement et du chèque ; sans banque ; en espèces, le n° du reçu est facultatif.
 const MODES_REGLEMENT = [
-  { code: 'VIR', libelle: 'Virement', reference: 'Référence du virement', banque: true },
-  { code: 'CHQ', libelle: 'Chèque', reference: 'N° du chèque', banque: true },
-  { code: 'ESP', libelle: 'Espèces', reference: 'N° du reçu', facultatif: true },
-  { code: 'PYM', libelle: 'Paiement mobile', reference: "N° du reçu de l'opérateur", indication: 'Orange Money, MTN, Moov, Wave…' },
+  { code: 'VIR', libelle: 'Virement', reference: 'Référence du virement', banque: true, montant: 'Montant du virement' },
+  { code: 'CHQ', libelle: 'Chèque', reference: 'N° du chèque', banque: true, montant: 'Montant du chèque' },
+  { code: 'ESP', libelle: 'Espèces', reference: 'N° du reçu', facultatif: true, montant: 'Montant reçu' },
+  { code: 'PYM', libelle: 'Paiement mobile', reference: "N° du reçu de l'opérateur", indication: 'Orange Money, MTN, Moov, Wave…', montant: 'Montant reçu' },
 ];
+const arrondi = (n) => Math.round((Number(n) || 0) * 100) / 100;
+const montantFr = (n) => arrondi(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
+const BOUTON_GROUPE = {
+  display: 'inline-flex', alignItems: 'center', gap: '0.3rem', background: 'none', border: 0, padding: 0, font: 'inherit',
+  fontWeight: 700, color: 'inherit', cursor: 'pointer',
+};
 
+// Demande du 2026-12-10 : un même chèque ne s'encaisse qu'une fois ; quand il règle plusieurs affaires (quittances de ce bordereau
+// ou d'autres bordereaux de la compagnie), la somme des affaires cochées est égale à son montant. Le serveur le contrôle aussi
+// (views_finance.imputer_reglement) et refuse un chèque (n° et banque) ou une référence déjà encaissés.
 const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const { success, error: toastError } = useToast();
   const [saisie, setSaisie] = useState({});
+  const [lignes, setLignes] = useState(null);
+  const [parts, setParts] = useState(new Map());
+  const [ouverts, setOuverts] = useState(new Set());
   const [envoi, setEnvoi] = useState(false);
   useEffect(() => {
-    if (reclamation) setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '' });
-  }, [reclamation]);
+    if (!reclamation) return undefined;
+    let annule = false;
+    setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '' });
+    setLignes(null);
+    setParts(new Map());
+    setOuverts(new Set([reclamation.IdReclamation]));
+    // Quittances réclamées de la compagnie restant dues : ce bordereau, cochées en entier, et les autres bordereaux
+    financeApi.commissions({ compagnie: reclamation.IdCompagnie, statut: 'RECLAMEES' })
+      .then((r) => {
+        if (annule) return;
+        const liste = (r.Lignes || []).filter((l) => l.Reste > 0 && l.IdReclamation);
+        setLignes(liste);
+        setParts(new Map(liste.filter((l) => l.IdReclamation === reclamation.IdReclamation).map((l) => [l.IdDetailReversement, l.Reste])));
+      })
+      .catch((err) => {
+        if (annule) return;
+        setLignes([]);
+        toastError(`Quittances des bordereaux indisponibles : ${messageErreurApi(err)}`);
+      });
+    return () => { annule = true; };
+  }, [reclamation]); // eslint-disable-line react-hooks/exhaustive-deps
   const champ = (cle) => (e) => setSaisie((s) => ({ ...s, [cle]: e.target.value }));
   const mode = MODES_REGLEMENT.find((m) => m.code === saisie.Mode) || MODES_REGLEMENT[0];
   // Espèces, paiement mobile : la banque choisie avant le changement de mode est retirée
@@ -348,12 +380,71 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
     setSaisie((s) => ({ ...s, Mode: suivant.code, IdBanque: suivant.banque ? s.IdBanque : '' }));
   };
 
+  // Bordereaux de la compagnie : celui d'où l'encaissement est ouvert d'abord
+  const groupes = [];
+  (lignes || []).forEach((l) => {
+    let g = groupes.find((x) => x.IdReclamation === l.IdReclamation);
+    if (!g) {
+      g = { IdReclamation: l.IdReclamation, Reference: l.Reclamation, Lignes: [] };
+      groupes.push(g);
+    }
+    g.Lignes.push(l);
+  });
+  const courant = reclamation?.IdReclamation;
+  const rang = (g) => (g.IdReclamation === courant ? 0 : 1);
+  groupes.sort((a, b) => rang(a) - rang(b) || a.IdReclamation - b.IdReclamation);
+  const ordre = groupes.flatMap((g) => g.Lignes);
+  const montant = arrondi(saisie.Montant);
+  const total = arrondi([...parts.values()].reduce((s, v) => s + (Number(v) || 0), 0));
+  const ecart = arrondi(montant - total);
+  const partInvalide = (l) => parts.has(l.IdDetailReversement) && (!(Number(parts.get(l.IdDetailReversement)) > 0) || arrondi(parts.get(l.IdDetailReversement)) > arrondi(l.Reste));
+  const invalides = ordre.filter(partInvalide).length;
+  const pret = montant > 0 && parts.size > 0 && ecart === 0 && !invalides;
+
+  const cocher = (l) => setParts((p) => {
+    const suivant = new Map(p);
+    if (suivant.has(l.IdDetailReversement)) suivant.delete(l.IdDetailReversement); else suivant.set(l.IdDetailReversement, l.Reste);
+    return suivant;
+  });
+  const cocherGroupe = (g, tout) => setParts((p) => {
+    const suivant = new Map(p);
+    g.Lignes.forEach((l) => {
+      if (!tout) suivant.delete(l.IdDetailReversement);
+      else if (!suivant.has(l.IdDetailReversement)) suivant.set(l.IdDetailReversement, l.Reste);
+    });
+    return suivant;
+  });
+  const ouvrir = (id) => setOuverts((o) => {
+    const suivant = new Set(o);
+    if (suivant.has(id)) suivant.delete(id); else suivant.add(id);
+    return suivant;
+  });
+  // Montant réparti dans l'ordre sur les affaires cochées (toutes les quittances si aucune n'est cochée), sans dépasser leur reste
+  const repartir = () => {
+    const cibles = parts.size ? ordre.filter((l) => parts.has(l.IdDetailReversement)) : ordre;
+    let disponible = montant;
+    const suivant = new Map();
+    cibles.forEach((l) => {
+      if (disponible <= 0) return;
+      const part = arrondi(Math.min(l.Reste, disponible));
+      suivant.set(l.IdDetailReversement, part);
+      disponible = arrondi(disponible - part);
+    });
+    setParts(suivant);
+    setOuverts((o) => new Set([...o, ...groupes.filter((g) => g.Lignes.some((l) => suivant.has(l.IdDetailReversement))).map((g) => g.IdReclamation)]));
+  };
+
   const enregistrer = async (e) => {
     e.preventDefault();
+    if (!pret) return;
     setEnvoi(true);
     try {
-      const resultat = await financeApi.encaisserCommission(reclamation.IdReclamation, saisie);
-      success(`Règlement de ${fcfa(saisie.Montant)} F enregistré sur ${resultat.Reference} (${resultat.LibelleStatut}).`);
+      const resultat = await financeApi.encaisserCommission(reclamation.IdReclamation, {
+        ...saisie,
+        Affaires: ordre.filter((l) => parts.has(l.IdDetailReversement))
+          .map((l) => ({ IdDetailReversement: l.IdDetailReversement, Montant: arrondi(parts.get(l.IdDetailReversement)) })),
+      });
+      success(`Règlement de ${montantFr(montant)} F enregistré sur ${pluriel(parts.size, 'affaire', 'affaires')} (${resultat.Reference} : ${resultat.LibelleStatut}).`);
       onEnregistre(resultat);
     } catch (err) {
       toastError(`Règlement non enregistré : ${messageErreurApi(err)}`);
@@ -363,10 +454,10 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   };
 
   return (
-    <Modal isOpen={Boolean(reclamation)} onClose={onClose} size="medium" title="Encaissement de commission"
+    <Modal isOpen={Boolean(reclamation)} onClose={onClose} size="large" title="Encaissement de commission"
       subtitle={reclamation ? `${reclamation.Reference} - ${reclamation.Compagnie} - reste dû ${fcfa(reclamation.Reste)} F` : ''}>
       {reclamation && (
-        <form onSubmit={enregistrer} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.8rem' }}>
+        <form onSubmit={enregistrer} style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: '0.8rem' }}>
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="rg-mode">Mode de règlement</label>
             <select id="rg-mode" className="form-control" value={mode.code} onChange={choisirMode}>
@@ -393,19 +484,83 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
               onChange={champ('ReferencePaiement')} placeholder={mode.facultatif ? 'Facultatif' : mode.indication} />
           </div>
           <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" htmlFor="rg-montant">Montant reçu (F)</label>
-            <input id="rg-montant" type="number" className="form-control" required min={1} max={reclamation.Reste} step="1" value={saisie.Montant ?? ''} onChange={champ('Montant')} />
+            <label className="form-label" htmlFor="rg-montant">{mode.montant} (F)</label>
+            <MontantSaisi id="rg-montant" required value={saisie.Montant ?? ''} onChange={(v) => setSaisie((s) => ({ ...s, Montant: v }))} />
           </div>
+
+          <div style={{ gridColumn: '1 / -1' }}>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
+              <strong>Affaires réglées</strong>
+              <button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.6rem' }} onClick={repartir} disabled={!montant || !ordre.length}>
+                Répartir le montant
+              </button>
+            </div>
+            {lignes === null ? (
+              <div style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', color: 'var(--text-muted)', padding: '0.8rem 0' }}><Loader2 size={15} className="spin" /> Chargement des quittances…</div>
+            ) : !ordre.length ? <Vide>Aucune quittance réclamée en attente de règlement.</Vide> : (
+              <div className="table-wrapper" style={{ maxHeight: '38vh', overflow: 'auto' }}>
+                <table className="data-table">
+                  <thead>
+                    <tr>
+                      <th aria-label="Cocher" style={{ width: 36 }} /><th>Quittance</th><th>N° Police</th><th>Client</th>
+                      <th style={DROITE}>Reste dû</th><th style={{ ...DROITE, width: 170 }}>Montant réglé</th>
+                    </tr>
+                  </thead>
+                  {groupes.map((g) => {
+                    const cochees = g.Lignes.filter((l) => parts.has(l.IdDetailReversement));
+                    const tout = cochees.length === g.Lignes.length;
+                    const ouvert = ouverts.has(g.IdReclamation);
+                    return (
+                      <tbody key={g.IdReclamation}>
+                        <tr style={{ background: 'var(--bg-subtle, rgba(127,127,127,0.06))' }}>
+                          <td>
+                            <input type="checkbox" checked={tout} aria-label={`Toutes les quittances du bordereau ${g.Reference}`}
+                              ref={(el) => { if (el) el.indeterminate = cochees.length > 0 && !tout; }} onChange={() => cocherGroupe(g, !tout)} />
+                          </td>
+                          <td colSpan={3}>
+                            <button type="button" style={BOUTON_GROUPE} onClick={() => ouvrir(g.IdReclamation)} aria-expanded={ouvert}>
+                              {ouvert ? <ChevronDown size={15} aria-hidden="true" /> : <ChevronRight size={15} aria-hidden="true" />}
+                              Bordereau {g.Reference} · {pluriel(g.Lignes.length, 'quittance', 'quittances')}
+                            </button>
+                          </td>
+                          <td style={DROITE}>{montantFr(g.Lignes.reduce((s, l) => s + l.Reste, 0))}</td>
+                          <td style={{ ...DROITE, fontWeight: 700 }}>{cochees.length ? montantFr(cochees.reduce((s, l) => s + (Number(parts.get(l.IdDetailReversement)) || 0), 0)) : '-'}</td>
+                        </tr>
+                        {ouvert && g.Lignes.map((l) => (
+                          <tr key={l.IdDetailReversement}>
+                            <td><input type="checkbox" checked={parts.has(l.IdDetailReversement)} onChange={() => cocher(l)} aria-label={`Quittance ${l.NumeroQuittance}`} /></td>
+                            <td>{l.NumeroQuittance}</td><td>{l.NumeroPolice}</td><td>{l.Client}</td>
+                            <td style={DROITE}>{montantFr(l.Reste)}</td>
+                            <td style={DROITE}>
+                              {parts.has(l.IdDetailReversement) ? (
+                                <MontantSaisi value={parts.get(l.IdDetailReversement)} aria-label={`Montant réglé sur la quittance ${l.NumeroQuittance}`}
+                                  onChange={(v) => setParts((p) => new Map(p).set(l.IdDetailReversement, v ?? 0))}
+                                  style={{ textAlign: 'right', padding: '0.2rem 0.45rem', ...(partInvalide(l) ? { borderColor: 'var(--accent-rose)' } : {}) }} />
+                              ) : '-'}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    );
+                  })}
+                </table>
+              </div>
+            )}
+            <div role="status" style={{ display: 'flex', gap: '1.1rem', flexWrap: 'wrap', justifyContent: 'flex-end', marginTop: '0.55rem', fontSize: '0.88rem' }}>
+              <span>{mode.montant} : <strong>{montantFr(montant)} F</strong></span>
+              <span>Affaires cochées ({parts.size}) : <strong>{montantFr(total)} F</strong></span>
+              <span style={{ fontWeight: 700, color: ecart === 0 ? 'var(--accent-emerald)' : 'var(--accent-amber)' }}>Écart : {montantFr(ecart)} F</span>
+              {invalides > 0 && <span style={{ fontWeight: 700, color: 'var(--accent-rose)' }}>{pluriel(invalides, 'montant supérieur', 'montants supérieurs')} au reste dû</span>}
+            </div>
+          </div>
+
           <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}>
             <label className="form-label" htmlFor="rg-notes">Observations</label>
             <input id="rg-notes" className="form-control" maxLength={500} value={saisie.Notes || ''} onChange={champ('Notes')} placeholder="Facultatif" />
           </div>
-          <p style={{ gridColumn: '1 / -1', fontSize: '0.78rem', color: 'var(--text-muted)', margin: 0 }}>
-            Le montant est imputé sur les quittances du bordereau, dans l'ordre, sans dépasser la commission restant due.
-          </p>
           <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
             <button type="button" className="btn btn-secondary" onClick={onClose}>Annuler</button>
-            <button type="submit" className="btn btn-primary" disabled={envoi} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <button type="submit" className="btn btn-primary" disabled={envoi || !pret} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
               {envoi ? <Loader2 size={15} className="spin" /> : <CheckCircle2 size={15} />} Enregistrer le règlement
             </button>
           </div>
@@ -453,10 +608,14 @@ const ReclamationModal = ({ reclamation, onClose, onRegler, onAnnuler }) => (
           <>
             <div style={{ fontWeight: 800, margin: '1rem 0 0.4rem' }}>Règlements reçus de l'assureur</div>
             <table className="data-table">
-              <thead><tr><th>Référence</th><th>Date</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={{ textAlign: 'right' }}>Montant</th></tr></thead>
+              <thead><tr><th>Référence</th><th>Date</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={{ textAlign: 'right' }}>Montant</th><th style={{ textAlign: 'right' }}>Sur ce bordereau</th></tr></thead>
               <tbody>
                 {reclamation.Paiements.map((p) => (
-                  <tr key={p.IdPaiement}><td>{p.Reference}</td><td>{dateFr(p.DatePaiement)}</td><td>{p.Mode}</td><td>{p.ReferencePaiement}</td><td>{p.Banque}</td><td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(p.Montant)}</td></tr>
+                  <tr key={p.IdPaiement}>
+                    <td>{p.Reference}</td><td>{dateFr(p.DatePaiement)}</td><td>{p.Mode}</td><td>{p.ReferencePaiement}</td><td>{p.Banque}</td>
+                    <td style={{ textAlign: 'right' }}>{fcfa(p.Montant)}{p.AutresBordereaux && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>aussi {p.AutresBordereaux}</div>}</td>
+                    <td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(p.Impute ?? p.Montant)}</td>
+                  </tr>
                 ))}
               </tbody>
             </table>

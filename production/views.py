@@ -1379,6 +1379,18 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
             dateeffet__gt=OuterRef("dateeffet"),
         )
 
+    def _renouvele(self):
+        """Police renouvelée après l'effet du contrat : renouvellement sur la même police, ou chez une autre compagnie sous une
+        nouvelle police (production/changement_compagnie.py)."""
+        from django.db.models import BooleanField, Exists
+        from django.db.models.expressions import RawSQL
+
+        from .changement_compagnie import sql_renouvelee_ailleurs
+
+        return Q(Exists(self._renouvellement_posterieur())) | Q(
+            RawSQL(sql_renouvelee_ailleurs(f'"{Contrat._meta.db_table}"'), [], output_field=BooleanField())
+        )
+
     def _filtres_portefeuille(self, queryset):
         """Recherche et périodes du portefeuille (paramètres communs à la liste et à synthese/)."""
         from datetime import date, timedelta
@@ -1392,7 +1404,7 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
         # confirmé en contrat, elle rejoint le portefeuille (demande du 2026-10-27 : « après renouvellement ils doivent
         # être migrés dans le module contrat »)
         queryset = queryset.exclude(
-            Exists(RepriseAffaire.objects.filter(idcontrat=OuterRef("pk"))) & ~Exists(self._renouvellement_posterieur())
+            Q(Exists(RepriseAffaire.objects.filter(idcontrat=OuterRef("pk")))) & ~self._renouvele()
         )
         recherche = (params.get("recherche") or "").strip()
         if recherche:
@@ -1433,13 +1445,12 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
     def _statut_portefeuille(self, queryset):
         from datetime import timedelta
 
-        from django.db.models import BooleanField, Case, CharField, Exists, Value, When
+        from django.db.models import BooleanField, Case, CharField, Value, When
         from django.db.models.expressions import RawSQL
 
         from .contrats_renouvelables import sql_se_renouvelle
 
         aujourdhui = timezone.localdate()
-        renouvellement_posterieur = self._renouvellement_posterieur()
         # Contrat qui se renouvelle (exposé par ContratSerializer.se_renouvelle : bouton « Renouveler » du portefeuille)
         queryset = queryset.annotate(
             se_renouvelle_annote=RawSQL(sql_se_renouvelle(f'"{Contrat._meta.db_table}"'), [], output_field=BooleanField())
@@ -1448,7 +1459,7 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
             statut_portefeuille=Case(
                 When(~Q(idcontratannulation=0), then=Value("annule")),
                 When(idavenant__CodeAvenant="RES", then=Value("resilie")),
-                When(Exists(renouvellement_posterieur), then=Value("renouvele")),
+                When(self._renouvele(), then=Value("renouvele")),
                 When(dateexpiration__date__lt=aujourdhui, then=Value("echu")),
                 When(
                     se_renouvelle_annote=True,

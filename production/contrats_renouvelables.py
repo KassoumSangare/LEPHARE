@@ -12,7 +12,11 @@ renouvelés sauf pour les contrats annuels en voyage »).
 Une seule règle pour la page de renouvellement (qui refuse les autres contrats), le portefeuille (statut « À renouveler »,
 bouton Renouveler), le cockpit et le suivi commercial (échéances), les affaires antérieures, le courrier de renouvellement et
 l'avis d'échéance par SMS. La colonne stdcontrat.renouvelable n'est pas lue : elle vaut faux sur presque tous les contrats.
+Une police renouvelée chez une autre compagnie (production/changement_compagnie.py) ne se renouvelle plus : sa suite est la
+police de la nouvelle compagnie.
 """
+
+from .changement_compagnie import sql_renouvelee_ailleurs
 
 ID_PRODUIT_VOYAGE = 3
 ID_PRODUIT_TRANSPORT = 6
@@ -29,8 +33,8 @@ MESSAGES = {
 
 def sql_se_renouvelle(alias="c"):
     """Condition SQL vraie quand le contrat <alias> se renouvelle (colonnes idproduit, idduree, dateeffet, dateexpiration,
-    numeropolice de stdcontrat)."""
-    return f"""COALESCE(CASE {alias}.idproduit
+    numeropolice de stdcontrat) et que sa police n'a pas été renouvelée chez une autre compagnie."""
+    return f"""NOT {sql_renouvelee_ailleurs(alias)} AND COALESCE(CASE {alias}.idproduit
         WHEN {ID_PRODUIT_VOYAGE} THEN (COALESCE({alias}.idduree, 0) = {ID_DUREE_ANNUELLE}
             OR ({alias}.dateexpiration::date - {alias}.dateeffet::date) BETWEEN {ECART_ANNUEL[0]} AND {ECART_ANNUEL[1]})
         WHEN {ID_PRODUIT_TRANSPORT} THEN EXISTS (

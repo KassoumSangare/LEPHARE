@@ -9,8 +9,8 @@ from decimal import Decimal as D
 from django.test import SimpleTestCase
 from openpyxl import Workbook
 
-from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _date_saisie, _entier, alertes_fonds, appel_conseille, budget, budget_ajuste, code_college, code_entite_facture,
-                    colleges_proposes, entite_college, entite_connue, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement,
+from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _date_saisie, _entier, alertes_fonds, annoter_entites, appel_conseille, budget, budget_ajuste, code_college,
+                    code_entite_facture, colleges_proposes, cotisations_existantes, entite_college, entite_connue, entite_de, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement,
                     montants_fonds, mois_entre, nom_police, numero_facture_appel, periode_proposee)
 from .rafas_analyse import Contexte, analyser, tranche
 from .rafas_lecture import (ErreurRafas, categorie_depuis_college, lire_classeur, mois_cloture, proposer_college, repartir_sinistres,
@@ -85,6 +85,10 @@ class LectureDesFichiers(SimpleTestCase):
         self.assertEqual(proposer_college(COLLEGES, "CLUB SAINT MICHEL S/C EXAT AGRICULTURE", "COLLEGE CLUB SAINT MICHEL - 80% CADRES FAMILLE"), "CSM-AMO")
         self.assertEqual(proposer_college(COLLEGES + [{"code": "CSM-CADRES", "libelle": "CLUB SAINT MICHEL - CADRES", "categorie": "CADRES"}],
                                           "CLUB SAINT MICHEL S/C EXAT AGRICULTURE", "COLLEGE CLUB SAINT MICHEL - 80% CADRES FAMILLE"), "CSM-CADRES")
+        # Collèges de la convention repris du fichier : le collège de même libellé
+        repris = [{"code": "C1", "libelle": "COLLEGE EXAT (AM/O-SAN PEDRO) - 80% CI FAMILLE", "categorie": "AM/O"},
+                  {"code": "C2", "libelle": "COLLEGE EXAT (AM/O-SASSANDRA) - 80% CI FAMILLE", "categorie": "AM/O"}]
+        self.assertEqual(proposer_college(repris, "SOCIETE EXAT AGRICULTURE AM/O", "College Exat (AM/O-SASSANDRA) - 80% CI FAMILLE"), "C2")
         # Convention d'une seule société, collèges sans entité : la catégorie décide
         seule = [{"code": "AMO", "libelle": "AM/O", "categorie": "AM/O"}, {"code": "CAD", "libelle": "CADRES", "categorie": "CADRES"}]
         self.assertEqual(proposer_college(seule, "SOCIETE EXAT AGRICULTURE CADRES", "COLLEGE EXAT (CADRES-ABIDJAN) - 80% CI FAMILL"), "CAD")
@@ -240,9 +244,42 @@ class NouvelleConvention(SimpleTestCase):
                          b(717000101, 1418, "COLLEGE EXAT (CADRES-ABIDJAN) - 80% CI FAMILL", "SOCIETE EXAT AGRICULTURE CADRES"),
                          b(757000101, 1459, "COLLEGE CLUB SAINT MICHEL - 80% FAMILLE", "CLUB SAINT MICHEL S/C EXAT AGRICULTURE")]
         colleges, liens = colleges_proposes(beneficiaires, [], dt.date(2026, 9, 30))
-        self.assertEqual([(c["libelle"], c["familles"], c["beneficiaires"]) for c in colleges],
-                         [("EXAT AGRICULTURE - CADRES", 1, 1), ("EXAT AGRICULTURE - AM/O", 2, 3), ("CLUB SAINT MICHEL - AM/O", 1, 1)])
-        self.assertEqual({l["code_college"]: (l["college_libelle"], l["zone"]) for l in liens}[1437], ("EXAT AGRICULTURE - AM/O", "SASSANDRA"))
+        # Collèges du fichier, tels qu'il les liste (demande du 2026-12-10), avec l'entité de leur police
+        self.assertEqual([(c["libelle"], c["entite"], c["familles"], c["beneficiaires"]) for c in colleges],
+                         [("COLLEGE EXAT (CADRES-ABIDJAN) - 80% CI FAMILL", "EXAT AGRICULTURE", 1, 1),
+                          ("COLLEGE EXAT (AM/O-SAN PEDRO) - 80% CI FAMILL", "EXAT AGRICULTURE", 1, 2),
+                          ("COLLEGE EXAT (AM/O-SASSANDRA) - 80% CI FAMILL", "EXAT AGRICULTURE", 1, 1),
+                          ("COLLEGE CLUB SAINT MICHEL - 80% FAMILLE", "CLUB SAINT MICHEL", 1, 1)])
+        self.assertEqual({l["code_college"]: (l["college_libelle"], l["zone"]) for l in liens}[1437], ("COLLEGE EXAT (AM/O-SASSANDRA) - 80% CI FAMILL", "SASSANDRA"))
+        # Même libellé sous deux codes du gestionnaire : un seul collège
+        double = colleges_proposes(beneficiaires + [b(727000401, 1499, "COLLEGE EXAT (AM/O-SAN PEDRO)  - 80% CI FAMILL", amo)], [], dt.date(2026, 9, 30))[0]
+        self.assertEqual(len(double), 4)
+        self.assertEqual(double[1]["codes"], [1436, 1499])
+
+    def test_entites_des_colleges_du_fichier(self):
+        liens = {1436: {"college": "C-SANPEDRO", "police": "SOCIETE EXAT AGRICULTURE AM/O"},
+                 2777: {"college": "C-MISSEHI", "police": "SOCIETE EXAT AGRICULTURE AM/O"},
+                 1459: {"college": "C-CLUB", "police": "CLUB SAINT MICHEL S/C EXAT AGRICULTURE"}}
+        colleges = annoter_entites([{"code": "C-SANPEDRO", "libelle": "COLLEGE EXAT (AM/O-SAN PEDRO) - 80% CI FAMILLE"},
+                                    {"code": "C-MISSEHI", "libelle": "EMPLOYES USINE MISSEHI SASSANDRA - AM-O 80% CI FAM"},
+                                    {"code": "C-CLUB", "libelle": "COLLEGE CLUB SAINT MICHEL - 80% FAMILLE"},
+                                    {"code": "C-NOUVEAU", "libelle": "COLLEGE EXAT (AM/O-DABOU) - 80% CI FAMILLE"},
+                                    {"code": "EXAT-CADRES", "libelle": "EXAT AGRICULTURE - CADRES"}], liens)
+        self.assertEqual([entite_de(c, "EXAT AGRICULTURE") for c in colleges],
+                         ["EXAT AGRICULTURE", "EXAT AGRICULTURE", "CLUB SAINT MICHEL", "EXAT AGRICULTURE", "EXAT AGRICULTURE"])
+        self.assertEqual(liste_entites(colleges, "EXAT AGRICULTURE"), ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"])
+        # Collège du fichier sans police connue : le souscripteur, jamais un morceau de son libellé
+        self.assertEqual(entite_de({"libelle": "COLLEGE EXAT (AM/O-DABOU) - 80% CI FAMILLE"}, "EXAT AGRICULTURE"), "EXAT AGRICULTURE")
+
+    def test_cotisations_reprises_de_la_convention_existante(self):
+        exercices = [{"colleges": [{"code": "A", "libelle": "EXAT AGRICULTURE - AM/O", "categorie": "AM/O", "cotisation": 150000},
+                                   {"code": "B", "libelle": "EXAT AGRICULTURE - CADRES", "categorie": "CADRES", "cotisation": 600000},
+                                   {"code": "C", "libelle": "CLUB SAINT MICHEL - AM/O", "categorie": "AM/O", "cotisation": 180000}]}]
+        par_entite, par_categorie = cotisations_existantes(exercices, "EXAT AGRICULTURE")
+        self.assertEqual(par_entite[("EXAT AGRICULTURE", "AM/O")], 150000)
+        self.assertEqual(par_entite[("CLUB SAINT MICHEL", "AM/O")], 180000)
+        self.assertEqual(par_categorie, {"CADRES": 600000})
+        self.assertEqual(cotisations_existantes([], "X"), ({}, {}))
 
 
 class EntitesEtHistoriqueDesAppels(SimpleTestCase):

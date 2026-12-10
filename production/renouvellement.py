@@ -18,6 +18,9 @@ avenant REN).
   production/contrats_renouvelables.py).
 - Individuelle Accidents, y compris celle d'un package Oreole Santé ou MINENE, et RC chef de famille MINENE : renouvelées
   seules, sans la Santé ni les autres polices du package, et confirmées seules (règles du 2026-12-09) ; le devis sort tarifé.
+- Changement de compagnie (demande du 2026-12-10) : IdCompagnie au POST, parmi les compagnies où le cabinet a un code ; le devis
+  passe à cette compagnie et sera confirmé sous une nouvelle police (production/changement_compagnie.py). Une police déjà
+  renouvelée chez une autre compagnie ne se renouvelle plus.
 """
 
 from datetime import date, datetime, timedelta
@@ -31,6 +34,7 @@ from rest_framework.response import Response
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 from sante.formules_minene import reporter_reglages
 
+from .changement_compagnie import compagnies_possibles, message_renouvelee_ailleurs, passer_a_la_compagnie, renouvelee_ailleurs
 from .contrats_renouvelables import ID_PRODUIT_TRANSPORT, message_non_renouvelable, se_renouvelle
 
 AUTHENTIFICATION = [KnoxOrDemoTokenAuthentication, BasicAuthentication]
@@ -82,7 +86,7 @@ def _contrat_base(cursor, id_contrat):
         raise ErreurRenouvellement("Contrat annulé ou résilié : il ne peut pas être renouvelé.")
     police = lignes[0]["numeropolice"]
     base = _lignes(cursor, f"""
-        SELECT c.idcontrat, c.iddevis, c.numeropolice, c.idproduit, c.idcompagnie, c.idclient, c.idassure, c.flotte,
+        SELECT c.idcontrat, c.iddevis, c.numeropolice, c.idproduit, c.idcompagnie, c.idintermediaire, c.idclient, c.idassure, c.flotte,
                c.dateeffet::date AS dateeffet, c.dateexpiration::date AS dateexpiration, c.idduree, c.primettc,
                a.codeavenant, p.libelleproduit AS produit, co.raisonsociale AS compagnie,
                TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')) AS client
@@ -101,6 +105,9 @@ def _contrat_base(cursor, id_contrat):
             SELECT 1 AS annule FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
             WHERE c.numeropolice = %s AND a.codeavenant = 'RES' AND c.dateeffet >= %s""", [police, base[0]["dateeffet"]])):
         raise ErreurRenouvellement("Police résiliée : elle ne peut pas être renouvelée.")
+    ailleurs = renouvelee_ailleurs(cursor, police, base[0]["dateeffet"])
+    if ailleurs:
+        raise ErreurRenouvellement(message_renouvelee_ailleurs(police, ailleurs))
     return base[0]
 
 
@@ -342,7 +349,10 @@ def renouvellement(request, pk):
                         "Client": base["client"], "Flotte": bool(base["flotte"]), "DateEffet": _iso(base["dateeffet"]),
                         "DateExpiration": _iso(base["dateexpiration"]), "PrimeTtc": float(base["primettc"] or 0),
                         "Avenant": base["codeavenant"], "Module": MODULES.get(base["idproduit"]),
+                        "IdCompagnie": base["idcompagnie"],
                     },
+                    # Compagnies possibles pour la nouvelle période (changement d'assureur : nouvelle police à la confirmation)
+                    "Compagnies": compagnies_possibles(cursor, base["idintermediaire"]),
                     "Periode": {"DateEffet": _iso(effet), "DateExpiration": _iso(expiration)},
                     "Objets": _objets(cursor, base, effet),
                     "Retraits": _retraits(cursor, base),
@@ -372,6 +382,14 @@ def renouvellement(request, pk):
                 raise ErreurRenouvellement("La nouvelle période doit commencer après l'échéance du contrat.")
             if expiration < effet:
                 raise ErreurRenouvellement("La date d'expiration doit suivre la date d'effet.")
+            # Changement de compagnie : une compagnie où le cabinet a un code (la nouvelle police y sera numérotée)
+            try:
+                id_compagnie = int(donnees.get("IdCompagnie") or 0) or base["idcompagnie"]
+            except (TypeError, ValueError) as erreur:
+                raise ErreurRenouvellement("Compagnie illisible.") from erreur
+            changement = id_compagnie != base["idcompagnie"]
+            if changement and id_compagnie not in {c["IdCompagnie"] for c in compagnies_possibles(cursor, base["idintermediaire"])}:
+                raise ErreurRenouvellement("Cette compagnie n'est pas proposée : le cabinet n'y a pas de code pour numéroter la police.")
             objets = {o["Matricule"] for o in _objets(cursor, base, effet)}
             if objets and exclure >= objets:
                 raise ErreurRenouvellement("Tous les objets assurés sont retirés : rien à renouveler.")
@@ -384,6 +402,8 @@ def renouvellement(request, pk):
             id_devis, message = cursor.fetchone()
             if not id_devis:
                 raise ErreurRenouvellement(message or "Devis de renouvellement refusé par la base.")
+            if changement:
+                passer_a_la_compagnie(cursor, id_devis, id_compagnie)
             # Santé MINENE : formules choisies à la main reconduites (pas les primes imposées, comme en Automobile), familles
             # recopiées dans l'ordre ; une famille retirée ci-dessous emporte la sienne
             if base["idproduit"] == ID_PRODUIT_SANTE:
@@ -462,8 +482,12 @@ def renouvellement(request, pk):
             )
             # Individuelle Accidents : chaque assuré garde ses montants du contrat renouvelé (ceux du fichier importé s'ils sont connus),
             # sans nouveau calcul au tarif ; une ligne dont les capitaux ou l'offre changent repart au tarif (production/ia_montants_imposes.py)
+            # (autre compagnie : pas de montants imposés de l'ancienne, primes recalculées depuis les lignes puis à l'écran)
             if base["idproduit"] == ID_PRODUIT_IA:
-                _reconduire_montants_ia(cursor, base, id_devis)
+                if changement:
+                    _finaliser(cursor, id_devis)
+                else:
+                    _reconduire_montants_ia(cursor, base, id_devis)
             # RC chef de famille MINENE : renouvelée seule, sans la Santé ni l'IA (règle du 2026-12-09) ; le devis sortait à 0 F, il est
             # tarifé sur les adhérents de la police Santé. Échec : devis gardé, tarifé de nouveau à la confirmation (message rendu)
             if base["idproduit"] == ID_PRODUIT_RC:
@@ -474,10 +498,12 @@ def renouvellement(request, pk):
                         tarifer_rc_seule(cursor, id_devis, request.user.id)
                 except ErreurMinene as erreur:
                     message = " ".join(filter(None, [message, f"{erreur} Le devis sera tarifé de nouveau à sa confirmation."]))
-            cursor.execute("SELECT numerodevis FROM stddevis WHERE iddevis = %s", [id_devis])
-            numero = cursor.fetchone()[0]
+            cursor.execute("SELECT d.numerodevis, TRIM(co.raisonsociale) FROM stddevis d LEFT JOIN stdcompagnie co ON co.idcompagnie = d.idcompagnie "
+                           "WHERE d.iddevis = %s", [id_devis])
+            numero, compagnie = cursor.fetchone()
         return Response({
             "IdDevis": id_devis, "NumeroDevis": numero, "Module": MODULES.get(base["idproduit"]),
+            "ChangementCompagnie": changement, "Compagnie": compagnie,
             "Retires": sorted(set(retires)), "Message": message,
             "DateEffet": _iso(effet), "DateExpiration": _iso(expiration),
         }, status=status.HTTP_201_CREATED)

@@ -9,6 +9,8 @@ import { useToast } from '../../../context/ToastContext';
 // Renouvellement d'un contrat (compte rendu de la séance du 12-10-2026) : préparation de la nouvelle période
 // puis devis de renouvellement sous la même police, ouvert ensuite dans son écran de saisie pour les ajouts,
 // les garanties et la tarification. production/renouvellement.py
+// Demande du 2026-12-10 : l'assuré peut changer d'assureur au renouvellement (AMSA puis NSIA) ; une autre compagnie donne une
+// nouvelle police, numérotée dans sa série à la confirmation (production/changement_compagnie.py).
 
 const montant = (v) => (v === null || v === undefined ? '-' : `${Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/[  ]/g, ' ')} F`);
 const dateFr = (v) => (v ? String(v).slice(0, 10).split('-').reverse().join('/') : '-');
@@ -28,6 +30,7 @@ export const RenouvellementPage = () => {
   const [periode, setPeriode] = useState({ DateEffet: '', DateExpiration: '' });
   const [exclus, setExclus] = useState(new Set());
   const [valeurs, setValeurs] = useState({});
+  const [idCompagnie, setIdCompagnie] = useState('');
   const [chargement, setChargement] = useState(false);
   const [envoi, setEnvoi] = useState(false);
 
@@ -38,6 +41,7 @@ export const RenouvellementPage = () => {
       const d = await contractApi.preparerRenouvellement(id, dates);
       setDonnees(d);
       setPeriode(d.Periode);
+      setIdCompagnie((c) => c || String(d.Contrat?.IdCompagnie || ''));
       // Valeur vénale proposée : celle du tableau de dépréciation à la nouvelle date d'effet, sinon celle du contrat
       setValeurs(Object.fromEntries((d.Objets || []).filter((o) => o.ValeurVenaleContrat !== undefined)
         .map((o) => [o.Matricule, o.ValeurVenaleTableau ?? o.ValeurVenaleContrat ?? 0])));
@@ -64,6 +68,9 @@ export const RenouvellementPage = () => {
   const familles = objets.some((o) => o.Famille);
   const libelleObjets = auto ? 'véhicule' : (familles ? 'famille' : 'assuré');
   const retenus = objets.filter((o) => !exclus.has(o.Matricule));
+  const compagnies = donnees?.Compagnies || [];
+  const autreCompagnie = Boolean(contrat && idCompagnie && Number(idCompagnie) !== Number(contrat.IdCompagnie));
+  const nouvelleCompagnie = compagnies.find((c) => String(c.IdCompagnie) === String(idCompagnie))?.Compagnie || '';
   const basculer = (m) => setExclus((s) => { const n = new Set(s); if (n.has(m)) n.delete(m); else n.add(m); return n; });
 
   const modifiees = useMemo(() => objets.filter((o) => auto && !exclus.has(o.Matricule)
@@ -78,8 +85,11 @@ export const RenouvellementPage = () => {
         DateExpiration: periode.DateExpiration,
         Exclure: [...exclus],
         ValeursVenales: auto ? Object.fromEntries(retenus.map((o) => [o.Matricule, Number(valeurs[o.Matricule]) || 0])) : {},
+        IdCompagnie: Number(idCompagnie) || undefined,
       });
-      success(`Devis de renouvellement ${r.NumeroDevis} créé (police ${contrat.NumeroPolice}) : vérifiez-le, enregistrez-le pour le tarifer, puis confirmez-le en contrat.`);
+      success(r.ChangementCompagnie
+        ? `Devis de renouvellement ${r.NumeroDevis} créé chez ${r.Compagnie} : enregistrez-le pour le tarifer, puis confirmez-le ; la nouvelle police est attribuée à la confirmation.`
+        : `Devis de renouvellement ${r.NumeroDevis} créé (police ${contrat.NumeroPolice}) : vérifiez-le, enregistrez-le pour le tarifer, puis confirmez-le en contrat.`);
       if (r.Module) navigate(`/user/quotes/${r.Module}?edit=${r.IdDevis}&renouvellement=1`);
       else navigate('/user/quotes');
     } catch (err) {
@@ -100,7 +110,7 @@ export const RenouvellementPage = () => {
       <p style={{ color: 'var(--text-secondary)', fontSize: '0.86rem', margin: '0 0 1.25rem', maxWidth: 900 }}>
         {etatMensuel
           ? "La police garde son numéro et se renouvelle chaque mois avec l'état des cotisations envoyé par le souscripteur : importez le fichier du mois, vérifiez-le, puis confirmez-le en contrat."
-          : `La police garde son numéro. Préparez la nouvelle période et la liste des ${auto ? 'véhicules' : 'assurés'} (incorporations et retraits de l'année déjà pris en compte),
+          : `${autreCompagnie ? `Nouvelle police chez ${nouvelleCompagnie}, numérotée à la confirmation.` : 'La police garde son numéro.'} Préparez la nouvelle période et la liste des ${auto ? 'véhicules' : 'assurés'} (incorporations et retraits de l'année déjà pris en compte),
         puis créez le devis de renouvellement : il s'ouvre dans l'écran de saisie pour les ajouts, les garanties et la tarification, avant sa confirmation en contrat.`}
       </p>
 
@@ -116,7 +126,21 @@ export const RenouvellementPage = () => {
           <div className="glass-panel" style={{ padding: '1rem 1.25rem', marginBottom: '1rem', display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(200px, 1fr))', gap: '0.6rem 1.5rem', fontSize: '0.86rem' }}>
             <div><span style={{ color: 'var(--text-muted)' }}>Client</span><div style={{ fontWeight: 700 }}>{contrat.Client}</div></div>
             <div><span style={{ color: 'var(--text-muted)' }}>Produit</span><div style={{ fontWeight: 700 }}>{contrat.Produit}{contrat.Flotte ? ' (flotte / groupe)' : ''}</div></div>
-            <div><span style={{ color: 'var(--text-muted)' }}>Compagnie</span><div style={{ fontWeight: 700 }}>{contrat.Compagnie}</div></div>
+            <div>
+              <label htmlFor="rn-compagnie" style={{ color: 'var(--text-muted)' }}>Compagnie de la nouvelle période</label>
+              {compagnies.length && !etatMensuel ? (
+                <select id="rn-compagnie" className="form-control" value={idCompagnie} onChange={(e) => setIdCompagnie(e.target.value)}
+                  style={{ fontWeight: 700, padding: '0.3rem 0.5rem', marginTop: 2 }}>
+                  {!compagnies.some((c) => Number(c.IdCompagnie) === Number(contrat.IdCompagnie)) && <option value={contrat.IdCompagnie}>{contrat.Compagnie}</option>}
+                  {compagnies.map((c) => <option key={c.IdCompagnie} value={c.IdCompagnie}>{c.Compagnie}</option>)}
+                </select>
+              ) : <div style={{ fontWeight: 700 }}>{contrat.Compagnie}</div>}
+              {autreCompagnie && (
+                <div style={{ fontSize: '0.76rem', color: '#f59e0b', marginTop: 4 }}>
+                  Actuellement {contrat.Compagnie} : nouvelle police {nouvelleCompagnie} attribuée à la confirmation.
+                </div>
+              )}
+            </div>
             <div><span style={{ color: 'var(--text-muted)' }}>Période qui s'achève</span><div style={{ fontWeight: 700 }}>{dateFr(contrat.DateEffet)} – {dateFr(contrat.DateExpiration)}</div></div>
             <div><span style={{ color: 'var(--text-muted)' }}>Prime TTC de la période</span><div style={{ fontWeight: 700 }}>{montant(contrat.PrimeTtc)}</div></div>
           </div>

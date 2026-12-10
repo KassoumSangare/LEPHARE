@@ -24,12 +24,12 @@ Encaissements repris d'URANUS (saisis en décembre 2025, encaissés jusqu'au 14/
 reversés hors LE PHARE, ils ne sont pas proposés au reversement (DEBUT_REVERSEMENTS).
 """
 
+import re
 from collections import OrderedDict
 from datetime import date, datetime
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import connection, transaction
-from django.db.models import Sum
 from rest_framework import permissions, status
 from rest_framework.authentication import BasicAuthentication
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
@@ -1071,7 +1071,11 @@ def _reglements_commissions(ids):
             SELECT pc.id, pc.reference, pc.date_paiement, pc.mode_paiement, pc.reference_paiement, pc.montant_total, pc.reclamation_id,
                    CASE WHEN UPPER(TRIM(COALESCE(bq.libelle, ''))) IN ('', 'NEANT', 'AUCUNE', 'AUCUN') THEN NULL
                         ELSE TRIM(bq.libelle) END AS banque,
-                   x.reference AS reclamation, cie.raisonsociale AS compagnie,
+                   COALESCE((SELECT STRING_AGG(DISTINCT x2.reference, ', ') FROM std_detail_paiement_commission dp2
+                             JOIN std_detail_reclamation_commission dx2 ON dx2.detail_reversement_id = dp2.detail_reversement_id
+                             JOIN std_reclamation_commission x2 ON x2.id = dx2.reclamation_id AND x2.statut <> 'ANNULEE'
+                             WHERE dp2.paiement_id = pc.id AND NOT dp2.est_annule), x.reference) AS reclamation,
+                   cie.raisonsociale AS compagnie,
                    SUM(dp.montant_commission_paye) AS impute, COUNT(DISTINCT dp.detail_reversement_id) AS nombre
             FROM std_detail_paiement_commission dp
             JOIN std_paiement_commission pc ON pc.id = dp.paiement_id
@@ -1169,11 +1173,39 @@ def etat_recapitulatif_commissions(request):
         return _erreur(erreur)
 
 
-def _reclamation_json(reclamation, avec_lignes=False):
-    from commissions.models import PaiementCommission
+def _paiements_reclamation(reclamation):
+    """Règlements de l'assureur imputés sur les lignes du bordereau : montant du règlement, part imputée sur ce bordereau et
+    autres bordereaux de la compagnie réglés par le même chèque ou virement (demande du 2026-12-10). Bordereau annulé : il
+    n'a jamais reçu de règlement, ses lignes ont pu être réclamées et réglées sur un autre bordereau."""
+    return _lignes(
+        """
+        SELECT pc.id, pc.reference, pc.date_paiement, pc.mode_paiement, pc.reference_paiement, pc.montant_total,
+               CASE WHEN UPPER(TRIM(COALESCE(bq.libelle, ''))) IN ('', 'NEANT', 'AUCUNE', 'AUCUN') THEN NULL
+                    ELSE TRIM(bq.libelle) END AS banque,
+               COALESCE((SELECT SUM(dp.montant_commission_paye) FROM std_detail_paiement_commission dp
+                         JOIN std_detail_reclamation_commission dx ON dx.detail_reversement_id = dp.detail_reversement_id
+                                                                   AND dx.reclamation_id = %(r)s
+                         WHERE dp.paiement_id = pc.id AND NOT dp.est_annule), 0) AS impute,
+               (SELECT STRING_AGG(DISTINCT x.reference, ', ') FROM std_detail_paiement_commission dp
+                JOIN std_detail_reclamation_commission dx ON dx.detail_reversement_id = dp.detail_reversement_id
+                JOIN std_reclamation_commission x ON x.id = dx.reclamation_id AND x.statut <> 'ANNULEE' AND x.id <> %(r)s
+                WHERE dp.paiement_id = pc.id AND NOT dp.est_annule) AS autres
+        FROM std_paiement_commission pc
+        LEFT JOIN stdbanque bq ON bq.idbanque = pc.idbanque
+        WHERE pc.reclamation_id = %(r)s
+           OR (%(actif)s AND EXISTS (SELECT 1 FROM std_detail_paiement_commission dp
+                                     JOIN std_detail_reclamation_commission dx ON dx.detail_reversement_id = dp.detail_reversement_id
+                                                                               AND dx.reclamation_id = %(r)s
+                                     WHERE dp.paiement_id = pc.id AND NOT dp.est_annule))
+        ORDER BY pc.date_paiement, pc.id
+        """,
+        {"r": reclamation.id, "actif": reclamation.statut != "ANNULEE"},
+    )
 
-    paiements = PaiementCommission.objects.filter(reclamation=reclamation).select_related("banque").order_by("date_paiement", "id")
-    total_paye = paiements.aggregate(t=Sum("montant_total"))["t"] or ZERO
+
+def _reclamation_json(reclamation, avec_lignes=False):
+    paiements = _paiements_reclamation(reclamation)
+    total_paye = ZERO if reclamation.statut == "ANNULEE" else sum((p["impute"] for p in paiements), ZERO)
     resultat = {
         "IdReclamation": reclamation.id,
         "Reference": reclamation.reference,
@@ -1193,9 +1225,10 @@ def _reclamation_json(reclamation, avec_lignes=False):
         "Notes": reclamation.notes,
         "Paiements": [
             {
-                "IdPaiement": p.id, "Reference": p.reference, "DatePaiement": _iso(p.date_paiement),
-                "Mode": p.get_mode_paiement_display(), "ReferencePaiement": p.reference_paiement,
-                "Banque": p.banque.libelle if p.banque else "", "Montant": _nombre(p.montant_total),
+                "IdPaiement": p["id"], "Reference": p["reference"], "DatePaiement": _iso(p["date_paiement"]),
+                "Mode": MODES_REGLEMENT_COMMISSION.get(p["mode_paiement"], "Virement"), "ReferencePaiement": p["reference_paiement"] or "",
+                "Banque": p["banque"] or "", "Montant": _nombre(p["montant_total"]), "Impute": _nombre(p["impute"]),
+                "AutresBordereaux": p["autres"] or "",
             }
             for p in paiements
         ],
@@ -1305,7 +1338,7 @@ def annuler_reclamation(request, id_reclamation):
             return Response({"error": "Bordereau de réclamation introuvable."}, status=status.HTTP_404_NOT_FOUND)
         if objet.statut == "ANNULEE":
             return _erreur("Ce bordereau est déjà annulé.")
-        if objet.paiements.exists():
+        if objet.paiements.exists() or _paiements_reclamation(objet):
             return _erreur("Ce bordereau a déjà reçu un règlement de commission : il ne peut plus être annulé.")
         objet.statut = "ANNULEE"
         objet.notes = (objet.notes + "\n" if objet.notes else "") + f"Annulé le {date.today():%d/%m/%Y} : {str(request.data.get('Motif') or '').strip()}"
@@ -1313,13 +1346,116 @@ def annuler_reclamation(request, id_reclamation):
     return Response(_reclamation_json(objet))
 
 
+# Règlement d'une commission par l'assureur. Demande du 2026-12-10 : un même chèque ne s'encaisse qu'une fois ; quand il règle
+# plusieurs affaires (quittances d'un ou de plusieurs bordereaux de la compagnie), la somme des affaires est égale à son montant.
+CENTIME = Decimal("0.01")
+LIBELLES_INSTRUMENT = {"CHQ": ("Le chèque", "du chèque"), "VIR": ("Le virement", "du virement"),
+                       "ESP": ("Le reçu", "reçu"), "PYM": ("Le paiement mobile", "reçu")}
+
+
+def francs_texte(valeur):
+    """« 1 250 000 », « 1 250 000,50 » : montant d'un message."""
+    v = Decimal(str(valeur)).quantize(CENTIME)
+    entier, centimes = divmod(abs(v), 1)
+    return ("-" if v < 0 else "") + f"{int(entier):,}".replace(",", " ") + (f",{int(centimes * 100):02d}" if centimes else "")
+
+
+def cle_reglement(mode, reference, id_banque=None):
+    """Clé d'un règlement : chèque = n° et banque ; virement, paiement mobile, reçu d'espèces = référence ; sans espaces,
+    ponctuation ni casse (« BA-197 4814 » = « ba1974814 »). None sans référence (espèces sans n° de reçu : pas de contrôle)."""
+    ref = re.sub(r"[^0-9A-Z]", "", str(reference or "").upper())
+    if not ref:
+        return None
+    return (mode, ref, int(id_banque or 0) if mode == "CHQ" else 0)
+
+
+def _reglement_deja_saisi(cle):
+    """Règlement de commission déjà enregistré avec ce chèque (ou cette référence), toutes compagnies et tous bordereaux
+    confondus ; un règlement dont toutes les lignes sont annulées ne compte plus."""
+    if not cle:
+        return None
+    for p in _lignes(
+        """
+        SELECT pc.id, pc.reference, pc.date_paiement, pc.mode_paiement, pc.reference_paiement, pc.idbanque,
+               x.reference AS reclamation, NULLIF(TRIM(bq.libelle), '') AS banque
+        FROM std_paiement_commission pc
+        LEFT JOIN std_reclamation_commission x ON x.id = pc.reclamation_id
+        LEFT JOIN stdbanque bq ON bq.idbanque = pc.idbanque
+        WHERE pc.mode_paiement = %s AND TRIM(COALESCE(pc.reference_paiement, '')) <> ''
+          AND (EXISTS (SELECT 1 FROM std_detail_paiement_commission d WHERE d.paiement_id = pc.id AND NOT d.est_annule)
+               OR NOT EXISTS (SELECT 1 FROM std_detail_paiement_commission d WHERE d.paiement_id = pc.id))
+        ORDER BY pc.id
+        """,
+        [cle[0]],
+    ):
+        if cle_reglement(p["mode_paiement"], p["reference_paiement"], p["idbanque"]) == cle:
+            return p
+    return None
+
+
+def message_deja_saisi(p):
+    banque = f" ({p['banque']})" if p["mode_paiement"] == "CHQ" and p.get("banque") else ""
+    bordereau = f", bordereau {p['reclamation']}" if p.get("reclamation") else ""
+    return (f"{LIBELLES_INSTRUMENT[p['mode_paiement']][0]} {p['reference_paiement']}{banque} est déjà encaissé : règlement "
+            f"{p['reference']} du {p['date_paiement']:%d/%m/%Y}{bordereau}. S'il règle plusieurs affaires, cochez-les toutes "
+            "dans un seul encaissement.")
+
+
+def imputer_reglement(montant, disponibles, affaires=None, mode="CHQ"):
+    """Parts du règlement par ligne de reversement : [(ligne, part)].
+    affaires : [{IdDetailReversement, Montant}] cochées à l'écran parmi les lignes disponibles (réclamées, reste dû), chacune
+    au plus sa commission restante, leur somme égale au montant du règlement. Sans affaires (ancien appel), le montant est
+    imputé dans l'ordre des lignes du bordereau, sans dépasser la commission restant due."""
+    montant = Decimal(str(montant)).quantize(CENTIME)
+    if affaires is None:
+        reste_total = sum((Decimal(str(l["Reste"])) for l in disponibles), ZERO)
+        if montant > reste_total:
+            raise ErreurFinance(f"Le règlement ({francs_texte(montant)} F) dépasse la commission restant due sur ce bordereau "
+                                f"({francs_texte(reste_total)} F).")
+        parts, a_imputer = [], montant
+        for l in disponibles:
+            if a_imputer <= 0:
+                break
+            part = min(Decimal(str(l["Reste"])), a_imputer)
+            parts.append((l, part))
+            a_imputer -= part
+        return parts
+    if not affaires:
+        raise ErreurFinance("Cochez les affaires réglées.")
+    par_id = {l["IdDetailReversement"]: l for l in disponibles}
+    parts, vues = [], set()
+    for a in affaires:
+        ident = _entier(a.get("IdDetailReversement"), "Affaire")
+        if ident in vues:
+            raise ErreurFinance("Une même affaire est cochée deux fois.")
+        vues.add(ident)
+        l = par_id.get(ident)
+        if not l:
+            raise ErreurFinance("Une affaire cochée n'est plus en attente de règlement sur un bordereau de cette compagnie : "
+                                "rouvrez l'encaissement.")
+        part = _montant(a.get("Montant"), f"Quittance {l['NumeroQuittance']}").quantize(CENTIME)
+        reste = Decimal(str(l["Reste"])).quantize(CENTIME)
+        if part > reste:
+            raise ErreurFinance(f"Quittance {l['NumeroQuittance']} : {francs_texte(part)} F dépasse la commission restante "
+                                f"({francs_texte(reste)} F).")
+        parts.append((l, part))
+    total = sum((p for _, p in parts), ZERO)
+    if total != montant:
+        raise ErreurFinance(f"La somme des affaires ({francs_texte(total)} F) doit être égale au montant "
+                            f"{LIBELLES_INSTRUMENT.get(mode, LIBELLES_INSTRUMENT['CHQ'])[1]} ({francs_texte(montant)} F) : "
+                            f"écart de {francs_texte(abs(montant - total))} F.")
+    return parts
+
+
 @api_view(["POST"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
 def encaisser_commission(request, id_reclamation):
     """POST /api/finance/commissions/reclamations/<id>/paiements/ : règlement de l'assureur.
-    { DatePaiement, Mode: CHQ|VIR|ESP|PYM, IdBanque, ReferencePaiement, Montant, Notes } ; le montant est
-    imputé sur les lignes du bordereau, dans l'ordre, jusqu'à leur commission restante."""
+    { DatePaiement, Mode: CHQ|VIR|ESP|PYM, IdBanque, ReferencePaiement, Montant, Notes,
+      Affaires: [{ IdDetailReversement, Montant }] } ; les affaires sont des quittances réclamées de la compagnie, sur ce
+    bordereau ou sur d'autres, et leur somme est égale au montant du règlement. Sans Affaires, le montant est imputé sur
+    les lignes du bordereau, dans l'ordre. Un même chèque (n° et banque) ou une même référence ne s'encaisse qu'une fois."""
     from commissions.models import DetailPaiementCommission, PaiementCommission, ReclamationCommission
     from configuration_api.models import Banque
     from production.models import DetailReversement, Quittance
@@ -1344,35 +1480,42 @@ def encaisser_commission(request, id_reclamation):
         banque = Banque.objects.filter(pk=id_banque).first() if id_banque else None
         montant = _montant(donnees.get("Montant"), "Montant du règlement")
         date_paiement = _date(donnees.get("DatePaiement") or date.today(), "Date du règlement")
+        affaires = donnees.get("Affaires")
+        if affaires is not None and (not isinstance(affaires, list) or not all(isinstance(a, dict) for a in affaires)):
+            raise ErreurFinance("Affaires : liste attendue.")
         with transaction.atomic():
-            # Bordereau verrouillé jusqu'à la fin de l'imputation : deux règlements simultanés (double clic, deux
-            # postes) sont traités l'un après l'autre et le second voit le reste dû après le premier
+            # Règlements de commission traités l'un après l'autre : un même chèque saisi sur deux postes, ou deux règlements
+            # sur les mêmes quittances, ne passent pas tous les deux
+            with connection.cursor() as cursor:
+                cursor.execute("SELECT pg_advisory_xact_lock(hashtext('lephare.reglement_commission'))")
             objet = ReclamationCommission.objects.select_for_update().select_related("compagnie").filter(pk=id_reclamation).first()
             if not objet:
                 raise ErreurFinance("Bordereau de réclamation introuvable.")
             if objet.statut == "ANNULEE":
                 raise ErreurFinance("Ce bordereau est annulé.")
-            # Même règlement saisi deux fois (référence déjà imputée sur ce bordereau) ; espèces sans n° de reçu : pas de contrôle
-            if reference_paiement and PaiementCommission.objects.filter(reclamation=objet, mode_paiement=mode,
-                                                                        reference_paiement__iexact=reference_paiement).exists():
-                raise ErreurFinance(f"Le règlement {reference_paiement} est déjà enregistré sur ce bordereau.")
-            lignes = [l for l in _commissions(id_reclamation=objet.id) if l["Reste"] > 0]
-            reste_total = sum(Decimal(str(l["Reste"])) for l in lignes)
-            if montant > reste_total:
-                raise ErreurFinance(
-                    f"Le règlement ({montant:,.0f} F) dépasse la commission restant due sur ce bordereau ({reste_total:,.0f} F).".replace(",", " ")
-                )
+            deja = _reglement_deja_saisi(cle_reglement(mode, reference_paiement, id_banque))
+            if deja:
+                raise ErreurFinance(message_deja_saisi(deja))
+            if affaires is None:
+                disponibles = [l for l in _commissions(id_reclamation=objet.id) if l["Reste"] > 0]
+            else:
+                ids = sorted({_entier(a.get("IdDetailReversement"), "Affaire") for a in affaires})
+                # Bordereaux des affaires verrouillés (annulation simultanée), puis lignes relues
+                touches = {l["IdReclamation"] for l in _commissions(ids=ids) if l["IdReclamation"]}
+                list(ReclamationCommission.objects.select_for_update().filter(pk__in=touches).values_list("pk", flat=True))
+                disponibles = [l for l in _commissions(ids=ids)
+                               if l["IdCompagnie"] == objet.compagnie_id and l["IdReclamation"] and l["Reste"] > 0]
+            parts = imputer_reglement(montant, disponibles, affaires, mode)
+            reclamations_reglees = list(dict.fromkeys(l["IdReclamation"] for l, _ in parts))
+            rattachement = objet if objet.id in reclamations_reglees else (
+                ReclamationCommission.objects.get(pk=reclamations_reglees[0]) if reclamations_reglees else objet)
             paiement = PaiementCommission.objects.create(
-                reference=_reference_bordereau(lignes or _commissions(id_reclamation=objet.id), date_paiement),
+                reference=_reference_bordereau([l for l, _ in parts] or _commissions(id_reclamation=objet.id), date_paiement),
                 compagnie=objet.compagnie, date_paiement=date_paiement, montant_total=montant,
                 statut="VALIDE", notes=str(donnees.get("Notes") or "")[:2000], created_by=request.user,
-                mode_paiement=mode, reference_paiement=reference_paiement, banque=banque, reclamation=objet,
+                mode_paiement=mode, reference_paiement=reference_paiement, banque=banque, reclamation=rattachement,
             )
-            a_imputer = montant
-            for l in lignes:
-                if a_imputer <= 0:
-                    break
-                part = min(Decimal(str(l["Reste"])), a_imputer)
+            for l, part in parts:
                 DetailPaiementCommission.objects.create(
                     paiement=paiement,
                     quittance=Quittance.objects.get(pk=l["IdQuittance"]),
@@ -1383,9 +1526,11 @@ def encaisser_commission(request, id_reclamation):
                     montant_commission_paye=part,
                     reference_affaire=l["NumeroQuittance"],
                 )
-                a_imputer -= part
-            objet.statut = "PAYEE" if montant >= reste_total else "PARTIELLE"
-            objet.save(update_fields=["statut"])
+            # Statut de chaque bordereau réglé : payé quand plus rien n'y reste dû
+            for id_rc in reclamations_reglees or [objet.id]:
+                reste = sum(l["Reste"] for l in _commissions(id_reclamation=id_rc))
+                ReclamationCommission.objects.filter(pk=id_rc).update(statut="PAYEE" if reste <= 0 else "PARTIELLE")
+            objet.refresh_from_db()
     except ErreurFinance as erreur:
         return _erreur(erreur)
     except ValueError as erreur:  # contrôles de DetailPaiementCommission.save

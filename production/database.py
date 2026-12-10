@@ -274,6 +274,11 @@ def save_contract(input_data):
     try:
         with transaction.atomic():
             with connection.cursor() as cursor:
+                # Renouvellement chez une autre compagnie : affaire nouvelle de la nouvelle compagnie (nouvelle police),
+                # contrat renouvelé marqué après la confirmation (production/changement_compagnie.py)
+                from .changement_compagnie import marquer_ancienne_police, preparer_confirmation
+
+                contrat_renouvele_ailleurs = preparer_confirmation(cursor, IdDevis)
                 verifier_categorie_police(cursor, IdDevis)
                 verifier_incorporation_non_vide(cursor, IdDevis)
                 verifier_ia_tarifee(cursor, IdDevis)
@@ -288,6 +293,8 @@ def save_contract(input_data):
                 row = cursor.fetchone()
                 if row:
                     IdContrat = int(row[0])
+                    if IdContrat and contrat_renouvele_ailleurs:
+                        marquer_ancienne_police(cursor, contrat_renouvele_ailleurs)
                     contrat = Contrat.objects.get(pk=IdContrat)
                     devis = Devis.objects.get(pk=IdDevis)
                     contrat.piece_jointe = devis.piece_jointe

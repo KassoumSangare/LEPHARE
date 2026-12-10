@@ -177,11 +177,41 @@ def entite_college(libelle, souscripteur=""):
     return " - ".join(morceaux[:-1]).strip() if len(morceaux) > 1 else str(souscripteur or "").strip()
 
 
+def libelle_gestionnaire(libelle):
+    """Libellé d'un collège repris tel quel du fichier du gestionnaire (« COLLEGE EXAT (AM/O-SAN PEDRO) - 80% CI FAMILLE ») : son entité se
+    lit dans sa police, pas dans le libellé."""
+    n = normaliser(libelle)
+    return bool(re.match(r"(COLLEGE|EMPLOYES)\b", n)) or "%" in n
+
+
+def entite_par_police(code, liens):
+    """Entité d'un collège de la convention d'après les polices des collèges du gestionnaire qui lui sont rattachés (la plus fréquente)."""
+    noms = Counter(nom_police(l["police"]) for l in (liens or {}).values() if code and l.get("college") == code and str(l.get("police") or "").strip())
+    return noms.most_common(1)[0][0] if noms else None
+
+
+def annoter_entites(colleges, liens):
+    """Entité de chaque collège repris du fichier du gestionnaire, lue dans sa police (clé « entite ») ; les autres gardent la règle du libellé."""
+    for c in colleges:
+        c["entite"] = entite_par_police(c.get("code"), liens) if libelle_gestionnaire(c.get("libelle")) else None
+    return colleges
+
+
+def entite_de(c, souscripteur=""):
+    """Entité d'un collège de la convention : celle de sa police pour un collège repris du fichier du gestionnaire (annoter_entites), sinon
+    celle de son libellé « ENTITÉ - CATÉGORIE » (entite_college) ; collège du fichier sans police connue : le souscripteur."""
+    if c.get("entite"):
+        return c["entite"]
+    if libelle_gestionnaire(c.get("libelle")):
+        return str(souscripteur or "").strip()
+    return entite_college(c.get("libelle"), souscripteur)
+
+
 def liste_entites(colleges, souscripteur=""):
     """Entités des collèges, dans leur ordre."""
     vues = []
     for c in colleges:
-        e = entite_college(c["libelle"], souscripteur)
+        e = entite_de(c, souscripteur)
         if e and all(normaliser(e) != normaliser(x) for x in vues):
             vues.append(e)
     return vues
@@ -606,6 +636,7 @@ def _exercices(cursor, idconvention):
     for c in colleges:
         c["bareme"] = c["bareme"] if isinstance(c["bareme"], list) else json.loads(c["bareme"] or "[]")
         par_exercice[c["idexercice"]].append(c)
+    annoter_entites(colleges, _liens(cursor, idconvention))
     for e in exercices:
         e["colleges"] = par_exercice[e["idexercice"]]
         e["budget"] = budget(e["colleges"], e["taux_honoraires"], e["taux_commission"])
@@ -749,7 +780,7 @@ def _depenses_par_college(cursor, idconvention, mois, codes_gestionnaire, liens,
         if c["code"] == "" and not par.get(""):
             continue
         valeurs = par.get(c["code"], {})
-        e = entite_college(c["libelle"], souscripteur)
+        e = entite_de(c, souscripteur)
         libelle = c["libelle"][len(e):].lstrip(" -") if c["code"] and normaliser(c["libelle"]).startswith(normaliser(e)) and len(c["libelle"]) > len(e) else c["libelle"]
         resultat.append({"Libelle": libelle, "Mois": [{"Mois": m, "Depenses": valeurs.get(m)} for m in mois], "Total": sum(valeurs.values())})
     return resultat
@@ -776,7 +807,7 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None, entite=
         if not separables:
             raise ErreurRafas("Séparer les entités demande la migration production 0248 (python manage.py migrate production).")
         entite = nom
-        colleges = [c for c in exercice["colleges"] if normaliser(entite_college(c["libelle"], convention["souscripteur"])) == normaliser(nom)]
+        colleges = [c for c in exercice["colleges"] if normaliser(entite_de(c, convention["souscripteur"])) == normaliser(nom)]
         codes = {c["code"] for c in colleges}
         exercice = {**exercice, "colleges": colleges, "budget": budget(colleges, exercice["taux_honoraires"], exercice["taux_commission"])}
         codes_gestionnaire = [k for k, l in liens.items() if l["college"] in codes]
@@ -831,7 +862,8 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None, entite=
         "Exercice": {**{k: exercice[k] for k in ("idexercice", "rang", "date_effet", "date_echeance", "taux_honoraires", "taux_commission")},
                      **dict(zip(("seuil_alerte_montant", "montant_appel"), montants_fonds(complet)))},
         "JoursExercice": jours_exercice,
-        "Colleges": [{"Code": c["code"], "Libelle": c["libelle"], "Categorie": c["categorie"], "Cotisation": int(c["cotisation"]), "Familles": c["familles"],
+        "Colleges": [{"Code": c["code"], "Libelle": c["libelle"], "Entite": entite_de(c, convention["souscripteur"]), "Categorie": c["categorie"],
+                      "Cotisation": int(c["cotisation"]), "Familles": c["familles"],
                       "FamillesApresMouvements": familles_apres.get(c["code"], 0),
                       "FamillesReelles": familles.get(c["code"], 0) if familles is not None else None,
                       "Budget": int(c["cotisation"]) * c["familles"],
@@ -1451,8 +1483,9 @@ def periode_proposee(beneficiaires):
 
 
 def colleges_proposes(beneficiaires, prestations, situation=None):
-    """Collèges de la convention d'après les collèges du gestionnaire : un par entreprise et par catégorie (EXAT AGRICULTURE - CADRES...),
-    familles = adhérents distincts de l'effectif (sortis exclus), bénéficiaires ; rattachement de chaque collège du gestionnaire et sa zone."""
+    """Collèges de la convention : ceux du fichier du gestionnaire, tels qu'il les liste (demande du 2026-12-10 : « la liste des collèges
+    figure dans le fichier importé »), un par libellé de collège ; familles = adhérents distincts de l'effectif (sortis exclus), bénéficiaires ;
+    entité = société de la police du collège (appels de fonds par entité) ; rattachement de chaque collège du gestionnaire et sa zone."""
     sources = beneficiaires or prestations
     par_code, zones = {}, defaultdict(Counter)
     for x in sources:
@@ -1465,12 +1498,12 @@ def colleges_proposes(beneficiaires, prestations, situation=None):
     for code, x in sorted(par_code.items()):
         categorie = categorie_depuis_college(x.get("college"), x.get("police"))
         entreprise = nom_police(x.get("police") or x.get("college"))
-        libelle = f"{entreprise} - {categorie}"
-        g = groupes.setdefault(libelle, {"libelle": libelle, "entreprise": entreprise, "categorie": categorie, "codes": [], "familles": set(),
-                                         "beneficiaires": 0, "lignes": 0})
+        libelle = re.sub(r"\s+", " ", str(x.get("college") or "").strip())[:150] or f"COLLEGE {code}"
+        g = groupes.setdefault(normaliser(libelle), {"libelle": libelle, "entreprise": entreprise, "categorie": categorie, "codes": [], "familles": set(),
+                                                     "beneficiaires": 0, "lignes": 0})
         g["codes"].append(code)
         liens.append({"code_college": code, "libelle": (x.get("college") or "")[:150], "police": (x.get("police") or "")[:150], "idpolice": x.get("idpolice"),
-                      "college_libelle": libelle, "categorie": categorie,
+                      "college_libelle": g["libelle"], "categorie": categorie,
                       "zone": (zones[code].most_common(1)[0][0] if zones[code] else zone_depuis_college(x.get("college")))[:60]})
     groupe_de = {code: g for g in groupes.values() for code in g["codes"]}
     for b in beneficiaires:
@@ -1485,9 +1518,23 @@ def colleges_proposes(beneficiaires, prestations, situation=None):
     poids = Counter()
     for g in groupes.values():
         poids[g["entreprise"]] += g["beneficiaires"] or g["lignes"]
-    ordre = sorted(groupes.values(), key=lambda g: (-poids[g["entreprise"]], g["entreprise"], g["categorie"] != "CADRES"))
-    return [{"libelle": g["libelle"], "categorie": g["categorie"], "familles": len(g["familles"]), "beneficiaires": g["beneficiaires"],
-             "codes": g["codes"]} for g in ordre], liens
+    ordre = sorted(groupes.values(), key=lambda g: (-poids[g["entreprise"]], g["entreprise"], g["categorie"] != "CADRES", g["libelle"]))
+    return [{"libelle": g["libelle"], "categorie": g["categorie"], "entite": g["entreprise"], "familles": len(g["familles"]),
+             "beneficiaires": g["beneficiaires"], "codes": g["codes"]} for g in ordre], liens
+
+
+def cotisations_existantes(exercices, souscripteur):
+    """Cotisations annuelles par famille du dernier exercice d'une convention existante du même souscripteur, par (entité, catégorie) et par
+    catégorie quand elle n'a qu'un montant : reprises dans les collèges proposés d'après le fichier."""
+    if not exercices:
+        return {}, {}
+    par_entite, par_categorie = {}, defaultdict(set)
+    for c in exercices[-1]["colleges"]:
+        if not int(c["cotisation"] or 0):
+            continue
+        par_entite.setdefault((normaliser(entite_de(c, souscripteur)), c["categorie"]), int(c["cotisation"]))
+        par_categorie[c["categorie"]].add(int(c["cotisation"]))
+    return par_entite, {k: next(iter(v)) for k, v in par_categorie.items() if len(v) == 1}
 
 
 SANS_ACCENT_CLIENT = "UPPER(translate(CONCAT_WS(' ', nom, prenoms), 'àâäéèêëîïôöùûüçÀÂÄÉÈÊËÎÏÔÖÙÛÜÇ', 'aaaeeeeiioouuucAAAEEEEIIOOUUUC'))"
@@ -1543,8 +1590,10 @@ def proposer_convention(contenu, nom):
                                          WHERE (%s <> '' AND UPPER(code_garant) = %s) OR {SANS_ACCENT_SOUSCRIPTEUR} = %s ORDER BY idconvention LIMIT 1""",
                              [code, code, code, code, souscripteur])
         client = _client_du_portefeuille(cursor, souscripteur)
+        par_entite, par_categorie = cotisations_existantes(_exercices(cursor, existante["idconvention"]), existante["souscripteur"]) if existante else ({}, {})
     for c in colleges:
-        c.update(cotisation="", plafond_famille=m["Colleges"][c["categorie"]]["plafond_famille"], bareme=m["Colleges"][c["categorie"]]["bareme"])
+        cotisation = par_entite.get((normaliser(c["entite"]), c["categorie"])) or par_categorie.get(c["categorie"]) or ""
+        c.update(cotisation=cotisation, plafond_famille=m["Colleges"][c["categorie"]]["plafond_famille"], bareme=m["Colleges"][c["categorie"]]["bareme"])
     mois = sorted({p["mois"] for p in prestations})
     return _json({
         "Fichier": nom, "Feuilles": _resume_feuilles(lecture, code), "Ignorees": lecture["Ignorees"],
@@ -1796,8 +1845,8 @@ def _numero(cursor, table, prefixe, annee):
 def _entite_saisie(cursor, e, valeur, quoi):
     """Entité d'un appel de fonds, d'un versement ou d'une facture de l'exercice e : obligatoire quand ses collèges relèvent de plusieurs
     entités ; sinon l'entité unique."""
-    colleges = _lignes(cursor, "SELECT libelle FROM lephare_rafas_college WHERE idexercice = %s ORDER BY ordre, idcollege", [e["idexercice"]])
-    entites = liste_entites(colleges, e["souscripteur"])
+    colleges = _lignes(cursor, "SELECT code, libelle FROM lephare_rafas_college WHERE idexercice = %s ORDER BY ordre, idcollege", [e["idexercice"]])
+    entites = liste_entites(annoter_entites(colleges, _liens(cursor, e["idconvention"])), e["souscripteur"])
     if len(entites) <= 1:
         return entites[0] if entites else ""
     nom = entite_connue(valeur, entites)
@@ -1900,7 +1949,7 @@ def creer_appel(idexercice, d, user):
                                    "HonorairesPreleves": ligne["HonorairesPreleves"], "MoisAvecDonnees": ligne["MoisAvecDonnees"],
                                    "DernierMois": ligne["DernierMois"], "Du": r["Exercice"]["date_effet"], "Au": r["Exercice"]["date_echeance"],
                                    "Mois": len(mois_entre(r["Exercice"]["date_effet"], r["Exercice"]["date_echeance"]))}
-                colleges = [c for c in exercice["colleges"] if not separables or normaliser(entite_college(c["libelle"], convention["souscripteur"])) == normaliser(nom)]
+                colleges = [c for c in exercice["colleges"] if not separables or normaliser(entite_de(c, convention["souscripteur"])) == normaliser(nom)]
                 codes = {c["code"] for c in colleges}
                 gestion = [k for k, l in liens.items() if l["college"] in codes] if separables else None
                 mois = mois_entre(exercice["date_effet"], exercice["date_echeance"])

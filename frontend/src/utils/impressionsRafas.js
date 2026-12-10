@@ -246,7 +246,7 @@ export const imprimerAppel = (convention, fonds, appel) => {
   // Facture de chaque appel, au modèle d'OREOLE : collèges de l'entité, effectif, cotisation annuelle par famille, total, appel à provision
   const facture = (a) => {
     const colleges = a.base?.Colleges?.length ? a.base.Colleges
-      : (fonds.Colleges || []).filter((c) => !a.entite || memeNom(entiteCollege(c.Libelle, convention.souscripteur), a.entite))
+      : (fonds.Colleges || []).filter((c) => !a.entite || memeNom(c.Entite || entiteCollege(c.Libelle, convention.souscripteur), a.entite))
         .map((c) => ({ Libelle: c.Libelle, Cotisation: c.Cotisation, Familles: c.FamillesApresMouvements ?? c.Familles }));
     const familles = colleges.reduce((s, c) => s + (Number(c.Familles) || 0), 0);
     const prime = (c) => (Number(c.Cotisation) || 0) * (Number(c.Familles) || 0);

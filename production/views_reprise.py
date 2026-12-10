@@ -29,6 +29,7 @@ from autorisations.rbac import a_le_droit
 from customer.models import Client
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 
+from .changement_compagnie import sql_renouvelee_ailleurs
 from .contrats_renouvelables import sql_se_renouvelle
 from .reprise import (PAIEMENTS, ErreurReprise, controler, description_devis, devis_a_finaliser, devis_reprise, enregistrer,
                       marquer_devis, normaliser, reprendre, reprendre_devis, risque_branche, supprimer)
@@ -99,9 +100,11 @@ def _erreur(message, code=status.HTTP_400_BAD_REQUEST):
 # Affaire renouvelée : renouvellement (avenant REN) confirmé en contrat, non annulé, sur la même police. Elle est alors
 # migrée dans le module Contrats et quitte la liste des affaires antérieures (demande du 2026-10-27 : « après
 # renouvellement ils doivent être migrés dans le module contrat ») ; ContratViewSet._filtres_portefeuille fait l'inverse.
-SQL_RENOUVELEE = """EXISTS (SELECT 1 FROM stdcontrat x JOIN stdavenant xa ON xa.idavenant = x.idavenant
+# Renouvelée chez une autre compagnie (nouvelle police) : production/changement_compagnie.py
+SQL_RENOUVELEE = """(EXISTS (SELECT 1 FROM stdcontrat x JOIN stdavenant xa ON xa.idavenant = x.idavenant
                             WHERE x.numeropolice = c.numeropolice AND xa.codeavenant = 'REN'
-                              AND COALESCE(x.idcontratannulation, 0) = 0 AND x.dateeffet > c.dateeffet)"""
+                              AND COALESCE(x.idcontratannulation, 0) = 0 AND x.dateeffet > c.dateeffet)
+                    OR """ + sql_renouvelee_ailleurs("c") + ")"
 
 
 # ------------------------------------------------------------------ liste

@@ -311,6 +311,9 @@ export const EditeurColleges = ({ colleges, onChange, modeles, familiesReelles, 
   const [bareme, setBareme] = useState(null);
   const modifier = (i, champ, valeur) => onChange(colleges.map((c, j) => (j === i ? { ...c, [champ]: valeur } : c)));
   const ajouter = (categorie) => onChange([...colleges, { ...(modeles?.[categorie] || {}), code: '', libelle: '', categorie, cotisation: '', familles: '' }]);
+  // Collèges repris du fichier : une cotisation saisie se reporte sur les collèges de la même catégorie encore sans cotisation
+  const sansCotisation = (c) => colleges.filter((x) => x !== c && x.categorie === c.categorie && !Number(x.cotisation)).length;
+  const reporter = (c) => onChange(colleges.map((x) => (x !== c && x.categorie === c.categorie && !Number(x.cotisation) ? { ...x, cotisation: c.cotisation } : x)));
   return (
     <div className="rafas-colleges">
       {colleges.length === 0 && <p className="cs-muet">Ajoutez les collèges de la convention : chacun a sa cotisation annuelle par famille et son barème.</p>}
@@ -343,6 +346,11 @@ export const EditeurColleges = ({ colleges, onChange, modeles, familiesReelles, 
               <span>Cotisations</span>
               <strong>{francs((Number(c.cotisation) || 0) * (Number(c.familles) || 0))}</strong>
               <button type="button" className="btn btn-link" style={{ padding: 0 }} onClick={() => setBareme(i)}>{`Barème : ${(c.bareme || []).length} lignes`}</button>
+              {exigerCotisation && Number(c.cotisation) > 0 && sansCotisation(c) > 0 && (
+                <button type="button" className="btn btn-link" style={{ padding: 0 }} onClick={() => reporter(c)}>
+                  {`Même cotisation pour ${sansCotisation(c)} autre${sansCotisation(c) > 1 ? 's' : ''} ${c.categorie}`}
+                </button>
+              )}
             </div>
             <button type="button" className="rafas-icone-bouton rafas-college-retirer" onClick={() => onChange(colleges.filter((_, j) => j !== i))} aria-label={`Retirer le collège ${c.libelle}`}><Trash2 size={16} /></button>
           </div>

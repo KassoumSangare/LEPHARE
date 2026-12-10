@@ -234,6 +234,10 @@ def proposer_college(colleges, police, libelle):
     Les dépenses d'une entité ne passent ainsi jamais chez une autre faute de collège de sa catégorie. colleges : [{code, libelle, categorie}]."""
     if not colleges:
         return None
+    # Collège de la convention repris tel quel du fichier du gestionnaire (même libellé) : le sien
+    meme = next((c["code"] for c in colleges if normaliser(c["libelle"]) == normaliser(libelle)), None) if str(libelle or "").strip() else None
+    if meme:
+        return meme
     categorie = categorie_depuis_college(libelle, police)
     mots_college, mots_police = _mots(libelle), _mots(police)
     mots = mots_college | mots_police
