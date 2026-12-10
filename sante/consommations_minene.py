@@ -9,8 +9,9 @@ une ligne par prestation, tiers payant (TP) ou remboursement direct (RD), avec l
 - familles (assuré principal), rattachées aux contrats MINENE de LE PHARE et taux de sinistralité calculés comme la statistique
   (sante.consommations_statistiques_minene, clause d'ajustement des conditions particulières, demande du 2026-12-09 : « revoir la
   cohérence du mode de calcul ») : rattachement par la famille du gestionnaire ou par le nom ; P = prime nette émise de la police
-  (contrat et avenants, sans taxes ni frais) répartie sur ses familles ; prime acquise = P x mois couverts depuis l'entrée de la famille
-  / 12 ; S = dépenses de la période du contrat (soins depuis l'entrée de la famille, relevés clôturés jusqu'à l'arrêté) ; taux = S / prime
+  (contrat et avenants, sans taxes ni frais) répartie sur ses familles ; exercice civil de l'arrêté, comme la CP (2026-12-10) : prime
+  acquise = P x mois couverts depuis le 1er janvier ou l'entrée de la famille / 12 ; S = dépenses des relevés clôturés du 1er janvier à
+  l'arrêté (soins depuis l'entrée de la famille dans la police) ; taux = S / prime
   acquise (rythme prolongé sur 12 mois) ; arrêté = fin de la période demandée, sinon dernière clôture des relevés ; « À surveiller » dès
   le seuil de la clause (50 % : perte du bénéfice du tiers payant), « Prime dépassée » à 100 % ;
 - portefeuille MINENE de LE PHARE (familles des contrats en vigueur à l'arrêté) : primes acquises face aux dépenses, par formule ;

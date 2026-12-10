@@ -27,7 +27,8 @@ import { cedeaoDansPrimeNette } from '../../../utils/tarificationAuto';
 import BlocApporteursAffaire from '../../../components/apporteurs/BlocApporteursAffaire';
 import { ImpositionPrimes } from './ImpositionPrimes';
 import { ImpositionGaranties } from './ImpositionGaranties';
-import { iaApi, santeApi, voyageApi, transportApi, mrhApi, dommagesApi, repriseApi, impressionSanteApi, mineneApi } from '../../../api/endpoints';
+import { iaApi, santeApi, voyageApi, transportApi, mrhApi, dommagesApi, repriseApi, impressionSanteApi, mineneApi, documentsAutoApi } from '../../../api/endpoints';
+import { PiecesFlotteAuto, PiecesVehiculeAuto } from './PiecesVehiculeAuto';
 import BlocPackageMinene from './BlocPackageMinene';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { useModeReprise } from '../reprises/modeReprise';
@@ -56,6 +57,7 @@ import {
   Layers,
   Download,
   Trash2,
+  Paperclip,
 } from 'lucide-react';
 
 const fcfa = (montant) => `${Number(montant || 0).toLocaleString('fr-FR')} FCFA`;
@@ -165,6 +167,20 @@ export const ViewQuoteModal = ({
       .catch(() => {});
     return () => { actif = false; };
   }, [isOpen, idDevisBase, brancheDevis, quoteAJour]);
+
+  // Automobile : carte grise, visite technique et preuve de paiement (flotte : par véhicule), à consulter depuis la fiche ;
+  // relues à la fermeture de leur fenêtre (pièce ajoutée ou retirée)
+  const [piecesAuto, setPiecesAuto] = useState(null);
+  const [piecesAutoOuvertes, setPiecesAutoOuvertes] = useState(false);
+  useEffect(() => {
+    let actif = true;
+    if (!isOpen || !idDevisBase || brancheDevis !== 'Auto') { setPiecesAuto(null); return undefined; }
+    if (piecesAutoOuvertes) return undefined;
+    documentsAutoApi.lister({ devis: idDevisBase })
+      .then((r) => { if (actif) setPiecesAuto(r); })
+      .catch(() => { if (actif) setPiecesAuto(null); });
+    return () => { actif = false; };
+  }, [isOpen, idDevisBase, brancheDevis, piecesAutoOuvertes]);
 
   // Devis Santé MINENE et ses devis IA et RC chef de famille liés : le package, émis ensemble à la confirmation de l'un des trois
   const [packageMinene, setPackageMinene] = useState(null);
@@ -929,6 +945,19 @@ export const ViewQuoteModal = ({
             {/* Fichier téléversé à l'enregistrement (MRH, RC, MRP) : bouton présent seulement s'il y en a un */}
             <BoutonPieceJointe type="devis" id={idDevisBase} />
 
+            {/* Automobile : pièces du véhicule ou des véhicules de la flotte, bouton présent seulement s'il y en a */}
+            {piecesAuto?.Documents?.length > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={() => setPiecesAutoOuvertes(true)}
+                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <Paperclip size={15} />
+                <span>{piecesAuto.Flotte ? 'Pièces des véhicules' : 'Pièces du véhicule'} ({piecesAuto.Documents.length})</span>
+              </button>
+            )}
+
             {estDevisIaImprimable(quote) && (
               <button
                 type="button"
@@ -1121,6 +1150,14 @@ export const ViewQuoteModal = ({
       {courrierAutresBranches && (
         <CourrierRenouvellementModal isOpen={courrierOuvert} onClose={() => setCourrierOuvert(false)}
           requete={{ devis: idDevisBase }} dateRenouvellement={String(quote.date_effet || '').slice(0, 10)} />
+      )}
+      {piecesAuto && (
+        <Modal isOpen={piecesAutoOuvertes} onClose={() => setPiecesAutoOuvertes(false)}
+          title={piecesAuto.Flotte ? 'Pièces des véhicules' : 'Pièces du véhicule'} subtitle={quote.numerodevis || ''} maxWidth="min(1000px, 96vw)">
+          {piecesAutoOuvertes && (piecesAuto.Flotte
+            ? <PiecesFlotteAuto cible={{ devis: idDevisBase }} />
+            : <PiecesVehiculeAuto cible={{ devis: idDevisBase }} titre="" />)}
+        </Modal>
       )}
     </Modal>
   );

@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { AlertTriangle, Check, Eye, FileText, Image as IconeImage, Loader2, Plus, Trash2 } from 'lucide-react';
 
-import { documentsAutoApi } from '../../../api/endpoints';
+import { documentsAutoApi, enregistrerFichier } from '../../../api/endpoints';
 import { FenetrePieceJointe } from '../../../components/common/PieceJointe';
 import { useToast } from '../../../context/ToastContext';
 import { formatDate } from '../../../utils/dateUtils';
@@ -18,6 +18,8 @@ import { TYPES_PIECES_AUTO, donneesAGarder, lirePiece } from '../../../utils/lec
    cible : { devis } ou { contrat }, plus { vehicule } (immatriculation) pour un véhicule de flotte ; sans cible (devis ou
    véhicule de flotte pas encore enregistré), les fichiers attendent l'enregistrement (enAttente, puis envoyerPiecesEnAttente).
    onModification : appelé après l'ajout ou le retrait d'une pièce enregistrée (décompte des pièces de la flotte).
+   lectureSeule : pièces affichées et consultables, sans ajout ni retrait (liste des véhicules de la flotte).
+   Toute pièce se consulte, y compris celle qui attend l'enregistrement : elle s'affiche depuis le poste, sans envoi.
    ========================================================================= */
 
 const TAILLE_MAX = 10 * 1024 * 1024;
@@ -28,6 +30,11 @@ export const LIBELLES_CHAMPS = {
   dateMec: '1re mise en circulation', dateValidite: 'Valable jusqu’au', dateVisite: 'Visite du', centre: 'Centre',
   montant: 'Montant', datePaiement: 'Payé le', mode: 'Mode', reference: 'Référence', numeroCarteGrise: 'N° carte grise',
 };
+
+const TYPES_AFFICHABLES = /^(image\/(jpeg|png)|application\/pdf)$/;
+const typeParExtension = (nom) => ({ jpg: 'image/jpeg', jpeg: 'image/jpeg', png: 'image/png', pdf: 'application/pdf' })[
+  String(nom || '').toLowerCase().split('.').pop()] || '';
+const typeDuFichier = (fichier) => fichier?.type || typeParExtension(fichier?.name);
 
 const formatAccepte = (fichier) => /^(image\/(jpeg|png)|application\/pdf)$/.test(fichier.type || '')
   || (!fichier.type && /\.(jpe?g|png|pdf)$/i.test(fichier.name || ''));
@@ -106,6 +113,7 @@ const Icone = ({ type }) => (/^image\//.test(type || '') ? <IconeImage size={18}
 
 export const PiecesVehiculeAuto = ({
   cible = null, enAttente = [], setEnAttente, listes = {}, onLecture, dateReference, titre = 'Pièces du véhicule', onModification,
+  lectureSeule = false,
 }) => {
   const { error: toastError } = useToast();
   const [documents, setDocuments] = useState([]);
@@ -124,7 +132,7 @@ export const PiecesVehiculeAuto = ({
   onModificationRef.current = onModification;
   const cleCible = cible?.contrat ? `contrat-${cible.contrat}-${cible.vehicule || ''}` : cible?.devis ? `devis-${cible.devis}-${cible.vehicule || ''}` : '';
   const pourContrat = Boolean(cible?.contrat);
-  const peutAjouter = pourContrat ? aLeDroit('contrats.update') : aLeDroit('devis.update') || aLeDroit('devis.create');
+  const peutAjouter = !lectureSeule && (pourContrat ? aLeDroit('contrats.update') : aLeDroit('devis.update') || aLeDroit('devis.create'));
 
   const recharger = useCallback(async () => {
     const actuelle = cibleRef.current;
@@ -218,6 +226,13 @@ export const PiecesVehiculeAuto = ({
     });
   };
 
+  // Pièce pas encore envoyée : le fichier du poste, affiché tel quel
+  const consulterEnAttente = (piece) => {
+    const type = typeDuFichier(piece.fichier);
+    setConsulte({ local: true, Id: `attente-${piece.cle}`, Nom: piece.nom, Taille: piece.fichier?.size, TypeFichier: type,
+      Disponible: true, Affichable: TYPES_AFFICHABLES.test(type), fichier: piece.fichier });
+  };
+
   const echue = (document) => {
     const validite = document.Donnees?.dateValidite;
     const reference = dateReference || new Date().toISOString().slice(0, 10);
@@ -250,7 +265,9 @@ export const PiecesVehiculeAuto = ({
                 <div key={d.Id} className="pieces-auto-fichier">
                   <Icone type={d.TypeFichier} />
                   <div className="pieces-auto-infos">
-                    <span className="pieces-auto-nom" title={d.Nom}>{d.Nom}</span>
+                    {d.Disponible
+                      ? <button type="button" className="pieces-auto-nom lien" title={`Consulter ${d.Nom}`} onClick={() => setConsulte(d)}>{d.Nom}</button>
+                      : <span className="pieces-auto-nom" title={d.Nom}>{d.Nom}</span>}
                     <span className="pieces-auto-detail">
                       {[taille(d.Taille), d.Date && formatDate(d.Date), d.Operateur].filter(Boolean).join(' · ')}
                     </span>
@@ -283,14 +300,19 @@ export const PiecesVehiculeAuto = ({
                 <div key={p.cle} className="pieces-auto-fichier attente">
                   <Icone type={p.fichier?.type} />
                   <div className="pieces-auto-infos">
-                    <span className="pieces-auto-nom" title={p.nom}>{p.nom}</span>
+                    <button type="button" className="pieces-auto-nom lien" title={`Consulter ${p.nom}`} onClick={() => consulterEnAttente(p)}>{p.nom}</button>
                     <span className="pieces-auto-detail">{taille(p.fichier?.size)} · jointe à l’enregistrement</span>
                   </div>
                   <div className="pieces-auto-actions">
-                    <button type="button" className="btn btn-secondary" title="Retirer"
-                      onClick={() => setEnAttente?.((liste) => liste.filter((x) => x.cle !== p.cle))}>
-                      <Trash2 size={14} aria-hidden="true" />
+                    <button type="button" className="btn btn-secondary" onClick={() => consulterEnAttente(p)} title="Consulter">
+                      <Eye size={14} aria-hidden="true" />
                     </button>
+                    {!lectureSeule && (
+                      <button type="button" className="btn btn-secondary" title="Retirer"
+                        onClick={() => setEnAttente?.((liste) => liste.filter((x) => x.cle !== p.cle))}>
+                        <Trash2 size={14} aria-hidden="true" />
+                      </button>
+                    )}
                   </div>
                 </div>
               ))}
@@ -335,8 +357,12 @@ export const PiecesVehiculeAuto = ({
           Disponible: consulte.Disponible, Affichable: consulte.Affichable, Type: consulte.TypeFichier } : null}
         isOpen={Boolean(consulte)}
         onClose={() => setConsulte(null)}
-        charger={() => documentsAutoApi.fichier(consulte.Id)}
-        telecharger={() => documentsAutoApi.telecharger(consulte.Id, consulte.Nom)
+        charger={() => (consulte.local
+          ? Promise.resolve(consulte.fichier.type ? consulte.fichier : new Blob([consulte.fichier], { type: consulte.TypeFichier }))
+          : documentsAutoApi.fichier(consulte.Id))}
+        telecharger={() => (consulte.local
+          ? Promise.resolve(enregistrerFichier(consulte.fichier, consulte.Nom))
+          : documentsAutoApi.telecharger(consulte.Id, consulte.Nom))
           .catch(() => toastError(`« ${consulte.Nom} » n'a pas pu être téléchargé.`))}
       />
     </section>

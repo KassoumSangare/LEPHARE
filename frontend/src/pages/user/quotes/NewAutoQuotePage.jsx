@@ -36,6 +36,7 @@ import {
 import { ViewQuoteModal } from './ViewQuoteModal';
 import { GarantiesVehiculeFlotteModal } from './GarantiesVehiculeFlotteModal';
 import { ImportFlotteModal } from './ImportFlotteModal';
+import { Modal } from '../../../components/common/Modal';
 import { LIBELLES_CHAMPS, PiecesVehiculeAuto, envoyerPiecesEnAttente, valeurLue } from './PiecesVehiculeAuto';
 import { BandeauQuestionnaire, useQuestionnaireDevis } from './QuestionnaireDevis';
 import {
@@ -490,6 +491,8 @@ export const NewAutoQuotePage = () => {
   // cours de saisie), jointes à l'enregistrement de la flotte ; pièces enregistrées de tout le devis (décompte par véhicule)
   const [piecesFlotte, setPiecesFlotte] = useState({});
   const [piecesFlotteEnregistrees, setPiecesFlotteEnregistrees] = useState([]);
+  // Pièces d'un véhicule de la liste, consultées depuis son décompte : { cle, immat, cible }
+  const [piecesVehiculeVues, setPiecesVehiculeVues] = useState(null);
   // Clé du véhicule en cours de saisie (pas encore ajouté à la liste) : il la garde à son ajout, avec ses pièces
   const [clePiecesSaisie, setClePiecesSaisie] = useState(() => `p${Date.now()}`);
   // Valeurs laissées par le véhicule précédent au début de la saisie d'un nouveau véhicule de flotte : une pièce lue les remplace
@@ -4171,8 +4174,12 @@ export const NewAutoQuotePage = () => {
                               const nombre = (cleEnBase ? piecesFlotteEnregistrees.filter((d) => d.Vehicule === cleEnBase).length : 0)
                                 + (piecesFlotte[veh.cle]?.length || 0);
                               return nombre > 0 && (
-                                <div style={{ display: 'flex', alignItems: 'center', gap: '0.25rem', fontSize: '0.72rem', fontWeight: 500, color: 'var(--text-muted)' }}>
-                                  <Paperclip size={11} aria-hidden="true" /> {nombre} pièce{nombre > 1 ? 's' : ''}
+                                <div>
+                                  <button type="button" className="pieces-flotte-lien" title={`Consulter les pièces du véhicule ${veh.immatriculation}`}
+                                    onClick={() => setPiecesVehiculeVues({ cle: veh.cle, immat: veh.immatriculation,
+                                      cible: editIddevis && cleEnBase ? { devis: editIddevis, vehicule: cleEnBase } : null })}>
+                                    <Paperclip size={11} aria-hidden="true" /> {nombre} pièce{nombre > 1 ? 's' : ''}
+                                  </button>
                                 </div>
                               );
                             })()}
@@ -5349,6 +5356,15 @@ export const NewAutoQuotePage = () => {
           />
         );
       })()}
+
+      {/* Pièces d'un véhicule de la flotte, en consultation : enregistrées et en attente de l'enregistrement */}
+      <Modal isOpen={Boolean(piecesVehiculeVues)} onClose={() => setPiecesVehiculeVues(null)}
+        title={`Pièces du véhicule ${piecesVehiculeVues?.immat || ''}`.trim()} maxWidth="min(1000px, 96vw)">
+        {piecesVehiculeVues && (
+          <PiecesVehiculeAuto key={piecesVehiculeVues.cle} cible={piecesVehiculeVues.cible}
+            enAttente={piecesFlotte[piecesVehiculeVues.cle] || []} titre="" lectureSeule />
+        )}
+      </Modal>
 
       {/* Import Excel des véhicules d'une flotte */}
       <ImportFlotteModal

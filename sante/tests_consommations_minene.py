@@ -117,6 +117,10 @@ def contrats(prestations, effet_p3=dt.date(2026, 1, 1), matricule_p3="N/A", clie
     familles = {1: [stat_personne(1, 1, i, lien, "ASSURE", "DIX", f"100{i}") for i, lien in ((1, "A"), (2, "C"), (3, "E"), (4, "E"))],
                 2: [stat_personne(2, 2, 5, "A", "ASSURE", "VINGT", "2001", option="SOLO")],
                 3: [stat_personne(3, 3, 6, "A", "ASSURE", "TRENTE", matricule_p3, option="SOLO")]}
+    # Affaires nouvelles : prime de chaque famille à l'état des cotisations (barème), ici égal à la prime émise de sa police
+    for iddevis, base in ((1, D(600000)), (2, D(300000)), (3, D(300000))):
+        for personne in familles[iddevis]:
+            personne["primebase"] = base
     etats, _sans_etat = construire(polices, familles, {}, prestations, ARRETE)
     for e in etats:
         appliquer(e, TRANCHES)

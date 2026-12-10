@@ -63,15 +63,18 @@ const calculerEtat = (etat, saisies) => {
   };
 };
 
-const moisDeLaPeriode = (du, au, releves) => {
+// Mois de la période jusqu'à l'arrêté, puis ceux des relevés importés après lui (arrêté au 30 septembre : octobre et suivants),
+// marqués « apres » : leurs dépenses ne comptent pas dans le S/P de l'arrêté
+const moisDeLaPeriode = (du, au, releves, apres = []) => {
   if (!du || !au) return [];
-  const presents = Object.fromEntries((releves || []).map((r) => [r.Mois, r]));
+  const presents = Object.fromEntries([...(releves || []), ...(apres || [])].map((r) => [r.Mois, r]));
   const liste = [];
+  const moisArrete = au.slice(0, 7);
   let [a, m] = du.slice(0, 7).split('-').map(Number);
-  const [af, mf] = au.slice(0, 7).split('-').map(Number);
+  const [af, mf] = [moisArrete, ...(apres || []).map((r) => r.Mois)].sort().at(-1).split('-').map(Number);
   while (a < af || (a === af && m <= mf)) {
     const cle = `${a}-${String(m).padStart(2, '0')}`;
-    liste.push({ cle, libelle: `${MOIS[m - 1]} ${a}`, releve: presents[cle] });
+    liste.push({ cle, libelle: `${MOIS[m - 1]} ${a}`, releve: presents[cle], apres: cle > moisArrete });
     m += 1;
     if (m > 12) { m = 1; a += 1; }
   }
@@ -251,7 +254,7 @@ export const StatistiquesMinene = () => {
   const visibles = etats.filter((e) => (!nature || e.Nature === nature)
     && (!recherche || sansAccent(`${e.Nom} ${e.Polices.map((p) => p.Police).join(' ')} ${e.Lignes.map((l) => l.Assure).join(' ')}`).includes(recherche)));
   const detail = ouvert && etats.find((e) => e.Cle === ouvert);
-  const mois = useMemo(() => moisDeLaPeriode(donnees?.Du, donnees?.Arrete, donnees?.Releves), [donnees]);
+  const mois = useMemo(() => moisDeLaPeriode(donnees?.Du, donnees?.Arrete, donnees?.Releves, donnees?.RelevesApres), [donnees]);
   const somme = (cle) => visibles.reduce((s, e) => s + (Number(e.calcul.totaux[cle]) || 0), 0);
   const periode = somme('PrimeSantePeriode');
   const depenses = somme('Depenses');
@@ -321,8 +324,9 @@ export const StatistiquesMinene = () => {
           <div className="cs-st-releves">
             <span>Relevés MINENE</span>
             {mois.map((m) => (
-              <span key={m.cle} className={`cs-st-mois${m.releve ? ' present' : ''}`}
-                title={m.releve ? `${entier(m.releve.Prestations)} prestations, ${francs(m.releve.Depenses)}` : 'Aucun relevé importé'}>
+              <span key={m.cle} className={`cs-st-mois${m.releve ? ' present' : ''}${m.apres ? ' apres' : ''}`}
+                title={[m.releve ? `${entier(m.releve.Prestations)} prestations, ${francs(m.releve.Depenses)}` : 'Aucun relevé importé',
+                  m.apres && `après la date d'arrêté du ${dateFr(donnees.Arrete)}, hors S/P`].filter(Boolean).join(' : ')}>
                 {m.libelle}
               </span>
             ))}

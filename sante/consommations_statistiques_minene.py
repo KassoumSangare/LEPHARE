@@ -6,9 +6,18 @@ Consommations MINENE Santé : état détaillé des consommations de chaque sousc
   une feuille par souscripteur, une ligne par famille, mise en page société (entreprise) ou particulier (personne physique), et règles
   des conditions particulières.
 Règles des conditions particulières :
-- clause d'ajustement : S = dépenses de santé réglées aux prestataires (remboursements des relevés du gestionnaire), du début de la
-  couverture à l'arrêté (au plus tard le 30 septembre), prolongées jusqu'à la fin de l'exercice au rythme observé ; P = primes nettes de
-  taxes et de frais émises (contrat et avenants) ; d'où S/P = dépenses / (prime nette x mois couverts / 12) ;
+- clause d'ajustement (2026-12-10 : « la majoration doit se faire selon cette CP ») : S/P de l'EXERCICE CIVIL N, comme la CP : S =
+  dépenses de santé réglées aux prestataires (remboursements des relevés du gestionnaire) du 1er janvier N à l'arrêté (au plus tard le
+  30 septembre), prolongées jusqu'au 31 décembre au rythme observé ; P = primes nettes de taxes et de frais émises (contrat et avenants) ;
+  d'où S/P = dépenses / (prime nette x mois couverts / 12). Une famille d'une police renouvelée, reprise ou transférée en cours d'année
+  compte depuis le 1er janvier (auparavant : depuis l'effet du renouvellement, ses soins de janvier à l'échéance étaient écartés) ; une
+  famille entrée en cours d'année (affaire nouvelle, incorporation) compte depuis son entrée ;
+- prime de la famille (2026-12-10 : « la majoration commence lorsque le rapport S/P est de 71 à 80 % », famille à 10 % de S/P dont la
+  prime suivante était majorée) : une prime ne s'écarte de la prime de base de la formule que par les surprimes de la CP (âge, affection
+  chronique) et par la clause d'ajustement. Affaire nouvelle : prime de l'état des cotisations (barème et surprimes), aucune clause n'a
+  encore joué ; l'écart avec la prime émise n'est pas reporté sur les familles (police 069Y : 8 067 088 F émis pour 5 265 150 F au
+  barème, soit 53 % de « majoration » sans fondement). Renouvellement, reprise, transfert : prime nette émise de la police répartie sur
+  ses familles, qui porte l'ajustement de l'exercice précédent (classeur OREOLE de la Société de Pétrole et Dérivés) ;
 - taux d'ajustement provisoire : tranche de la clause (réglage sante.minene.clause_ajustement) pour le S/P arrondi à l'unité ; sous la
   première tranche, aucun ajustement ; tranche sans taux (au-delà de 115 % : résiliation pour ordre de la police) : 0 % proposé ;
 - taux à titre commercial : par défaut celui de la clause pour le S/P du contrat (l'ajustement porte sur les primes de la police),
@@ -24,8 +33,9 @@ Sources :
   (production.periode_contrat : incorporations comprises) ; prime de base, surprimes et ajustement de chaque famille recalculés par
   sante.utils.bordereau_primes_sante (état des cotisations), puis ramenés aux primes nettes émises de la police ; IA et RC selon les
   cases du package (production.minene_package.lire_choix) ;
-- dépenses : lephare_sante_prestation du garant OREOLEMINENE, clôture du relevé jusqu'à l'arrêté, soins depuis l'entrée de la famille
-  (soins antérieurs, période précédente de la police : hors S/P, rendus dans les observations et le rapprochement avec les relevés) ;
+- dépenses : lephare_sante_prestation du garant OREOLEMINENE, clôture du relevé du 1er janvier N à l'arrêté, soins depuis l'entrée de
+  la famille dans la police (entree_famille ; soins d'avant cette entrée : hors S/P, rendus dans les observations et le rapprochement
+  avec les relevés) ;
   rattachées par la famille du gestionnaire (matricule sans ses deux derniers chiffres), sinon par le nom du souscripteur du relevé, la
   famille d'une police sans matricule étant retrouvée par le nom de l'assuré principal (orthographe près) ; famille du gestionnaire
   absente du contrat : ligne sans prime ; le reste est rendu à part (dépenses sans contrat MINENE en vigueur) ;
@@ -292,7 +302,7 @@ def rattacher(etats, prestations):
     """Codes du gestionnaire des familles sans matricule (nom de l'assuré principal dans les relevés du souscripteur), puis dépenses de
     chaque prestation dans son état : par la famille du gestionnaire, sinon par le nom du souscripteur du relevé (famille retrouvée par le
     nom de l'assuré ; seule famille d'un état dont le code est inconnu ; sinon ligne de la famille du gestionnaire absente du contrat).
-    Soins antérieurs à l'entrée de la famille (période précédente de la police) : hors S/P, cumulés dans Anterieures de la famille (de
+    Soins antérieurs à l'entrée de la famille dans la police (entree_famille) : hors S/P, cumulés dans Anterieures de la famille (de
     l'état pour une famille absente du contrat). Renvoie les prestations rattachées à aucun état."""
     par_nom = {}
     for e in etats:
@@ -335,10 +345,10 @@ def rattacher(etats, prestations):
             f = next((x for x in e["Familles"] if not x["Code"] and meme_personne(p["assure"], f"{x['Nom']} {x['Prenoms']}")), None)
         if f is None and len(e["Familles"]) == 1 and not e["Familles"][0]["Code"]:
             f = e["Familles"][0]
-        debut = (f or e)["Debut"]
+        entree = (f or e)["Entree"]
         montant = Decimal(p["mt_rembourse"] or 0)
-        if p["date_soins_retenue"] and debut and p["date_soins_retenue"] < debut:
-            # Soins d'avant l'entrée de la famille dans la police en cours (période précédente) : hors S/P, mais rendus à part
+        if p["date_soins_retenue"] and entree and p["date_soins_retenue"] < entree:
+            # Soins d'avant l'entrée de la famille dans la police : hors S/P, mais rendus à part
             (f or e)["Anterieures"] += montant
             continue
         if f is None:
@@ -364,9 +374,19 @@ def non_rattachees(prestations):
 
 
 # ------------------------------------------------------------------ calcul des états
+def prime_de_reference(police):
+    """Prime nette à répartir sur les familles d'une police : la prime émise d'un renouvellement, d'une reprise ou d'un transfert (elle
+    porte l'ajustement de l'exercice précédent) ; aucune pour une affaire nouvelle (prime de l'état des cotisations de chaque famille)."""
+    if police["codeavenant"] == "AFN":
+        return ZERO
+    totaux = police["periode"]["Totaux"] if police.get("periode") else {"PrimeNette": police["primenette"]}
+    return Decimal(str(totaux["PrimeNette"] or 0))
+
+
 def repartir(familles, prime_emise):
     """Primes nettes de chaque famille ramenées aux primes nettes émises de leur police (P de la clause), au prorata des primes recalculées
-    (état des cotisations), au franc près, l'écart d'arrondi sur la plus forte ; primes recalculées si la police n'a pas de prime émise."""
+    (état des cotisations), au franc près, l'écart d'arrondi sur la plus forte ; primes recalculées sans prime à répartir (affaire
+    nouvelle, prime_de_reference)."""
     total = _arrondi(prime_emise)
     calculees = sum((f["PrimeCalculee"] for f in familles), ZERO)
     if total <= 0 or not familles:
@@ -379,6 +399,20 @@ def repartir(familles, prime_emise):
     ecart = total - sum(f["Prime"] for f in familles)
     if ecart:
         max(familles, key=lambda f: (f["Prime"], -f["IdAdherent"]))["Prime"] += ecart
+
+
+def debut_exercice(arrete):
+    """Premier jour de l'exercice civil de l'arrêté : début de la période du S/P de la clause d'ajustement."""
+    return dt.date(arrete.year, 1, 1)
+
+
+def entree_famille(police, adhesion):
+    """Entrée de la famille dans la police : sa date d'adhésion, au plus tôt l'effet d'une affaire nouvelle ; police renouvelée, reprise
+    ou transférée sans date d'adhésion : famille déjà couverte (None)."""
+    if police["codeavenant"] == "AFN":
+        dates = [d for d in (police["effet"], adhesion) if d]
+        return max(dates) if dates else None
+    return adhesion
 
 
 def nature_minene(etat):
@@ -395,12 +429,13 @@ def construire(polices, familles, tarifs, prestations, arrete):
     """États par souscripteur, une ligne par famille. polices : lignes de SQL_POLICES complétées (periode, composition, choix, taxe,
     forfaits IA et RC) ; familles : {iddevis de composition: personnes} ; tarifs : {idadherent: {Base, Pathologie, Age, Nette}} de l'état
     des cotisations, à défaut prime de base de la formule. Renvoie (états, prestations sans état)."""
-    etats = {}
+    etats, exercice = {}, debut_exercice(arrete)
     for pol in polices:
         cle = f"C{pol['idclient']}" if pol["idclient"] else f"P{pol['police']}"
         e = etats.setdefault(cle, {
             "Cle": cle, "Nom": pol["client"] or pol["police"], "IdClient": pol["idclient"], "TypePersonne": pol.get("typepersonne"),
-            "Polices": [], "Familles": [], "HorsContrat": {}, "Debut": None, "Echeance": None, "Anterieures": ZERO,
+            "Polices": [], "Familles": [], "HorsContrat": {}, "Debut": None, "Echeance": None, "Anterieures": ZERO, "Entree": None,
+            "_entrees": [],
         })
         periode = pol["periode"]
         totaux = periode["Totaux"] if periode else {"PrimeNette": pol["primenette"], "PrimeTtc": pol["primettc"]}
@@ -415,9 +450,10 @@ def construire(polices, familles, tarifs, prestations, arrete):
             codes.pop(None, None)
             base_formule = Decimal(principal["primebase"] or 0)
             t = tarifs.get(idadherent) or {"Base": base_formule, "Pathologie": ZERO, "Age": ZERO, "Nette": base_formule}
-            debut = max(d for d in (pol["effet"], principal.get("adhesion")) if d) if (pol["effet"] or principal.get("adhesion")) else None
+            entree = entree_famille(pol, principal.get("adhesion"))
+            debut = max(exercice, entree) if entree else exercice
             familles_police.append({
-                "Cle": f"{cle}-A{idadherent}", "IdAdherent": idadherent, "Police": pol["police"], "Debut": debut,
+                "Cle": f"{cle}-A{idadherent}", "IdAdherent": idadherent, "Police": pol["police"], "Debut": debut, "Entree": entree,
                 "Code": codes.most_common(1)[0][0] if codes else None, "MatriculeLePhare": matricule_gestionnaire(principal["matricule"]),
                 "MatriculeReleve": None, "Nom": principal["nom"], "Prenoms": principal["prenoms"], "Sexe": principal["sexe"],
                 "Naissance": principal["naissance"], "Option": principal["option"] or "", "Beneficiaires": len(membres),
@@ -428,15 +464,21 @@ def construire(polices, familles, tarifs, prestations, arrete):
                 "Mois": mois_couverts(debut, arrete), "Depenses": ZERO, "Prestations": 0, "Anterieures": ZERO, "HorsContrat": False,
                 "_beneficiaires": {},
             })
-        repartir(familles_police, Decimal(str(totaux["PrimeNette"] or 0)))
+        repartir(familles_police, prime_de_reference(pol))
         e["Familles"].extend(familles_police)
         e["Polices"].append({"Police": pol["police"], "Acte": pol["codeavenant"], "Effet": pol["effet"], "Echeance": pol["echeance"],
                              "Mouvements": [m["Avenant"] for m in (periode or {}).get("Mouvements", [])], "Familles": len(familles_police),
                              "PrimeNette": Decimal(str(totaux["PrimeNette"] or 0)), "PrimeTtc": Decimal(str(totaux["PrimeTtc"] or 0)),
                              "IA": pol["choix"]["IA"], "RC": pol["choix"]["RC"]})
-        e["Debut"] = min(filter(None, [e["Debut"], pol["effet"]]))
+        debut_police = max(exercice, pol["effet"]) if pol["effet"] else exercice
+        e["Debut"] = min(filter(None, [e["Debut"], debut_police, *(f["Debut"] for f in familles_police)]))
+        e["_entrees"].append(entree_famille(pol, None))
         e["Echeance"] = max(filter(None, [e["Echeance"], pol["echeance"]]))
     liste = list(etats.values())
+    for e in liste:
+        # Famille absente du contrat : soins antérieurs à l'effet si toutes les polices du souscripteur sont des affaires nouvelles
+        entrees = e.pop("_entrees")
+        e["Entree"] = min(entrees) if entrees and all(entrees) else None
     sans_etat = rattacher(liste, prestations)
     for e in liste:
         e["Nature"] = nature_minene(e)
@@ -569,6 +611,25 @@ SQL_PRESTATIONS = """
 """
 
 
+# Relevés MINENE clos après le mois de l'arrêté : listés avec ceux de la période, leurs dépenses restent hors du S/P de l'arrêté
+SQL_CLOTURES_APRES = """
+    SELECT p.date_cloture, COALESCE(p.mt_rembourse, 0) AS mt_rembourse
+    FROM lephare_sante_prestation p
+    WHERE p.garant = %s AND p.date_cloture >= %s
+"""
+
+
+def mois_suivant(jour):
+    """Premier jour du mois qui suit celui de `jour`."""
+    return (jour.replace(day=1) + dt.timedelta(days=32)).replace(day=1)
+
+
+def releves_apres(arrete):
+    """Mois des relevés MINENE importés après celui de l'arrêté (arrêté par défaut au 30 septembre : relevé d'octobre et suivants)."""
+    with connection.cursor() as cursor:
+        return releves_par_mois(_lignes(cursor, SQL_CLOTURES_APRES, [GARANT_MINENE, mois_suivant(arrete)]))
+
+
 def _arrete(cursor, params):
     texte = str(params.get("arrete") or params.get("Arrete") or "").strip()
     if texte:
@@ -605,7 +666,7 @@ def _charger(cursor, arrete):
         unitaires = {produit: Decimal(str(forfait_adherent(cursor, produit, suivant)[1]["PrimeTtc"])) for produit in ("ia", "rc")}
         for pol in polices:
             pol["unitaire_ia"], pol["unitaire_rc"] = unitaires["ia"], unitaires["rc"]
-    debut = min((pol["effet"] for pol in polices), default=dt.date(arrete.year, 1, 1))
+    debut = debut_exercice(arrete)
     prestations = _lignes(cursor, SQL_PRESTATIONS, [GARANT_MINENE, debut, arrete])
     return polices, familles, prestations, debut
 
@@ -638,7 +699,7 @@ def statistiques(params):
     tranches, regles = clause_en_vigueur(), regles_en_vigueur()
     for e in etats:
         appliquer(e, tranches, regles=regles)
-    return _json({"Arrete": arrete, "Du": debut, "Releves": releves, "Clause": tranches, "Regles": regles,
+    return _json({"Arrete": arrete, "Du": debut, "Releves": releves, "RelevesApres": releves_apres(arrete), "Clause": tranches, "Regles": regles,
                   "Natures": [{"Code": n, "Libelle": NATURES[n]} for n in ORDRE_NATURES], "Etats": etats, "NonRattachees": sans_contrat,
                   "Rapprochement": rapprochement(releves, etats, sans_contrat)})
 

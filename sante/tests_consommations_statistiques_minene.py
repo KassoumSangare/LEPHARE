@@ -5,14 +5,15 @@ Le cas société reprend les polices du classeur d'OREOLE « ETAT DES CONSOMMATI
 
 import datetime as dt
 from decimal import Decimal
+from unittest import mock
 
 from django.test import SimpleTestCase
 from openpyxl import Workbook
 
 from .consommations_statistiques_minene import (
     CLAUSE_DEFAUT, ENTREPRISE, PARTICULIER, REGLES_DEFAUT, TIERS_PAYANT, _feuille_particulier, _feuille_societe, appliquer, arrete_par_defaut,
-    construire, formule_clause, lire_clause, meme_personne, nom_fichier, non_rattachees, repartir, seuils_atteints, taux_de, texte_taux,
-    tranche_clause,
+    construire, entree_famille, formule_clause, lire_clause, meme_personne, mois_suivant, nom_fichier, non_rattachees, releves_apres, repartir,
+    seuils_atteints, taux_de, texte_taux, tranche_clause,
 )
 from .excel_resultats import Resultats
 from .tests_consommations_statistiques import formules_sans_resultat, relire_sans_recalcul
@@ -65,7 +66,8 @@ def societe_de_petrole():
 
 
 def particulier():
-    """Police renouvelée le 16/04/2026 (prime nette 1 408 897), une famille de trois personnes à 175 % de sa prime de la période."""
+    """Police renouvelée le 16/04/2026 (prime nette 1 408 897), une famille de trois personnes à 145 % de sa prime de l'exercice civil :
+    les soins de février, avant le renouvellement, comptent dans le S/P (CP : du 1er janvier au 30 septembre)."""
     nom = "KOUASSI ALAIN"
     polices = [police("1186123263999C", "REN", dt.date(2026, 4, 16), 1408897, 1547530, 30001, client=nom, idclient=3001,
                       echeance=dt.date(2027, 4, 15))]
@@ -73,7 +75,9 @@ def particulier():
                         personne(30001, 900, 3, "E", "KOUASSI", "JUNIOR")]}
     prestations = ([prestation(31000001, 60000, "C", 3100000102, souscripteur=nom, assure=nom, patient="YAO AMENAN") for _ in range(15)]
                    + [prestation(31000001, 210000, "E", 3100000103, souscripteur=nom, assure=nom, patient="KOUASSI JUNIOR", poste="PHARMACIE"),
-                      prestation(31000001, 20000, souscripteur=nom, assure=nom, patient="KOUASSI ALAIN")])
+                      prestation(31000001, 20000, souscripteur=nom, assure=nom, patient="KOUASSI ALAIN"),
+                      prestation(31000001, 400000, souscripteur=nom, assure=nom, patient="KOUASSI ALAIN", soins=dt.date(2026, 2, 10),
+                                 cloture=dt.date(2026, 3, 31))])
     return construire(polices, familles, {}, prestations, ARRETE)
 
 
@@ -126,6 +130,85 @@ class Clause(SimpleTestCase):
         self.assertEqual(arrete_par_defaut(dt.date(2026, 8, 31)), dt.date(2026, 8, 31))
         self.assertEqual(arrete_par_defaut(None, dt.date(2026, 12, 2)), dt.date(2026, 9, 30))
         self.assertEqual(arrete_par_defaut(None, dt.date(2027, 3, 10)), dt.date(2027, 2, 28))
+
+    def test_releves_importes_apres_l_arrete(self):
+        # Demande du 2026-12-10 : le relevé d'octobre, importé, figure dans la liste « Relevés MINENE » de l'arrêté au 30 septembre
+        self.assertEqual([mois_suivant(dt.date(2026, 9, 30)), mois_suivant(dt.date(2026, 12, 15)), mois_suivant(dt.date(2026, 1, 31))],
+                         [dt.date(2026, 10, 1), dt.date(2027, 1, 1), dt.date(2026, 2, 1)])
+        lignes = [{"date_cloture": dt.date(2026, 10, 31), "mt_rembourse": D(12000)}, {"date_cloture": dt.date(2026, 10, 31), "mt_rembourse": D(3000)},
+                  {"date_cloture": dt.date(2026, 11, 30), "mt_rembourse": D(500)}]
+        with mock.patch("sante.consommations_statistiques_minene.connection") as connexion, \
+                mock.patch("sante.consommations_statistiques_minene._lignes", return_value=lignes) as lire:
+            releves = releves_apres(ARRETE)
+        curseur = connexion.cursor.return_value.__enter__.return_value
+        self.assertEqual(lire.call_args.args[0], curseur)
+        self.assertEqual(lire.call_args.args[2][1], dt.date(2026, 10, 1))
+        self.assertEqual(releves, [{"Mois": "2026-10", "Prestations": 2, "Depenses": D(15000)}, {"Mois": "2026-11", "Prestations": 1, "Depenses": D(500)}])
+
+
+class ExerciceCivil(SimpleTestCase):
+    """CP 1186123263154C, clause d'ajustement : S de l'exercice N (1er janvier - 30 septembre, prolongé au 31 décembre), P émises en N."""
+
+    def test_entree_de_la_famille(self):
+        affaire = police("P1", "AFN", dt.date(2026, 2, 3), 1, 1, 1)
+        renouvellement = police("P2", "REN", dt.date(2026, 4, 16), 1, 1, 2)
+        self.assertEqual(entree_famille(affaire, dt.date(2026, 1, 1)), dt.date(2026, 2, 3))
+        self.assertEqual(entree_famille(affaire, dt.date(2026, 6, 1)), dt.date(2026, 6, 1))
+        self.assertEqual(entree_famille(affaire, None), dt.date(2026, 2, 3))
+        self.assertEqual(entree_famille(renouvellement, dt.date(2024, 4, 16)), dt.date(2024, 4, 16))
+        self.assertEqual(entree_famille(renouvellement, dt.date(2026, 7, 1)), dt.date(2026, 7, 1))
+        self.assertIsNone(entree_famille(renouvellement, None))
+
+    def test_police_renouvelee_en_cours_d_annee(self):
+        # Renouvellement au 16/04/2026, famille adhérente depuis 2024 : neuf mois de prime, soins de janvier à avril dans S
+        nom = "KOUASSI ALAIN"
+        polices = [police("1186123263999C", "REN", dt.date(2026, 4, 16), 1200000, 1300000, 40001, client=nom, idclient=4001,
+                          echeance=dt.date(2027, 4, 15))]
+        principal = personne(40001, 950, 1, "A", "KOUASSI", "ALAIN")
+        principal["adhesion"] = dt.date(2024, 4, 16)
+        incorpore = personne(40001, 951, 2, "A", "KOUASSI", "MARC")
+        incorpore["adhesion"] = dt.date(2026, 7, 1)
+        prestations = [prestation(41000001, 450000, souscripteur=nom, assure="KOUASSI ALAIN", soins=dt.date(2026, 1, 20), cloture=dt.date(2026, 2, 28)),
+                       prestation(41000001, 360000, souscripteur=nom, assure="KOUASSI ALAIN"),
+                       prestation(41000002, 80000, souscripteur=nom, assure="KOUASSI MARC", soins=dt.date(2026, 5, 2), cloture=dt.date(2026, 7, 31)),
+                       prestation(41000002, 30000, souscripteur=nom, assure="KOUASSI MARC", soins=dt.date(2026, 8, 2), cloture=dt.date(2026, 8, 31))]
+        etats, _sans_etat = construire(polices, {40001: [principal, incorpore]}, {}, prestations, ARRETE)
+        e = appliquer(etats[0], TRANCHES)
+        alain, marc = e["Lignes"]
+        self.assertEqual(e["Debut"], dt.date(2026, 1, 1))
+        self.assertEqual((alain["Debut"], alain["Mois"], alain["Depenses"], alain["Anterieures"]), (dt.date(2026, 1, 1), D(9), D(810000), D(0)))
+        # Famille incorporée le 01/07/2026 : trois mois, soins d'avant son entrée hors S/P
+        self.assertEqual((marc["Debut"], marc["Mois"], marc["Depenses"], marc["Anterieures"]), (dt.date(2026, 7, 1), D(3), D(30000), D(80000)))
+        # S/P du contrat : 840 000 / (600 000 x 9/12 + 600 000 x 3/12) = 140 % : résiliation pour ordre
+        self.assertEqual((alain["Prime"], marc["Prime"]), (D(600000), D(600000)))
+        self.assertEqual(round(e["Totaux"]["SP"], 4), D("1.4000"))
+        self.assertEqual(e["Totaux"]["Mesure"][:11], "Résiliation")
+
+
+class PrimeDesFamilles(SimpleTestCase):
+    """Une prime ne s'écarte de la base de la formule que par les surprimes de la CP et par la clause d'ajustement (S/P de 71 % et plus)."""
+
+    def test_affaire_nouvelle_au_bareme_malgre_la_prime_emise(self):
+        # Prime émise de 8 067 088 F pour 2 087 630 F au barème : aucune majoration reportée sur les familles à faible S/P
+        souscripteur = "ENTREPRISE ESSAI"
+        polices = [police("1186123263001X", "AFN", dt.date(2026, 2, 3), 8067088, 8893897, 50000, client=souscripteur, idclient=5000)]
+        familles = {50000: [personne(50000, 60, 1, "A", "KONE", "ALI", option="FAMILLE PLUS"), personne(50000, 60, 2, "C", "KONE", "AWA"),
+                            personne(50000, 61, 3, "A", "TRAORE", "ISSA", option="FAMILLE PLUS"),
+                            personne(50000, 62, 4, "A", "BAMBA", "SALIF", option="SOLO")]}
+        prestations = [prestation(50000060, 80416, souscripteur=souscripteur, assure="KONE ALI")]
+        etats, _sans_etat = construire(polices, familles, {}, prestations, ARRETE)
+        e = appliquer(etats[0], TRANCHES)
+        kone = e["Lignes"][0]
+        self.assertEqual([(l["Prime"], l["Majoration"]) for l in e["Lignes"]], [(D(728741), D(0)), (D(349148), D(0)), (D(728741), D(0))])
+        self.assertLess(kone["SP"], D("0.71"))
+        self.assertEqual((kone["TauxCommercial"], kone["Montant"], kone["PrimeSuivante"], kone["PrimeSanteSuivante"]),
+                         (D(0), D(0), D(728741), D(800000)))
+        self.assertEqual(e["Polices"][0]["PrimeNette"], D(8067088))
+
+    def test_renouvellement_garde_l_ajustement_de_l_annee_precedente(self):
+        etats, _sans_etat = societe_de_petrole()
+        e = appliquer(etats[0], TRANCHES)
+        self.assertEqual([l["Prime"] for l in e["Lignes"][:4]], [D(491393), D(658808), D(491393), D(491393)])
 
 
 class Rattachement(SimpleTestCase):
@@ -217,9 +300,11 @@ class Etat(SimpleTestCase):
         e = appliquer(etats[0], TRANCHES, regles=REGLES_DEFAUT)
         l = e["Lignes"][0]
         self.assertEqual((sans_etat, e["Nature"], len(e["Lignes"]), l["Code"], l["Beneficiaires"]), ([], PARTICULIER, 1, 31000001, 3))
-        self.assertEqual((l["Prime"], l["Mois"], l["PrimeSantePeriode"], l["Depenses"]), (D(1408897), D("5.5"), D("645744.46"), D(1130000)))
+        # Exercice civil (CP) : neuf mois du 1er janvier au 30 septembre, soins de février compris, aucun soin antérieur
+        self.assertEqual((l["Prime"], l["Mois"], l["PrimeSantePeriode"], l["Depenses"], l["Anterieures"]),
+                         (D(1408897), D(9), D("1056672.75"), D(1530000), D(0)))
         # Au-delà de 115 % : résiliation pour ordre (aucun taux), perte du tiers payant, plafond et quotas d'alerte du barème
-        self.assertEqual(round(l["SP"], 4), D("1.7499"))
+        self.assertEqual(round(l["SP"], 4), D("1.4479"))
         self.assertEqual((l["TauxClause"], l["TauxCommercial"], e["Totaux"]["Mesure"][:11]), (D(0), D(0), "Résiliation"))
         self.assertEqual(l["Observations"], [TIERS_PAYANT, "Plafond annuel de 1 000 000 F atteint",
                                              "Quota d'alerte : 15 bons de prise en charge, YAO AMENAN",
@@ -264,7 +349,7 @@ class Export(SimpleTestCase):
                           "MONTANT DE LA MAJORATION", "PRIME  2027", "PRIME MINENE SANTE TTC 2027", "PRIME INDIVIDUELLE ACCIDENTS",
                           "PRIME RC CHEF DE FAMILLE", "PRIME MINENE 2027", "OBSERVATIONS"])
         self.assertEqual([ws[f"{c}4"].value for c in "BCDEFGHIJKLMNQ"],
-                         ["KOUASSI ALAIN", 3, "FAMILLE", 1408897, "=E4", "=F4/12*5.5", 1130000, "=IF(G4>0,H4/G4,0)", formule_clause("I4", TRANCHES), 0,
+                         ["KOUASSI ALAIN", 3, "FAMILLE", 1408897, "=E4", "=F4/12*9", 1530000, "=IF(G4>0,H4/G4,0)", formule_clause("I4", TRANCHES), 0,
                           "=E4*K4", "=E4+L4", "=ROUND((ROUND(M4,0)+12000)*1.08,0)", "=SUM(N4:P4)"])
         self.assertEqual(ws["R4"].value.split("\n")[:2], [TIERS_PAYANT, "Plafond annuel de 1 000 000 F atteint"])
         self.assertTrue(ws["R5"].value.startswith("Résiliation pour ordre"))

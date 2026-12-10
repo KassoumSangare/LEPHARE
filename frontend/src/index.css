@@ -4396,6 +4396,8 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
   border-style: solid; border-color: color-mix(in srgb, var(--cs-statut-bon) 45%, transparent);
   background: color-mix(in srgb, var(--cs-statut-bon) 12%, transparent); color: var(--text-primary); font-weight: 600;
 }
+/* Relevé importé après la date d'arrêté (hors S/P de l'arrêté) */
+.cs-st-mois.present.apres { border-style: dashed; background: transparent; font-weight: 500; }
 .cs-st-titre { font-size: 0.98rem; letter-spacing: 0.01em; margin-top: 0.35rem !important; }
 .cs-st-actions { display: flex; flex-wrap: wrap; gap: 0.45rem; align-items: center; }
 .cs-st-table { max-height: 680px; overflow: auto; }
@@ -5361,6 +5363,12 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .pieces-auto-fichier.attente { border: 1px dashed var(--border-subtle); background: transparent; }
 .pieces-auto-infos { display: flex; flex-direction: column; gap: 0.1rem; flex: 1 1 auto; min-width: 0; }
 .pieces-auto-nom { font-size: 0.82rem; font-weight: 600; color: var(--text-primary); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.pieces-auto-nom.lien { display: block; max-width: 100%; padding: 0; border: 0; background: none; font-family: inherit; text-align: left; cursor: pointer; transition: color 0.15s ease; }
+.pieces-auto-nom.lien:hover { color: var(--primary-500); text-decoration: underline; }
+.pieces-auto-nom.lien:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; border-radius: 2px; }
+.pieces-flotte-lien { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0; border: 0; background: none; font-family: inherit; font-size: 0.72rem; font-weight: 500; color: var(--text-muted); cursor: pointer; transition: color 0.15s ease; }
+.pieces-flotte-lien:hover { color: var(--primary-500); text-decoration: underline; }
+.pieces-flotte-lien:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; border-radius: 2px; }
 .pieces-auto-detail { font-size: 0.72rem; color: var(--text-muted); }
 .pieces-auto-echue { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.72rem; font-weight: 700; color: var(--accent-rose); }
 .pieces-auto-actions { display: flex; gap: 0.3rem; flex: none; }
