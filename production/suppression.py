@@ -6,11 +6,16 @@ Suppression définitive d'un devis ou d'un contrat, par habilitation (demande du
 - DELETE sur les mêmes routes : droits devis.delete et contrats.delete, motif obligatoire ; la garde garde au journal
   l'état d'avant la suppression (autorisations/garde.py).
 
-Un contrat ne se supprime que si rien n'en dépend : pas d'encaissement (une annulation d'encaissement laisse ses lignes
-dans l'historique de caisse), de commission réclamée ou payée, de mouvement plus récent sur la police, de sinistre,
-d'attestation éditée. La quittance est retirée du compte du client et le devis revient non confirmé, à corriger puis
-confirmer de nouveau ; ?avec_devis=1 le supprime aussi (droit devis.delete). Un devis confirmé garde son contrat : il faut
-supprimer le contrat d'abord. Les numéros de police, de quittance et de devis ne sont pas réutilisés.
+Un contrat ne se supprime que si rien n'en dépend : pas d'encaissement en vigueur, de commission réclamée ou payée, de
+mouvement plus récent sur la police, de sinistre, d'attestation éditée. La quittance est retirée du compte du client et le
+devis revient non confirmé, à corriger puis confirmer de nouveau ; ?avec_devis=1 le supprime aussi (droit devis.delete). Un
+devis confirmé garde son contrat : il faut supprimer le contrat d'abord. Les numéros de police, de quittance et de devis ne
+sont pas réutilisés.
+
+Quittance dont tous les encaissements ont été annulés (demande du 2026-12-10 : « après annulation d'une quittance je dois
+pouvoir supprimer le contrat ») : le contrat se supprime. Les pièces annulées et leurs contre-passations restent dans
+l'historique de caisse et désignent la quittance (clé étrangère de stddetailencaissement) : la quittance reste, annulée
+(statut 4) et ramenée à 0 F, sans contrat ; la commission d'apporteur à payer est annulée.
 """
 
 import logging
@@ -33,6 +38,7 @@ logger = logging.getLogger(__name__)
 
 CODES_BASE = ("AFN", "REN", "RPP", "TRP")
 CODES_ANNULATION = ("ANL", "ANP", "RES")
+STATUT_QUITTANCE_ANNULEE = 4
 DROIT_DEVIS = "devis.delete"
 # Tables rattachées aux objets assurés d'un devis
 COMPLEMENTS_DEVIS = ("stdcomplementdevisdetailauto", "stdcomplementdevisdetaildommage", "stdcomplementdevisdetailmrh",
@@ -142,6 +148,27 @@ def _contrat(cursor, id_contrat, verrou=False):
     return lignes[0] if lignes else None
 
 
+def _encaissements(cursor, numero_quittance):
+    """Lignes de caisse d'une quittance : nombre, lignes de pièces en vigueur (non annulées) et montant net."""
+    lignes = _lignes(cursor, """
+        SELECT COUNT(*) AS lignes, COUNT(*) FILTER (WHERE NOT COALESCE(e.piece_annulee, FALSE)) AS valides,
+               COALESCE(SUM(de.montant_encaissement), 0) AS net
+        FROM stddetailencaissement de LEFT JOIN stdencaissement e ON e.idencaissement = de.idencaissement
+        WHERE de.numeroquittance = %s""", [numero_quittance])
+    return lignes[0]
+
+
+def encaissements_annules_seulement(encaisse, caisse):
+    """Quittance encaissée puis annulée : des lignes de caisse, toutes sur des pièces annulées (pièce et contre-passation),
+    pour un net nul, et rien d'encaissé sur la quittance."""
+    return bool(caisse["lignes"]) and not caisse["valides"] and not float(caisse["net"]) and not float(encaisse or 0)
+
+
+def _quittance_gardee(cursor, c):
+    """La quittance reste-t-elle en base (annulée, à 0 F) quand le contrat est supprimé : ses encaissements annulés la désignent."""
+    return bool(c["idquittance"]) and encaissements_annules_seulement(c["encaisse"], _encaissements(cursor, c["numeroquittance"]))
+
+
 def _blocages_contrat(cursor, c):
     id_contrat, id_devis, police = c["idcontrat"], c["iddevis"], c["numeropolice"]
     id_quittance, numero_quittance = c["idquittance"], c["numeroquittance"]
@@ -165,9 +192,10 @@ def _blocages_contrat(cursor, c):
     if _existe(cursor, "SELECT 1 FROM stdcontrat WHERE iddevis = %s AND idcontrat <> %s LIMIT 1", [id_devis, id_contrat]):
         blocages.append("Un autre contrat porte le même devis.")
     if id_quittance:
-        if float(c["encaisse"]) or _existe(cursor, "SELECT 1 FROM stddetailencaissement WHERE numeroquittance = %s LIMIT 1", [numero_quittance]):
-            blocages.append(f"Des encaissements sont enregistrés sur la quittance {numero_quittance}, et restent dans l'historique de "
-                            "caisse même annulés : utilisez l'annulation du contrat.")
+        caisse = _encaissements(cursor, numero_quittance)
+        if (float(c["encaisse"]) or caisse["lignes"]) and not encaissements_annules_seulement(c["encaisse"], caisse):
+            blocages.append(f"Des encaissements sont enregistrés sur la quittance {numero_quittance} : annulez-les d'abord "
+                            "(Corriger un encaissement), ou résiliez la police.")
         if _existe(cursor, """SELECT 1 FROM std_detail_reclamation_commission WHERE quittance_id = %(q)s
                               UNION ALL SELECT 1 FROM std_detail_paiement_commission WHERE quittance_id = %(q)s LIMIT 1""", {"q": id_quittance}):
             blocages.append("La commission de cette quittance a été réclamée ou payée.")
@@ -200,10 +228,20 @@ def _blocages_contrat(cursor, c):
 
 def _supprimer_contrat(cursor, c):
     id_contrat, id_quittance = c["idcontrat"], c["idquittance"]
+    garder = _quittance_gardee(cursor, c)
     cursor.execute("UPDATE stdcontrat SET idquittance = NULL WHERE idcontrat = %s", [id_contrat])
     if id_quittance:
         cursor.execute("DELETE FROM stddetquittance WHERE idquittance = %s", [id_quittance])
-        cursor.execute("DELETE FROM stdquittance WHERE idquittance = %s", [id_quittance])
+        if garder:
+            # Désignée par ses encaissements annulés : annulée, à 0 F, plus rien à encaisser, à reverser ni à commissionner
+            cursor.execute("""UPDATE stdquittance SET primenette = 0, taxe = 0, accessoire = 0, commission = 0, primettc = 0,
+                                  mt_encaisse = 0, encaissee = FALSE, mt_regle = 0, reglee = FALSE, statut = %s
+                              WHERE idquittance = %s""", [STATUT_QUITTANCE_ANNULEE, id_quittance])
+            cursor.execute("""UPDATE lephare_commission_apporteur SET statut = 'ANNULEE', motifannulation = 'Contrat supprimé',
+                                  dateannulation = now(), datemodification = now()
+                              WHERE idquittance = %s AND statut = 'A_PAYER'""", [id_quittance])
+        else:
+            cursor.execute("DELETE FROM stdquittance WHERE idquittance = %s", [id_quittance])
         # La quittance avait porté sa TTC au compte du client (sp_generation_quittance)
         cursor.execute("UPDATE stdclient SET solde = COALESCE(solde, 0) - %s WHERE idclient = %s", [c["ttc_quittance"] or 0, c["idclient"]])
     for table in COMPLEMENTS_CONTRAT:
@@ -272,8 +310,12 @@ def suppression_contrat(request, idcontrat):
                 blocages = _blocages_contrat(cursor, c)
                 devis = _devis(cursor, c["iddevis"])
                 devis_supprimable = bool(devis) and not _blocages_devis(cursor, devis, contrat_supprime=True)
+                quittance_gardee = _quittance_gardee(cursor, c)
             effets = [f"Le contrat ({c['mouvement'].lower()}) et ses garanties sont supprimés."]
-            if c["numeroquittance"]:
+            if c["numeroquittance"] and quittance_gardee:
+                effets.append(f"La quittance {c['numeroquittance']} de {_montant(c['ttc_quittance'])} F est retirée du compte du client : "
+                              "ses encaissements annulés restent dans l'historique de caisse, elle reste annulée, à 0 F.")
+            elif c["numeroquittance"]:
                 effets.append(f"La quittance {c['numeroquittance']} de {_montant(c['ttc_quittance'])} F est supprimée et retirée du compte du client.")
             effets.append(f"Le devis {c['numerodevis']} revient dans le registre, non confirmé : il peut être corrigé puis confirmé de nouveau.")
             effets.append("Les numéros de police et de quittance ne sont pas réutilisés." if c["codeavenant"] in CODES_BASE
