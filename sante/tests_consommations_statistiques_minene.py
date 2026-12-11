@@ -12,8 +12,8 @@ from openpyxl import Workbook
 
 from .consommations_statistiques_minene import (
     CLAUSE_DEFAUT, ENTREPRISE, PARTICULIER, REGLES_DEFAUT, _feuille, appliquer, arrete_par_defaut, construire, entree_famille, lire_clause,
-    meme_personne, mois_suivant, nom_fichier, non_rattachees, releves_apres, repartir, seuil_majoration, taux_de, taux_provisoire,
-    tranche_clause,
+    formule_clause, meme_personne, mois_suivant, nom_fichier, non_rattachees, releves_apres, repartir, seuil_majoration, taux_de,
+    taux_provisoire, tranche_clause,
 )
 from .excel_resultats import Resultats
 from .tests_consommations_statistiques import formules_sans_resultat, relire_sans_recalcul
@@ -120,8 +120,20 @@ class Clause(SimpleTestCase):
         self.assertEqual(seuil_majoration(TRANCHES), D("0.71"))
         self.assertEqual(seuil_majoration(lire_clause("de 0 % à 100 % | Aucune modification")), D(1))
 
+    def test_formule_excel_de_la_clause(self):
+        # Colonne L du classeur retenu (Société de Pétrole) : formule de la clause en vigueur, résultat en fraction (format 0 %)
+        r = "ROUND(K4*100,0)"
+        self.assertEqual(formule_clause("K4", TRANCHES),
+                         f'=IF({r}<=65,-0.1,IF({r}<=70,0,IF({r}<=80,0.15,IF({r}<=90,0.2,IF({r}<=100,0.3,IF({r}<=110,0.35,'
+                         f'IF({r}<=115,0.45,"RESILIATION")))))))')
+        # Ancienne clause (de 51 % à 65 %) : rien en dessous ; tranches discontinues : aucun ajustement entre deux tranches
+        self.assertTrue(formule_clause("K4", lire_clause(CLAUSE_2026_10)).startswith(f"=IF({r}<51,0,IF({r}<=65,-0.1,"))
+        trous = lire_clause("de 60 % à 70 % | 10% de majoration\nde 80 % à 90 % | 20% de majoration")
+        self.assertEqual(formule_clause("A1", trous),
+                         "=IF(ROUND(A1*100,0)<60,0,IF(ROUND(A1*100,0)<=70,0.1,IF(ROUND(A1*100,0)<80,0,IF(ROUND(A1*100,0)<=90,0.2,0))))")
+
     def test_taux_provisoire_du_classeur(self):
-        # Colonne L du modèle SOAC : taux de la tranche en valeur, RESILIATION pour la mesure sans taux
+        # Résultat de la formule de la colonne L : taux de la tranche, RESILIATION pour la mesure sans taux
         self.assertEqual([taux_provisoire(tranche_clause(D(sp), TRANCHES)) for sp in ("0.2", "0.55", "0.68", "0.75", "1.2")],
                          [D("-0.1"), D("-0.1"), D(0), D("0.15"), "RESILIATION"])
         # Sous la première tranche (ancienne clause, de 51 % à 65 %) ou entre deux tranches : aucun ajustement
@@ -336,31 +348,33 @@ class Etat(SimpleTestCase):
 
 
 class Export(SimpleTestCase):
-    """Format final du fichier (2026-12-11) : classeur d'OREOLE « STATISTIQUES MINENE SANTE AU 31-10-2026 SOAC »."""
+    """Modèle de sortie retenu (2026-12-11) : classeur d'OREOLE « STATISTIQUES MINENE SANTE AU 31-10-2026 SOCIETE DE PETROLE ET
+    DERIVES »."""
     ENTETES = ["N°", "ASSURES", "NBRE BENE", "OPTION", "PRIME DE BASE", "AJUSTEMENT OU SURPRIME", "PRIME HT SANTE 2026", "PRIME TTC SANTE 2026",
                "PRIME SANTE AU 30/09/2026", "DEPENSES AU 30/09/2026", "S/P AU 30/09/2026", "TAUX D'AJUSTEMENT PROVISOIRE A APPLIQUER",
                "TAUX D'AJUSTEMENT PROVISOIRE APPLIQUER A TITRE COMMERCIAL", "MONTANT DE LA MAJORATION / REDUCTION", "PRIME HT SANTE 2027",
                "PRIME SANTE TTC 2027"]
 
-    def test_feuille_societe_au_modele_soac(self):
+    def test_feuille_societe_au_modele_retenu(self):
         etats, _sans_etat = societe_de_petrole()
         e = appliquer(etats[0], TRANCHES)
         ws = Workbook().worksheets[0]
-        _feuille(ws, e, ARRETE)
+        _feuille(ws, e, ARRETE, TRANCHES)
         self.assertEqual(ws["A1"].value, "ETAT DETAILLE DES CONSOMMATIONS AU 30/09/2026 P/C SOCIETE DE PETROLE ET DERIVES")
         self.assertEqual([ws.cell(3, c).value for c in range(1, 17)], self.ENTETES)
         self.assertEqual(ws.max_column, 16)
-        # Taux de la tranche de la famille en valeur (L), taux commercial à 0 % sans saisie (M), majoration sur la prime HT au taux de L
-        self.assertEqual([ws[f"{c}5"].value for c in "BCDEFGHIJKLMNOP"],
+        # Formule de la clause sur le S/P de la famille (L), taux commercial à 0 % sans saisie (M), majoration sur la prime HT au taux de L
+        self.assertEqual([ws[f"{c}5"].value for c in "BCDEFGHIJKMNOP"],
                          ["YEBOUA IBRAGO AMAN ELODIE", 2, "FAMILLE PLUS", 728741, -69933, "=E5+F5", "=ROUND((ROUND(G5,0)+12000)*1.08,0)", "=G5/12*9",
-                          538752, "=IF(I5>0,J5/I5,0)", 0.35, 0, "=G5*L5", "=G5+N5", "=ROUND((ROUND(O5,0)+12000)*1.08,0)"])
-        self.assertEqual([ws[f"L{r}"].value for r in range(4, 9)], [-0.1, 0.35, -0.1, 0.15, -0.1])
+                          538752, "=IF(I5>0,J5/I5,0)", 0, "=G5*L5", "=G5+N5", "=ROUND((ROUND(O5,0)+12000)*1.08,0)"])
+        self.assertEqual([ws[f"L{r}"].value for r in range(4, 9)], [formule_clause(f"K{r}", TRANCHES) for r in range(4, 9)])
         self.assertEqual((ws["L5"].number_format, ws["M5"].number_format, ws["N5"].number_format), ("0%", "0%", "#,##0"))
         self.assertEqual(ws["I8"].value, "=G8/12*9")
         self.assertEqual([ws[f"{c}9"].value for c in "ACEGKLMNP"],
                          ["TOTAL", "=SUM(C4:C8)", "=SUM(E4:E8)", "=SUM(G4:G8)", "=IF(I9>0,J9/I9,0)", None, None, "=SUM(N4:N8)", "=SUM(P4:P8)"])
         self.assertEqual({str(m) for m in ws.merged_cells.ranges}, {"A1:P1", "A9:B9"})
-        self.assertEqual([ws.row_dimensions[r].height for r in (1, 3, 4, 9)], [30, 108.75, 51, 36.75])
+        self.assertEqual([ws.row_dimensions[r].height for r in (1, 3, 4, 9)], [30, 107.25, 51, 55.5])
+        self.assertEqual([ws.column_dimensions[c].width for c in "ABEFGHIJKLMNOP"], [6, 36, 14, 13, 13, 13, 15, 13, 11, 15, 17, 15, 14, 15])
         self.assertEqual([ws.cell(3, c).fill.fgColor.rgb[-6:] for c in (1, 10, 11, 12, 13, 14, 15, 16)],
                          ["F2F2F2", "F8CBAD", "C5E0B4", "FFFF00", "DDEBF7", "F2F2F2", "E2EFDA", "E2EFDA"])
 
@@ -368,21 +382,21 @@ class Export(SimpleTestCase):
         etats, _sans_etat = societe_de_petrole()
         e = appliquer(etats[0], TRANCHES, {etats[0]["Lignes"][1]["Cle"]: "0.15"})
         ws = Workbook().worksheets[0]
-        _feuille(ws, e, ARRETE)
-        self.assertEqual([ws[f"{c}5"].value for c in "LMN"], [0.35, 0.15, "=G5*M5"])
-        self.assertEqual([ws[f"{c}4"].value for c in "LMN"], [-0.1, 0, "=G4*L4"])
+        _feuille(ws, e, ARRETE, TRANCHES)
+        self.assertEqual([ws[f"{c}5"].value for c in "MN"], [0.15, "=G5*M5"])
+        self.assertEqual([ws[f"{c}4"].value for c in "MN"], [0, "=G4*L4"])
 
     def test_feuille_particulier(self):
         etats, _sans_etat = particulier()
         e = appliquer(etats[0], TRANCHES)
         ws = Workbook().worksheets[0]
-        _feuille(ws, e, ARRETE)
+        _feuille(ws, e, ARRETE, TRANCHES)
         self.assertEqual(ws["A1"].value, "ETAT DETAILLE DES CONSOMMATIONS AU 30/09/2026 / KOUASSI ALAIN")
         self.assertEqual([ws.cell(3, c).value for c in range(1, 17)], self.ENTETES)
         # Au-delà de 115 % : RESILIATION, aucune majoration (taux commercial à 0 %)
         self.assertEqual([ws[f"{c}4"].value for c in "BCDEFGHIJKLMNOP"],
                          ["KOUASSI ALAIN", 3, "FAMILLE", 543556, 865341, "=E4+F4", "=ROUND((ROUND(G4,0)+12000)*1.08,0)", "=G4/12*9", 1530000,
-                          "=IF(I4>0,J4/I4,0)", "RESILIATION", 0, "=G4*M4", "=G4+N4", "=ROUND((ROUND(O4,0)+12000)*1.08,0)"])
+                          "=IF(I4>0,J4/I4,0)", formule_clause("K4", TRANCHES), 0, "=G4*M4", "=G4+N4", "=ROUND((ROUND(O4,0)+12000)*1.08,0)"])
         self.assertEqual([ws[f"{c}5"].value for c in "AGP"], ["TOTAL", "=SUM(G4:G4)", "=SUM(P4:P4)"])
 
     def test_primes_lisibles_sans_recalcul(self):
@@ -391,15 +405,17 @@ class Export(SimpleTestCase):
         classeur.remove(classeur.worksheets[0])
         etats, _sans_etat = societe_de_petrole()
         e = appliquer(etats[0], TRANCHES)
-        _feuille(classeur.create_sheet("SPD"), e, ARRETE, resultats)
+        _feuille(classeur.create_sheet("SPD"), e, ARRETE, TRANCHES, resultats)
         etats, _sans_etat = particulier()
         p = appliquer(etats[0], TRANCHES)
-        _feuille(classeur.create_sheet("KA"), p, ARRETE, resultats)
+        _feuille(classeur.create_sheet("KA"), p, ARRETE, TRANCHES, resultats)
         formules, valeurs = relire_sans_recalcul(classeur, resultats)
         self.assertEqual(formules_sans_resultat(formules, valeurs), [])
         v = valeurs["SPD"]
         # H : prime TTC santé de l'année, (658 808 + 12 000) x 1,08 ; N = 658 808 x 35 %
         self.assertEqual([v[f"{c}5"].value for c in "GHINOP"], [658808, 724473, 494106, 230582.8, 889390.8, 973502])
+        # Résultats de la formule de la clause : taux de la tranche de chaque famille
+        self.assertEqual([v[f"L{r}"].value for r in range(4, 9)], [-0.1, 0.35, -0.1, 0.15, -0.1])
         self.assertAlmostEqual(v["K5"].value, float(e["Lignes"][1]["SP"]))
         self.assertEqual([v[f"{c}9"].value for c in "GP"], [2676543, e["Totaux"]["PrimeSanteSuivante"]])
         self.assertAlmostEqual(v["N9"].value, float(e["Totaux"]["Montant"]), places=1)
