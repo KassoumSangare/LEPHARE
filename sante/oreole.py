@@ -61,7 +61,7 @@ from production import afa as module_afa
 from production.apporteurs import rattacher_apporteur_package
 from production.courrier_renouvellement import textes_courrier
 from production.database import save_contract
-from production.renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _contrat_base, _lignes
+from production.renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _contrat_base, _lignes, contrat_base_periode
 from production.reste_encaissement import reste_a_encaisser
 
 from . import cartes as module_cartes
@@ -1120,23 +1120,28 @@ def _contrat_du_devis(cursor, id_devis):
     return lignes[0] if lignes else None
 
 
-def _base_sante(cursor, id_contrat):
-    """Contrat Santé Oreole de base de la période, et son package."""
+def _base_sante(cursor, id_contrat, periode=False):
+    """Contrat Santé Oreole de base de la période, et son package. periode (incorporation) : période du contrat ouvert, même déjà
+    renouvelé, jusqu'à son échéance, avec le dernier package de cette période (demande du 2026-12-11 : incorporer sans toucher au
+    contrat de l'année suivante) ; sinon la dernière période de la police (renouvellement, cartes)."""
     try:
-        base = _contrat_base(cursor, id_contrat)
+        base = contrat_base_periode(cursor, id_contrat) if periode else _contrat_base(cursor, id_contrat)
     except ErreurRenouvellement as erreur:
         raise ErreurOreole(str(erreur)) from erreur
-    package = _package_de_police(cursor, base["numeropolice"])
+    package = _package_de_police(cursor, base["numeropolice"], *((base["dateeffet"], base["dateexpiration"]) if periode else ()))
     if base["idproduit"] != ID_PRODUIT_SANTE or not package:
         raise ErreurOreole("Ce contrat n'est pas une police Santé Oreole.")
     return base, package
 
 
-def _package_de_police(cursor, numero_police):
-    """Dernier package émis d'une police Santé : composition en vigueur."""
+def _package_de_police(cursor, numero_police, debut=None, fin=None):
+    """Dernier package émis d'une police Santé : composition en vigueur ; debut et fin : celui de cette période (contrat à effet
+    entre les deux)."""
     lignes = _lignes(cursor, """
         SELECT p.* FROM lephare_oreole_package p JOIN stdcontrat c ON c.iddevis = p.iddevis_sante
-        WHERE c.numeropolice = %s AND COALESCE(c.idcontratannulation, 0) = 0 ORDER BY c.idcontrat DESC LIMIT 1""", [numero_police])
+        WHERE c.numeropolice = %s AND COALESCE(c.idcontratannulation, 0) = 0
+          AND (%s::date IS NULL OR c.dateeffet::date >= %s::date) AND (%s::date IS NULL OR c.dateeffet::date <= %s::date)
+        ORDER BY c.idcontrat DESC LIMIT 1""", [numero_police, debut, debut, fin, fin])
     return lignes[0] if lignes else None
 
 
@@ -1238,7 +1243,7 @@ def _enregistrer_incorporation(cursor, entete, lignes, id_utilisateur):
     if entete["IdDevis"]:
         raise ErreurOreole("Une incorporation enregistrée se confirme ou se supprime : reprenez-la depuis la fiche du contrat.")
     regles = entete["Regles"]
-    base, package = _base_sante(cursor, entete["IdContratBase"])
+    base, package = _base_sante(cursor, entete["IdContratBase"], periode=True)
     if not base["dateeffet"] <= entete["DateEffet"] <= base["dateexpiration"]:
         raise ErreurOreole(f"La date d'incorporation doit être comprise dans la période du contrat, du {base['dateeffet']:%d/%m/%Y} au {base['dateexpiration']:%d/%m/%Y}.")
     entete["DateExpiration"] = base["dateexpiration"]
@@ -1368,7 +1373,8 @@ def _incorporer_lie(cursor, entete, id_devis_lie, lignes, id_produit, base, id_u
     if not lignes or not contrat:
         return None
     try:
-        base_lie = _contrat_base(cursor, contrat["idcontrat"])
+        # Police liée de la même période que la Santé, même si elle est déjà renouvelée (contrat_base_periode)
+        base_lie = contrat_base_periode(cursor, contrat["idcontrat"])
     except ErreurRenouvellement as erreur:
         raise ErreurOreole(str(erreur)) from erreur
     cursor.execute("CALL sp_avenant_creation_devis_initial(%s, %s, %s, %s, %s, %s, '', 0, '')",
@@ -2080,7 +2086,7 @@ def modele_classeur():
 # ------------------------------------------------------------------ préparation d'un renouvellement ou d'une incorporation
 def preparation(id_contrat, acte):
     with connection.cursor() as cursor:
-        base, package = _base_sante(cursor, id_contrat)
+        base, package = _base_sante(cursor, id_contrat, periode=acte == "INC")
         donnees = lire(cursor, package["iddevis_sante"])
         effet = base["dateexpiration"] + timedelta(days=1)
         emis = lambda produit: bool(donnees["Produits"][produit] and not donnees["Produits"][produit]["Archive"])  # noqa: E731

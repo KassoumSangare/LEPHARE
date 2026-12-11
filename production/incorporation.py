@@ -10,7 +10,8 @@ MRH : la maison se saisit dans l'écran MRH ; sa prime nette, la taxe et l'acces
 tout devis MRH (pas de barème), donc sans prorata calculé ici.
 
 Le devis d'incorporation (avenant INC) garde l'échéance du contrat principal ; sa date d'effet est la date
-d'incorporation. Prime du véhicule : prime annuelle au prorata des jours couverts jusqu'à l'échéance
+d'incorporation. Contrat déjà renouvelé (demande du 2026-12-11) : l'incorporation se fait sur la période du contrat ouvert
+jusqu'à son échéance, sans toucher au renouvellement émis (renouvellement.contrat_base_periode, migration production 0254). Prime du véhicule : prime annuelle au prorata des jours couverts jusqu'à l'échéance
 (jours / 365 ou 366), ou, pour une affaire à tarif forfaitaire, prime annuelle entière sans prorata et prime
 nette du fichier Excel reprise telle quelle par l'écran Auto. Le mode est gardé dans lephare_incorporation et
 transmis aux moteurs NSIA par le réglage de session lephare.incorporation (fn_calcul_taux_prime_fractionnee v3).
@@ -27,7 +28,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from . import vie_offres
-from .renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _contrat_base, _date, _iso, _lignes
+from .renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _date, _iso, _lignes, contrat_base_periode, objets_de_la_periode
 
 ID_PRODUIT_AUTO = 1
 ID_PRODUIT_IA = 2
@@ -74,10 +75,10 @@ def _verifier_periode_devis(code_avenant, debut_contrat, expiration_stockee, eff
         )
 
 
-def _personnes(cursor, police):
-    """Personnes ou véhicules de la période en cours de la police, incorporations comprises."""
-    cursor.execute("SELECT COUNT(*) FROM fn_liste_objets_assures(%s)", [police])
-    return cursor.fetchone()[0]
+def _personnes(cursor, police, debut=None, fin=None):
+    """Personnes ou véhicules de la période du contrat (du début à l'échéance), incorporations comprises : celle d'un contrat déjà
+    renouvelé ne compte pas les objets du renouvellement (objets_de_la_periode)."""
+    return len(objets_de_la_periode(cursor, police, debut, fin))
 
 
 def _ia_minene(cursor, id_devis):
@@ -100,9 +101,12 @@ def _afa_oreole(cursor, police):
 
 
 def _contrat_flottant(cursor, id_contrat):
-    base = _contrat_base(cursor, id_contrat)
+    # Période du contrat ouvert : un contrat déjà renouvelé reçoit encore des incorporations jusqu'à son échéance, sans toucher au
+    # renouvellement (demande du 2026-12-11)
+    base = contrat_base_periode(cursor, id_contrat)
     if base["idproduit"] == ID_PRODUIT_IA:
-        if not base["flotte"] and _personnes(cursor, base["numeropolice"]) <= 1 and not _ia_minene(cursor, base["iddevis"]):
+        if not base["flotte"] and _personnes(cursor, base["numeropolice"], base["dateeffet"], base["dateexpiration"]) <= 1 \
+                and not _ia_minene(cursor, base["iddevis"]):
             raise ErreurRenouvellement("Contrat individuel : l'incorporation est réservée aux contrats à plusieurs personnes.")
     elif base["idproduit"] == ID_PRODUIT_VIE:
         # AFA : contrat de groupe par nature, même à une seule personne ; Retraite complémentaire : les entrants figurent
@@ -198,8 +202,7 @@ def controler_vehicule_incorpore(cursor, id_devis, matricule):
     if not devis or not devis["police"]:
         return
     cle = _cle_immatriculation(matricule)
-    cursor.execute("SELECT matricule FROM fn_liste_objets_assures(%s)", [devis["police"]])
-    if cle and any(_cle_immatriculation(m) == cle for (m,) in cursor.fetchall()):
+    if cle and any(_cle_immatriculation(m) == cle for m in objets_de_la_periode(cursor, devis["police"], devis["debut"], devis["dateexpiration"])):
         raise ValueError(f"Le véhicule {matricule} est déjà assuré dans la flotte {devis['police']} : il ne peut pas être incorporé.")
 
 
@@ -208,16 +211,17 @@ def controler_assure_incorpore(cursor, id_devis, id_assure, nom):
     devis = _devis_incorporation(cursor, id_devis)
     if not devis or not devis["police"]:
         return
-    # Même fiche, ou fiche homonyme de la même personne (mêmes nom, prénoms et date de naissance)
+    # Même fiche, ou fiche homonyme de la même personne (mêmes nom, prénoms et date de naissance), parmi les assurés de la période
+    # du contrat (objets_de_la_periode)
     cursor.execute(
-        """SELECT 1 FROM fn_liste_objets_assures(%s) l
+        """SELECT 1 FROM unnest(%s::varchar[]) AS l(matricule)
            JOIN stdclient c ON LPAD(c.idclient::text, 20, '0') = TRIM(l.matricule)
            JOIN stdclient n ON n.idclient = %s
            WHERE c.idclient = n.idclient OR (LOWER(TRIM(c.nom)) = LOWER(TRIM(n.nom))
                  AND LOWER(TRIM(COALESCE(c.prenoms, ''))) = LOWER(TRIM(COALESCE(n.prenoms, '')))
                  AND c.datenaissance IS NOT DISTINCT FROM n.datenaissance)
            LIMIT 1""",
-        [devis["police"], id_assure],
+        [objets_de_la_periode(cursor, devis["police"], devis["debut"], devis["dateexpiration"]), id_assure],
     )
     if cursor.fetchone():
         raise ValueError(f"{nom} est déjà assuré(e) dans la police {devis['police']} : cette personne ne peut pas être incorporée.")
@@ -270,7 +274,7 @@ def incorporation(request, pk):
                         "Client": base["client"], "Compagnie": base["compagnie"],
                         "DateEffet": _iso(base["dateeffet"]), "DateExpiration": _iso(base["dateexpiration"]),
                         "Produit": base["produit"], "Module": MODULES[base["idproduit"]],
-                        "Personnes": _personnes(cursor, base["numeropolice"]),
+                        "Personnes": _personnes(cursor, base["numeropolice"], base["dateeffet"], base["dateexpiration"]),
                     },
                     "DevisEnCours": devis,
                 })
@@ -360,7 +364,7 @@ def devis_incorporation(request, iddevis):
         reprise = _lignes(cursor, """
             SELECT idtarif, idoffre, COALESCE(tauxreduction, 0) AS tauxreduction FROM stddevisdetail
             WHERE iddevis = %s ORDER BY iddevisdetail LIMIT 1""", [devis["idoldhist"]])
-        personnes = _personnes(cursor, devis["police"]) if devis["police"] else 0
+        personnes = _personnes(cursor, devis["police"], devis["debut"], devis["dateexpiration"]) if devis["police"] else 0
     return Response({
         "IdProduit": devis["idproduit"], "Personnes": personnes, "IdAvenant": _id_avenant_incorporation(),
         "IdTarif": reprise[0]["idtarif"] if reprise else None, "IdOffre": reprise[0]["idoffre"] if reprise else None,

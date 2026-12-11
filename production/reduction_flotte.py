@@ -29,6 +29,7 @@ from decimal import ROUND_HALF_UP, Decimal
 from django.db import transaction
 
 from .incorporation import _cle_immatriculation, _devis_incorporation
+from .renouvellement import objets_de_la_periode
 
 ID_PRODUIT_AUTO = 1
 CENT = Decimal(100)
@@ -106,8 +107,9 @@ def _effectif(cursor, id_devis, code_avenant):
         devis = _devis_incorporation(cursor, id_devis)
         if devis and devis["police"]:
             du_devis = {_cle_immatriculation(m) for m in lignes}
-            cursor.execute("SELECT matricule FROM fn_liste_objets_assures(%s)", [devis["police"]])
-            effectif += len({_cle_immatriculation(r[0]) for r in cursor.fetchall()} - du_devis)
+            # Véhicules de la période du contrat incorporé (un contrat déjà renouvelé ne compte pas ceux du renouvellement)
+            assures = objets_de_la_periode(cursor, devis["police"], devis.get("debut"), devis.get("dateexpiration"))
+            effectif += len({_cle_immatriculation(m) for m in assures} - du_devis)
     return effectif
 
 

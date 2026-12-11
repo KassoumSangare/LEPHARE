@@ -92,3 +92,68 @@ class VehiculesAssuresFlotteTests(SimpleTestCase):
         r = self.lire([self.vehicule(11, 3, "AA9")], [changement], [])
         self.assertFalse(r["Vehicules"][0]["incorpore"])
         self.assertEqual(r["Vehicules"][0]["mouvement"]["Avenant"], "CHI")
+
+
+class PeriodeRenouveleeTests(SimpleTestCase):
+    """Incorporation sur un contrat déjà renouvelé (demande du 2026-12-11) : la période du contrat reste ouverte jusqu'à son échéance,
+    sans toucher au contrat de l'année suivante (production.renouvellement.contrat_base_periode)."""
+
+    CONTRAT = {"numeropolice": "P1", "dateeffet": date(2026, 1, 1), "annule": 0}
+    BASE_N = {"idcontrat": 10, "iddevis": 100, "numeropolice": "P1", "dateeffet": date(2026, 1, 1), "dateexpiration": date(2026, 12, 31)}
+    BASE_N1 = {"idcontrat": 20, "iddevis": 200, "numeropolice": "P1", "dateeffet": date(2027, 1, 1), "dateexpiration": date(2027, 12, 31)}
+
+    def appeler(self, jour, suivante=True, resiliee=False, migration=True, ailleurs=None):
+        from . import renouvellement as r
+        reponses = [[self.CONTRAT], [self.BASE_N], [self.BASE_N1] if suivante else [], [{"x": 1}] if resiliee else []]
+        with mock.patch.object(r, "_lignes", side_effect=reponses) as lignes, \
+                mock.patch.object(r, "renouvelee_ailleurs", return_value=ailleurs), \
+                mock.patch.object(r, "avenants_par_periode", return_value=migration), \
+                mock.patch.object(r, "_contrat_base", return_value=self.BASE_N1) as derniere:
+            resultat = r.contrat_base_periode(mock.Mock(), 10, jour=jour)
+        return resultat, derniere, lignes
+
+    def test_contrat_renouvele_ouvert_jusqu_a_son_echeance(self):
+        for jour in (date(2026, 12, 11), date(2026, 12, 31)):
+            resultat, derniere, _ = self.appeler(jour)
+            self.assertEqual(resultat["idcontrat"], 10)
+            derniere.assert_not_called()
+
+    def test_periode_de_la_date_d_effet_du_contrat(self):
+        _, _, lignes = self.appeler(date(2026, 12, 11))
+        sql, params = lignes.call_args_list[1].args[1], lignes.call_args_list[1].args[2]
+        self.assertIn("c.dateeffet::date <= %s", sql)
+        self.assertEqual(params, ["P1", date(2026, 1, 1), 10])
+
+    def test_derniere_periode_inchangee(self):
+        resultat, derniere, _ = self.appeler(date(2026, 12, 11), suivante=False)
+        self.assertEqual(resultat["idcontrat"], 20)
+        derniere.assert_called_once()
+
+    def test_periode_echue_sur_le_contrat_en_cours(self):
+        resultat, derniere, _ = self.appeler(date(2027, 1, 1))
+        self.assertEqual(resultat["idcontrat"], 20)
+        derniere.assert_called_once()
+
+    def test_renouvelee_chez_une_autre_compagnie_ouverte_jusqu_a_l_echeance(self):
+        resultat, derniere, _ = self.appeler(date(2026, 12, 11), suivante=False, ailleurs={"police": "Q1"})
+        self.assertEqual(resultat["idcontrat"], 10)
+        derniere.assert_not_called()
+
+    def test_police_resiliee_dans_la_periode_refusee(self):
+        with self.assertRaisesRegex(ErreurRenouvellement, "résiliée"):
+            self.appeler(date(2026, 12, 11), resiliee=True)
+
+    def test_sans_la_migration_0254_refuse(self):
+        with self.assertRaisesRegex(ErreurRenouvellement, "0254"):
+            self.appeler(date(2026, 12, 11), migration=False)
+
+    def test_objets_de_la_periode(self):
+        from . import renouvellement as r
+        curseur = mock.Mock()
+        curseur.fetchall.return_value = [("AB 1",), ("AB 2",)]
+        with mock.patch.object(r, "avenants_par_periode", return_value=True):
+            self.assertEqual(r.objets_de_la_periode(curseur, "P1", date(2026, 1, 1), date(2026, 12, 31)), ["AB 1", "AB 2"])
+        self.assertIn("fn_liste_objets_assures_periode", curseur.execute.call_args.args[0])
+        with mock.patch.object(r, "avenants_par_periode", return_value=False):
+            r.objets_de_la_periode(curseur, "P1", date(2026, 1, 1), date(2026, 12, 31))
+        self.assertIn("fn_liste_objets_assures(%s)", curseur.execute.call_args.args[0])

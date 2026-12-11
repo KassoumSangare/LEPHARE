@@ -22,6 +22,9 @@ Santé : avenant de modification en cours de contrat, sous la même police (CR O
   ses ayants droit par sp_saisie_affilie_sante v6. Formule MINENE prise d'office à la taille de la famille (SOLO, FAMILLE,
   FAMILLE PLUS). Adhésion et consommation à la date d'incorporation ; même tarification de l'avenant (écart de prime
   annuelle, au prorata hors MINENE).
+- Contrat déjà renouvelé (demande du 2026-12-11) : l'avenant se fait sur la période du contrat ouvert jusqu'à son échéance, avec la
+  composition de cette période, sans toucher au renouvellement émis (production.renouvellement.contrat_base_periode,
+  sp_avenant_creation_devis_initial v8, migration production 0254).
 """
 
 from datetime import date
@@ -32,7 +35,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from autorisations.rbac import a_le_droit
-from production.renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _contrat_base, _date, _iso, _lignes
+from production.renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _date, _iso, _lignes, contrat_base_periode
 
 from .formules_minene import noter_choix, reporter_reglages
 
@@ -512,7 +515,9 @@ def _formule_famille(cursor, id_adherent):
 
 
 def _base_sante(cursor, id_contrat):
-    base = _contrat_base(cursor, id_contrat)
+    # Période du contrat ouvert : un contrat déjà renouvelé reçoit encore des incorporations jusqu'à son échéance, sans toucher au
+    # renouvellement (demande du 2026-12-11 ; sp_avenant_creation_devis_initial v8)
+    base = contrat_base_periode(cursor, id_contrat)
     if base["idproduit"] != ID_PRODUIT_SANTE:
         raise ErreurRenouvellement("Ce contrat n'est pas un contrat Santé.")
     return base

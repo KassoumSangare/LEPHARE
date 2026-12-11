@@ -26,6 +26,7 @@ avenant REN).
 from datetime import date, datetime, timedelta
 
 from django.db import DatabaseError, connection, transaction
+from django.utils import timezone
 from rest_framework import permissions, status
 from rest_framework.authentication import BasicAuthentication
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
@@ -77,15 +78,7 @@ def _iso(valeur):
     return valeur.isoformat() if isinstance(valeur, (date, datetime)) else valeur
 
 
-def _contrat_base(cursor, id_contrat):
-    """Contrat de base de la période en cours (affaire nouvelle ou dernier renouvellement) de la police."""
-    lignes = _lignes(cursor, "SELECT numeropolice, COALESCE(idcontratannulation, 0) AS annule FROM stdcontrat WHERE idcontrat = %s", [id_contrat])
-    if not lignes:
-        raise ErreurRenouvellement("Contrat introuvable.")
-    if lignes[0]["annule"]:
-        raise ErreurRenouvellement("Contrat annulé ou résilié : il ne peut pas être renouvelé.")
-    police = lignes[0]["numeropolice"]
-    base = _lignes(cursor, f"""
+SQL_CONTRAT_BASE = """
         SELECT c.idcontrat, c.iddevis, c.numeropolice, c.idproduit, c.idcompagnie, c.idintermediaire, c.idclient, c.idassure, c.flotte,
                c.dateeffet::date AS dateeffet, c.dateexpiration::date AS dateexpiration, c.idduree, c.primettc,
                a.codeavenant, p.libelleproduit AS produit, co.raisonsociale AS compagnie,
@@ -94,7 +87,18 @@ def _contrat_base(cursor, id_contrat):
         JOIN stdavenant AS a ON a.idavenant = c.idavenant
         LEFT JOIN stdproduit AS p ON p.idproduit = c.idproduit
         LEFT JOIN stdcompagnie AS co ON co.idcompagnie = c.idcompagnie
-        LEFT JOIN stdclient AS cl ON cl.idclient = c.idclient
+        LEFT JOIN stdclient AS cl ON cl.idclient = c.idclient"""
+
+
+def _contrat_base(cursor, id_contrat):
+    """Contrat de base de la période en cours (affaire nouvelle ou dernier renouvellement) de la police."""
+    lignes = _lignes(cursor, "SELECT numeropolice, COALESCE(idcontratannulation, 0) AS annule FROM stdcontrat WHERE idcontrat = %s", [id_contrat])
+    if not lignes:
+        raise ErreurRenouvellement("Contrat introuvable.")
+    if lignes[0]["annule"]:
+        raise ErreurRenouvellement("Contrat annulé ou résilié : il ne peut pas être renouvelé.")
+    police = lignes[0]["numeropolice"]
+    base = _lignes(cursor, f"""{SQL_CONTRAT_BASE}
         WHERE c.numeropolice = %s AND a.codeavenant IN {CODES_BASE} AND COALESCE(c.idcontratannulation, 0) = 0
         ORDER BY c.dateeffet DESC, c.idcontrat DESC
         LIMIT 1
@@ -109,6 +113,67 @@ def _contrat_base(cursor, id_contrat):
     if ailleurs:
         raise ErreurRenouvellement(message_renouvelee_ailleurs(police, ailleurs))
     return base[0]
+
+
+def contrat_base_periode(cursor, id_contrat, jour=None):
+    """Contrat de base de la période du contrat donné, pour une incorporation ou une modification en cours de contrat (demande du
+    2026-12-11 : « tant que la date d'échéance du contrat n'est pas encore arrivée, on doit pouvoir faire des incorporations sans
+    impacter le contrat déjà émis pour l'année N+1 ») : l'affaire nouvelle ou le renouvellement lui-même, sinon, pour un avenant, celui
+    dont la période contient sa date d'effet. Période suivante déjà émise (même police ou autre compagnie) : la période du contrat
+    reste ouverte jusqu'à son échéance (jour compris) ; échue, l'avenant se fait sur le contrat en cours de la police, comme avant.
+    Dernière période de la police : _contrat_base, inchangé. sp_avenant_creation_devis_initial v8 (migration production 0254) place
+    l'avenant dans la même période."""
+    jour = jour or timezone.localdate()
+    contrat = _lignes(cursor, "SELECT numeropolice, dateeffet::date AS dateeffet, COALESCE(idcontratannulation, 0) AS annule FROM stdcontrat WHERE idcontrat = %s",
+                      [id_contrat])
+    if not contrat or contrat[0]["annule"] or not contrat[0]["dateeffet"]:
+        return _contrat_base(cursor, id_contrat)
+    police = contrat[0]["numeropolice"]
+    base = _lignes(cursor, f"""{SQL_CONTRAT_BASE}
+        WHERE c.numeropolice = %s AND a.codeavenant IN {CODES_BASE} AND COALESCE(c.idcontratannulation, 0) = 0 AND c.dateeffet::date <= %s
+        ORDER BY (c.idcontrat = %s) DESC, c.dateeffet DESC, c.idcontrat DESC
+        LIMIT 1
+    """, [police, contrat[0]["dateeffet"], id_contrat])
+    if not base or not base[0]["dateexpiration"]:
+        return _contrat_base(cursor, id_contrat)
+    base = base[0]
+    suivante = _lignes(cursor, f"""{SQL_CONTRAT_BASE}
+        WHERE c.numeropolice = %s AND a.codeavenant IN {CODES_BASE} AND COALESCE(c.idcontratannulation, 0) = 0
+          AND (c.dateeffet::date > %s OR (c.dateeffet::date = %s AND c.idcontrat > %s))
+        ORDER BY c.dateeffet DESC, c.idcontrat DESC
+        LIMIT 1
+    """, [police, base["dateeffet"], base["dateeffet"], base["idcontrat"]])
+    ailleurs = renouvelee_ailleurs(cursor, police, base["dateeffet"])
+    if (not suivante and not ailleurs) or jour > base["dateexpiration"]:
+        # Dernière période, ou période échue : le contrat en cours de la police, comme avant (renouvelée ailleurs : refusé)
+        return _contrat_base(cursor, id_contrat)
+    if _lignes(cursor, """
+            SELECT 1 FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
+            WHERE c.numeropolice = %s AND a.codeavenant = 'RES' AND COALESCE(c.idcontratannulation, 0) = 0
+              AND c.dateeffet::date BETWEEN %s AND %s""", [police, base["dateeffet"], base["dateexpiration"]]):
+        raise ErreurRenouvellement("Police résiliée pendant cette période : aucun avenant n'est possible.")
+    if not avenants_par_periode(cursor):
+        raise ErreurRenouvellement("Ce contrat est déjà renouvelé : la mise à jour de la base (migration production 0254) doit être appliquée "
+                                   "pour y faire un avenant avant son échéance.")
+    return base
+
+
+def avenants_par_periode(cursor):
+    """Migration production 0254 appliquée : fn_liste_objets_assures_periode et sp_avenant_creation_devis_initial v8, qui place un
+    avenant dans la période de sa date d'effet."""
+    cursor.execute("SELECT EXISTS (SELECT 1 FROM pg_proc WHERE proname = 'fn_liste_objets_assures_periode')")
+    return cursor.fetchone()[0]
+
+
+def objets_de_la_periode(cursor, police, debut=None, fin=None):
+    """Matricules des objets assurés de la police sur la période du contrat [debut, fin] (incorporations, modifications et retraits de
+    cette période seulement : fn_liste_objets_assures_periode) ; sans début ou avant la migration 0254 : ceux de la dernière période
+    (fn_liste_objets_assures)."""
+    if debut and avenants_par_periode(cursor):
+        cursor.execute("SELECT matricule FROM fn_liste_objets_assures_periode(%s, %s, %s)", [police, debut, fin])
+    else:
+        cursor.execute("SELECT matricule FROM fn_liste_objets_assures(%s)", [police])
+    return [m for (m,) in cursor.fetchall()]
 
 
 def _verifier_renouvelable(cursor, base):
