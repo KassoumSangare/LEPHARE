@@ -25,10 +25,9 @@ Règles des conditions particulières :
   consommation différente » ; auparavant le S/P du contrat) ; sous la première tranche, aucun ajustement ; tranche sans taux (au-delà de
   115 % : résiliation pour ordre de la police) : RESILIATION, 0 % appliqué ;
 - taux à titre commercial : saisi à l'écran pour une famille, il remplace son taux provisoire, et l'export le reprend ;
-- observations de chaque famille : seuil de la clause (« à 50 % » : perte du bénéfice du tiers payant, basculement en mode remboursement
-  dès que le taux de sinistralité atteint 50 % ; à défaut de ligne dans la clause, réglage sante.minene.seuil_sinistralite), plafond
-  annuel de la formule atteint, quotas d'alerte du barème (bons de prise en charge, frais pharmaceutiques, par bénéficiaire) ; au total,
-  la mesure du contrat (résiliation pour ordre) ;
+- observations de chaque famille : plafond annuel de la formule atteint, quotas d'alerte du barème (bons de prise en charge, frais
+  pharmaceutiques, par bénéficiaire) ; au total, la mesure du contrat (résiliation pour ordre). Aucune perte du tiers payant à un seuil
+  de S/P (2026-12-11 : « cette règle n'a pas lieu d'exister ») ;
 - prime de l'exercice suivant : prime nette ajustée, prime santé TTC = (prime nette ajustée arrondie + accessoires du barème) x (1 + taxe),
   IA et RC chef de famille (forfait MINENE par famille, si souscrites), total MINENE.
 Sources :
@@ -89,12 +88,11 @@ ENTREPRISE, PARTICULIER = "ENTREPRISE", "PARTICULIER"
 NATURES = {ENTREPRISE: "Entreprises", PARTICULIER: "Particuliers"}
 ORDRE_NATURES = [ENTREPRISE, PARTICULIER]
 HORS_CONTRAT = "Absente du contrat"
-TIERS_PAYANT = "Perte du bénéfice du tiers payant"
 ANTERIEURES = "Soins antérieurs à l'entrée dans la police"
 # Clause des conditions particulières MINENE (cp_MINENE.pdf, police 1186123263154C), valeur par défaut du réglage
 # sante.minene.clause_ajustement (migration configuration_api 0083) ; 2026-12-11, demande de l'utilisateur (« retire la ligne des 50 %, et
-# de 51 % à 65 % : réduction de 10 % c'est plutôt de 0 % à 65 % ») : sans la ligne « à 50 % » (la perte du tiers payant suit alors le
-# réglage sante.minene.seuil_sinistralite, comme le dit la CP), réduction de 10 % dès 0 % (migration production 0253)
+# de 51 % à 65 % : réduction de 10 % c'est plutôt de 0 % à 65 % ») : sans la ligne « à 50 % » (perte du tiers payant, règle retirée),
+# réduction de 10 % dès 0 % (migration production 0253)
 CLAUSE_DEFAUT = "\n".join([
     "de 0% à 65% | Réduction de 10%",
     "de 66% à 70% | Aucune modification",
@@ -105,8 +103,8 @@ CLAUSE_DEFAUT = "\n".join([
     "de 111% à 115% | 45% de majoration",
     "Au-delà de 115% | Résiliation pour ordre de la police en vue d’une nouvelle étude statistique pour une éventuelle nouvelle offre",
 ])
-# Barème des conditions particulières : seuil de sinistralité (surveillance du portefeuille) et quotas d'alerte automatique
-REGLES_DEFAUT = {"SeuilSinistralite": Decimal(50), "QuotaBons": 15, "QuotaPharmacie": Decimal(200000)}
+# Barème des conditions particulières : quotas d'alerte automatique
+REGLES_DEFAUT = {"QuotaBons": 15, "QuotaPharmacie": Decimal(200000)}
 PARENTES = {"A": 0, "C": 1, "E": 2}
 
 
@@ -122,7 +120,7 @@ def _francs(valeur):
 # ------------------------------------------------------------------ clause d'ajustement
 def taux_de(texte):
     """Taux d'une ligne de la clause (fraction) : « Réduction de 10% » -> -0,10, « 15% de majoration » -> 0,15, « Aucune modification » -> 0 ;
-    None pour une mesure sans taux (perte du tiers payant, résiliation pour ordre)."""
+    None pour une mesure sans taux (résiliation pour ordre)."""
     t = normaliser(texte)
     if "AUCUNE MODIFICATION" in t:
         return ZERO
@@ -138,11 +136,9 @@ def taux_de(texte):
 
 
 def lire_clause(texte):
-    """Lignes de la clause « rapport S/P | ajustement », une par ligne :
-    - tranches : bornes en pourcentage entier incluses (None : ouverte), taux (taux_de) et libellé de l'ajustement ;
-    - seuils (« à 50 % », sans « de … à », « au-delà », « moins de » ni « jusqu'à ») : mesure prise dès que le S/P atteint ce pourcentage
-      (conditions particulières : le taux de sinistralité de l'assuré atteint le seuil de 50 %, il perd le tiers payant), sans tranche de
-      prime."""
+    """Tranches de la clause « rapport S/P | ajustement », une par ligne : bornes en pourcentage entier incluses (None : ouverte), taux
+    (taux_de) et libellé de l'ajustement. Une ligne à un seul pourcentage, sans « de … à », « au-delà », « moins de » ni « jusqu'à » (« à
+    50 % | Perte du bénéfice du tiers payant » d'un ancien réglage) n'est pas une tranche : écartée (règle retirée le 2026-12-11)."""
     lignes = []
     for ligne in str(texte or "").splitlines():
         if "|" not in ligne:
@@ -152,7 +148,6 @@ def lire_clause(texte):
         if not nombres:
             continue
         g = re.sub(r"[^A-Z]", "", normaliser(gauche))
-        seuil = False
         if "DELA" in g or "PLUSDE" in g or "SUPERIEUR" in g:
             bornes = (nombres[0] + 1, None)
         elif len(nombres) >= 2:
@@ -162,25 +157,14 @@ def lire_clause(texte):
         elif "JUSQU" in g:
             bornes = (None, nombres[0])
         else:
-            bornes, seuil = (nombres[0], None), True
-        lignes.append({"Min": bornes[0], "Max": bornes[1], "Taux": None if seuil else taux_de(droite), "Libelle": droite, "Seuil": seuil})
+            continue
+        lignes.append({"Min": bornes[0], "Max": bornes[1], "Taux": taux_de(droite), "Libelle": droite})
     return lignes
 
 
-def avec_seuil(tranches, seuil=REGLES_DEFAUT["SeuilSinistralite"]):
-    """Tranches de la clause complétées, sans ligne de seuil, par la perte du tiers payant au seuil de sinistralité du barème (CP : « le
-    taux de sinistralité de l'assuré atteint le seuil de 50 % »)."""
-    if not any(t["Seuil"] for t in tranches):
-        tranches = [{"Min": Decimal(seuil), "Max": None, "Taux": None, "Libelle": TIERS_PAYANT, "Seuil": True}, *tranches]
-    return tranches
-
-
 def clause_en_vigueur():
-    """Clause du réglage ; sans seuil, celui du barème (réglage sante.minene.seuil_sinistralite : fin du tiers payant)."""
-    tranches = lire_clause(valeur_parametre("sante.minene.clause_ajustement", CLAUSE_DEFAUT) or CLAUSE_DEFAUT)
-    if any(t["Seuil"] for t in tranches):
-        return tranches
-    return avec_seuil(tranches, valeur_parametre("sante.minene.seuil_sinistralite", REGLES_DEFAUT["SeuilSinistralite"]))
+    """Tranches de la clause du réglage sante.minene.clause_ajustement."""
+    return lire_clause(valeur_parametre("sante.minene.clause_ajustement", CLAUSE_DEFAUT) or CLAUSE_DEFAUT)
 
 
 def regles_en_vigueur():
@@ -199,20 +183,12 @@ def tranche_clause(sp, tranches):
     if sp is None:
         return None
     pourcent = _pourcent(sp)
-    return next((t for t in tranches if not t.get("Seuil") and (t["Min"] is None or pourcent >= t["Min"])
-                 and (t["Max"] is None or pourcent <= t["Max"])), None)
+    return next((t for t in tranches if (t["Min"] is None or pourcent >= t["Min"]) and (t["Max"] is None or pourcent <= t["Max"])), None)
 
 
 def taux_tranche(tranche):
     """Taux d'ajustement d'une tranche : 0 sans tranche ou pour une mesure sans taux (résiliation pour ordre)."""
     return tranche["Taux"] if tranche and tranche["Taux"] is not None else ZERO
-
-
-def seuils_atteints(sp, tranches):
-    """Seuils de la clause atteints ou dépassés par un S/P (« à 50 % » : S/P >= 50 %)."""
-    if sp is None:
-        return []
-    return [t for t in tranches if t.get("Seuil") and Decimal(str(sp)) * CENT >= Decimal(str(t["Min"]))]
 
 
 def mesure_courte(libelle):
@@ -500,9 +476,9 @@ def construire(polices, familles, tarifs, prestations, arrete):
     return liste, sans_etat
 
 
-def observations(ligne, sp, tranches, regles):
-    """Mesures et alertes du barème pour une famille : seuils de la clause, plafond annuel, quotas d'alerte par bénéficiaire."""
-    notes = [t["Libelle"] for t in seuils_atteints(sp, tranches)]
+def observations(ligne, regles):
+    """Alertes du barème pour une famille : plafond annuel, quotas d'alerte par bénéficiaire, soins antérieurs à son entrée."""
+    notes = []
     if ligne["Plafond"] and ligne["Depenses"] >= ligne["Plafond"]:
         notes.append(f"Plafond annuel de {_francs(ligne['Plafond'])} F atteint")
     for c in ligne["Consommants"]:
@@ -541,7 +517,7 @@ def appliquer(etat, tranches, taux=None, regles=None):
         l.update({"PrimeTtcSante": _arrondi((_arrondi(l["Prime"]) + l["Accessoire"]) * (UN + l["TauxTaxe"] / CENT)),
                   "SP": sp, "Tranche": tranche, "TauxClause": taux_tranche(tranche), "TauxSaisi": saisi, "TauxCommercial": retenu, "Montant": montant,
                   "PrimeSuivante": l["Prime"] + montant, "PrimeSanteSuivante": sante, "TotalSuivant": sante + l["IA"] + l["RC"],
-                  "Observations": observations(l, sp, tranches, regles)})
+                  "Observations": observations(l, regles)})
     mesure = tranche_contrat["Libelle"] if tranche_contrat and tranche_contrat["Taux"] is None else None
     etat["Totaux"] = {
         "Familles": len(etat["Lignes"]), "Beneficiaires": sum(l["Beneficiaires"] or 0 for l in etat["Lignes"]), "PrimeBase": somme("PrimeBase"),
@@ -698,16 +674,17 @@ def statistiques(params):
                   "Rapprochement": rapprochement(releves, etats, sans_contrat)})
 
 
-def seuil_sinistralite(tranches):
-    """Seuil de sinistralité de la clause (« à 50 % » : perte du bénéfice du tiers payant), en fraction : 0,5."""
-    seuil = next((t["Min"] for t in tranches if t["Seuil"] and t["Min"] is not None), REGLES_DEFAUT["SeuilSinistralite"])
-    return Decimal(seuil) / CENT
+def seuil_majoration(tranches):
+    """S/P dès lequel la clause majore la prime (« de 71 à 80 % | 15 % de majoration » : 0,71), seuil « À surveiller » du suivi des
+    consommations ; 1 si la clause ne majore jamais. Remplace le 2026-12-11 le seuil de perte du tiers payant (50 %), règle retirée."""
+    debuts = [t["Min"] for t in tranches if t["Min"] is not None and (t["Taux"] is None or t["Taux"] > 0)]
+    return Decimal(min(debuts)) / CENT if debuts else UN
 
 
 def sinistralite(arrete=None):
     """S/P des contrats MINENE à l'arrêté, au calcul de la statistique (clause d'ajustement des conditions particulières), pour le suivi
     des consommations (sante.consommations_minene) : arrêté par défaut = dernière clôture des relevés, sans la limite du 30 septembre
-    (surveillance du portefeuille en cours de contrat). Renvoie (arrêté, états appliqués, seuil de sinistralité)."""
+    (surveillance du portefeuille en cours de contrat). Renvoie (arrêté, états appliqués, seuil de majoration de la clause)."""
     with connection.cursor() as cursor:
         if arrete is None:
             cursor.execute("SELECT MAX(date_cloture) FROM lephare_sante_prestation WHERE garant = %s", [GARANT_MINENE])
@@ -717,7 +694,7 @@ def sinistralite(arrete=None):
     tranches, regles = clause_en_vigueur(), regles_en_vigueur()
     for e in etats:
         appliquer(e, tranches, regles=regles)
-    return arrete, etats, seuil_sinistralite(tranches)
+    return arrete, etats, seuil_majoration(tranches)
 
 
 def rapprochement(releves, etats, sans_contrat):

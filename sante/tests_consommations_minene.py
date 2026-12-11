@@ -9,7 +9,7 @@ from openpyxl import Workbook
 
 from .consommations import ErreurConsommation, _lire, lire_date
 from .consommations_minene import _situation, analyser, etats_rattaches, polices_par_nom
-from .consommations_statistiques_minene import appliquer, construire, rapprochement, seuil_sinistralite
+from .consommations_statistiques_minene import appliquer, construire, rapprochement, seuil_majoration
 from .tests_consommations_statistiques_minene import TRANCHES, personne as stat_personne, police as stat_police
 from .rafas_lecture import mois_cloture
 
@@ -190,13 +190,15 @@ class AnalyseMineneTests(SimpleTestCase):
         self.assertEqual(p3["Lignes"][0]["Observations"], ["Soins antérieurs à l'entrée dans la police : 20 000 F, hors S/P"])
 
     def test_seuil_de_la_clause(self):
-        # « À surveiller » dès le seuil de sinistralité de la clause (50 % : perte du bénéfice du tiers payant)
-        self.assertEqual([_situation(D(x)) for x in ("0.49", "0.5", "0.99", "1")], ["NORMALE", "A_SURVEILLER", "A_SURVEILLER", "DEPASSEE"])
+        # « À surveiller » dès que la clause majore la prime (71 %, S/P arrondi à l'unité comme ses tranches), plus à 50 % (perte du tiers
+        # payant, règle retirée le 2026-12-11)
+        self.assertEqual([_situation(D(x)) for x in ("0.5", "0.7049", "0.705", "0.99", "1")],
+                         ["NORMALE", "NORMALE", "A_SURVEILLER", "A_SURVEILLER", "DEPASSEE"])
         self.assertEqual(_situation(D("0.6"), D("0.8")), "NORMALE")
         self.assertEqual((_situation(None), _situation(None, contrat={"Code": 1})), ("SANS_CONTRAT", "NORMALE"))
-        self.assertEqual(seuil_sinistralite(TRANCHES), D("0.5"))
+        self.assertEqual(seuil_majoration(TRANCHES), D("0.71"))
         r = analyser(self.prestations, self.etats)
-        self.assertTrue(any(c.startswith("2 famille(s) à au moins 50 %") for c in r["Constats"]))
+        self.assertTrue(any(c == "2 famille(s) à au moins 71 % de leur prime acquise : majoration de la clause d'ajustement." for c in r["Constats"]))
 
     def test_periode_affichee(self):
         r = analyser(self.prestations, self.etats, mois_couverts=12)

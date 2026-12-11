@@ -345,7 +345,7 @@ export const formulesSante = () => etat.SanteFormules || FORMULES_SANTE_ORIGINE;
 export const formuleSante = (idOffre) => formulesSante().find((f) => Number(f.IdOffre) === Number(idOffre)) || null;
 
 // Clause d'ajustement d'origine (cp_MINENE.pdf), une tranche par ligne « rapport S/P | ajustement » ; 2026-12-11, demande de l'utilisateur :
-// ligne « à 50 % » retirée (la perte du tiers payant reste au seuil de sinistralité) et réduction de 10 % dès 0 % (51 % avant)
+// ligne « à 50 % » retirée (aucune perte du tiers payant à un seuil de S/P) et réduction de 10 % dès 0 % (51 % avant)
 const CLAUSE_AJUSTEMENT_ORIGINE = [
   'de 0% à 65% | Réduction de 10%',
   'de 66% à 70% | Aucune modification',

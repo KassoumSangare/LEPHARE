@@ -11,17 +11,17 @@ from django.test import SimpleTestCase
 from openpyxl import Workbook
 
 from .consommations_statistiques_minene import (
-    CLAUSE_DEFAUT, ENTREPRISE, PARTICULIER, REGLES_DEFAUT, TIERS_PAYANT, _feuille, avec_seuil, appliquer, arrete_par_defaut, construire,
-    entree_famille, lire_clause, meme_personne, mois_suivant, nom_fichier, non_rattachees, releves_apres, repartir, seuils_atteints, taux_de,
-    taux_provisoire, tranche_clause,
+    CLAUSE_DEFAUT, ENTREPRISE, PARTICULIER, REGLES_DEFAUT, _feuille, appliquer, arrete_par_defaut, construire, entree_famille, lire_clause,
+    meme_personne, mois_suivant, nom_fichier, non_rattachees, releves_apres, repartir, seuil_majoration, taux_de, taux_provisoire,
+    tranche_clause,
 )
 from .excel_resultats import Resultats
 from .tests_consommations_statistiques import formules_sans_resultat, relire_sans_recalcul
 
 ARRETE = dt.date(2026, 9, 30)
 D = Decimal
-# Clause par défaut complétée comme clause_en_vigueur : perte du tiers payant au seuil de sinistralité (50 %)
-TRANCHES = avec_seuil(lire_clause(CLAUSE_DEFAUT))
+# Clause par défaut (clause_en_vigueur sans réglage)
+TRANCHES = lire_clause(CLAUSE_DEFAUT)
 # Clause d'origine de la CP, avant le 2026-12-11 (« à 50 % » et réduction de 51 % à 65 %) : un réglage resté ainsi se lit toujours
 CLAUSE_2026_10 = "\n".join(["à 50 % | Perte du bénéfice du tiers payant", "de 51% à 65% | Réduction de 10%", *CLAUSE_DEFAUT.splitlines()[1:]])
 PRIMES = {"FAMILLE": D(543556), "FAMILLE PLUS": D(728741), "SOLO": D(349148)}
@@ -92,20 +92,18 @@ class Clause(SimpleTestCase):
         self.assertIsNone(taux_de("Perte du bénéfice du tiers payant"))
         self.assertIsNone(taux_de("Résiliation pour ordre de la police"))
 
-    def test_tranches_et_seuil_de_la_clause(self):
-        # Clause du 2026-12-11 : réduction de 10 % de 0 % à 65 % ; perte du tiers payant au seuil de sinistralité (50 %), pas une tranche
-        self.assertEqual([(t["Min"], t["Max"], t["Seuil"]) for t in TRANCHES],
-                         [(50, None, True), (0, 65, False), (66, 70, False), (71, 80, False), (81, 90, False), (91, 100, False), (101, 110, False),
-                          (111, 115, False), (116, None, False)])
+    def test_tranches_de_la_clause(self):
+        # Clause du 2026-12-11 : réduction de 10 % de 0 % à 65 %, aucune perte du tiers payant à un seuil de S/P
+        self.assertEqual([(t["Min"], t["Max"]) for t in TRANCHES],
+                         [(0, 65), (66, 70), (71, 80), (81, 90), (91, 100), (101, 110), (111, 115), (116, None)])
         self.assertEqual(tranche_clause(D("0.5462"), TRANCHES)["Taux"], D("-0.1"))
         self.assertEqual(tranche_clause(D("0.5095"), TRANCHES)["Taux"], D("-0.1"))
         self.assertEqual(tranche_clause(D("0.504"), TRANCHES)["Taux"], D("-0.1"))
         self.assertEqual(tranche_clause(D("0.30"), TRANCHES)["Taux"], D("-0.1"))
         self.assertEqual(tranche_clause(D("0"), TRANCHES)["Taux"], D("-0.1"))
-        # Ancienne clause (« à 50 % » : seuil ; rien sous 51 %)
+        # Ancien réglage : la ligne « à 50 % » (perte du tiers payant, règle retirée) n'est pas une tranche ; rien sous 51 %
         ancienne = lire_clause(CLAUSE_2026_10)
-        self.assertEqual([(t["Min"], t["Max"], t["Seuil"]) for t in ancienne[:2]], [(50, None, True), (51, 65, False)])
-        self.assertIs(avec_seuil(ancienne), ancienne)
+        self.assertEqual([(t["Min"], t["Max"]) for t in ancienne[:2]], [(51, 65), (66, 70)])
         self.assertIsNone(tranche_clause(D("0.504"), ancienne))
         self.assertEqual(tranche_clause(D("0.656"), TRANCHES)["Taux"], D(0))
         self.assertEqual(tranche_clause(D("0.7049"), TRANCHES)["Taux"], D(0))
@@ -114,13 +112,13 @@ class Clause(SimpleTestCase):
         self.assertTrue(tranche_clause(D("1.156"), TRANCHES)["Libelle"].startswith("Résiliation"))
         self.assertIsNone(tranche_clause(None, TRANCHES))
         self.assertEqual(lire_clause("moins de 40 % | Réduction de 20%\njusqu'à 60 % | Aucune modification")[0:2],
-                         [{"Min": None, "Max": 39, "Taux": D("-0.2"), "Libelle": "Réduction de 20%", "Seuil": False},
-                          {"Min": None, "Max": 60, "Taux": D(0), "Libelle": "Aucune modification", "Seuil": False}])
+                         [{"Min": None, "Max": 39, "Taux": D("-0.2"), "Libelle": "Réduction de 20%"},
+                          {"Min": None, "Max": 60, "Taux": D(0), "Libelle": "Aucune modification"}])
 
-    def test_seuil_du_tiers_payant(self):
-        self.assertEqual([t["Libelle"] for t in seuils_atteints(D("0.50"), TRANCHES)], [TIERS_PAYANT])
-        self.assertEqual(seuils_atteints(D("0.4999"), TRANCHES), [])
-        self.assertEqual(seuils_atteints(None, TRANCHES), [])
+    def test_seuil_de_majoration(self):
+        # « À surveiller » du suivi des consommations : S/P dès lequel la clause majore la prime (de 71 à 80 % : 15 %)
+        self.assertEqual(seuil_majoration(TRANCHES), D("0.71"))
+        self.assertEqual(seuil_majoration(lire_clause("de 0 % à 100 % | Aucune modification")), D(1))
 
     def test_taux_provisoire_du_classeur(self):
         # Colonne L du modèle SOAC : taux de la tranche en valeur, RESILIATION pour la mesure sans taux
@@ -297,8 +295,12 @@ class Etat(SimpleTestCase):
         self.assertEqual((yeboua["Montant"], yeboua["PrimeSuivante"], yeboua["PrimeSanteSuivante"], yeboua["TotalSuivant"]),
                          (D("230582.80"), D("889390.80"), D(973502), D(1023502)))
         self.assertEqual([l["Observations"] for l in e["Lignes"]],
-                         [[], [TIERS_PAYANT], [], [TIERS_PAYANT], [TIERS_PAYANT, "Soins antérieurs à l'entrée dans la police : 99 999 F, hors S/P"]])
-        self.assertEqual((e["Totaux"]["IA"], e["Totaux"]["RC"], e["Totaux"]["Alertes"], e["Totaux"]["Anterieures"]), (D(125000), D(125000), 3, D(99999)))
+                         [[], [], [], [], ["Soins antérieurs à l'entrée dans la police : 99 999 F, hors S/P"]])
+        self.assertEqual((e["Totaux"]["IA"], e["Totaux"]["RC"], e["Totaux"]["Alertes"], e["Totaux"]["Anterieures"]), (D(125000), D(125000), 0, D(99999)))
+        # Ancien réglage avec la ligne « à 50 % » : aucune perte du tiers payant signalée
+        etats, _sans_etat = societe_de_petrole()
+        ancien = appliquer(etats[0], lire_clause(CLAUSE_2026_10))
+        self.assertFalse(any("TIERS PAYANT" in n.upper() for l in ancien["Lignes"] for n in l["Observations"]))
         self.assertEqual(non_rattachees(sans_etat), [{"Souscripteur": "INCONNUE SA", "Police": "1571", "Familles": 1, "Prestations": 1, "Depenses": D(5000)}])
 
     def test_taux_saisi_et_produits_decoches(self):
@@ -324,10 +326,10 @@ class Etat(SimpleTestCase):
         # Exercice civil (CP) : neuf mois du 1er janvier au 30 septembre, soins de février compris, aucun soin antérieur
         self.assertEqual((l["Prime"], l["Mois"], l["PrimeSantePeriode"], l["Depenses"], l["Anterieures"]),
                          (D(1408897), D(9), D("1056672.75"), D(1530000), D(0)))
-        # Au-delà de 115 % : résiliation pour ordre (aucun taux), perte du tiers payant, plafond et quotas d'alerte du barème
+        # Au-delà de 115 % : résiliation pour ordre (aucun taux), plafond et quotas d'alerte du barème
         self.assertEqual(round(l["SP"], 4), D("1.4479"))
         self.assertEqual((l["TauxClause"], l["TauxCommercial"], e["Totaux"]["Mesure"][:11]), (D(0), D(0), "Résiliation"))
-        self.assertEqual(l["Observations"], [TIERS_PAYANT, "Plafond annuel de 1 000 000 F atteint",
+        self.assertEqual(l["Observations"], ["Plafond annuel de 1 000 000 F atteint",
                                              "Quota d'alerte : 15 bons de prise en charge, YAO AMENAN",
                                              "Quota d'alerte : 210 000 F de pharmacie, KOUASSI JUNIOR"])
         self.assertEqual((l["PrimeSanteSuivante"], l["TotalSuivant"]), (D(1534569), D(1584569)))

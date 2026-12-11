@@ -3,8 +3,8 @@
 #   - réglage sante.minene.clause_ajustement (valeur et valeur d'origine, pour que « Rétablir » ne ramène pas l'ancienne clause) :
 #     ligne « à 50 % | Perte du bénéfice du tiers payant » retirée, « de 51% à 65% » devient « de 0% à 65% » ; les autres lignes, même
 #     modifiées dans l'administration, restent telles quelles ;
-#   - la perte du tiers payant reste signalée dans la statistique au réglage sante.minene.seuil_sinistralite (50 %), comme le dit la CP
-#     (sante/consommations_statistiques_minene.py, clause_en_vigueur).
+#   - la perte du tiers payant n'est plus signalée à aucun seuil de S/P (même jour : « cette règle n'a pas lieu d'exister ») ; une ligne
+#     « à 50 % » laissée dans un réglage est ignorée (sante/consommations_statistiques_minene.py, lire_clause).
 # Retour : python manage.py migrate production 0252 (les deux lignes d'origine reviennent).
 
 import re

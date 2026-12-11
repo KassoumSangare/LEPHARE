@@ -27,9 +27,9 @@ const SITUATIONS = {
   NORMALE: { libelle: 'Normale', ton: 'bon', icone: CircleCheck, jauge: 'normal' },
   SANS_CONTRAT: { libelle: 'Sans contrat LE PHARE', ton: 'neutre', icone: CircleDashed, jauge: 'normal' },
 };
-// Seuil de sinistralité de la clause d'ajustement (perte du bénéfice du tiers payant), rendu par l'analyse
-const seuilDe = (d) => d?.Seuil ?? 0.5;
-const tonTaux = (t, seuil = 0.5) => (t === null || t === undefined ? 'normal' : t >= 1 ? 'critique' : t >= seuil ? 'attention' : 'normal');
+// S/P dès lequel la clause d'ajustement majore la prime (« À surveiller »), rendu par l'analyse
+const seuilDe = (d) => d?.Seuil ?? 0.71;
+const tonTaux = (t, seuil = 0.71) => (t === null || t === undefined ? 'normal' : t >= 1 ? 'critique' : t >= seuil ? 'attention' : 'normal');
 
 // ------------------------------------------------------------------ lecture partagée
 // version : changée après un import, elle fait relire l'analyse sans recharger la page

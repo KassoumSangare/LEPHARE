@@ -9,9 +9,9 @@ import { entier, francs, pct } from './graphiques';
 /* =========================================================================
    MINENE Santé : état détaillé des consommations de chaque souscripteur, famille par famille, au modèle du fichier statistique
    Oreole Santé (demande du 2026-12-08), calculé par sante/consommations_statistiques_minene.py selon les conditions particulières :
-   S/P sur la prime nette (hors taxes et frais), taux provisoire de la clause d'ajustement, taux à titre commercial (par défaut celui
-   du contrat, modifiable ici et repris dans l'export), prime de l'exercice suivant (santé TTC, IA, RC), observations (tiers payant,
-   plafond annuel, quotas d'alerte, résiliation pour ordre). Société (entreprise) ou particulier (personne physique).
+   S/P sur la prime nette (hors taxes et frais), taux provisoire de la clause d'ajustement selon le S/P de chaque famille, taux à titre
+   commercial (par défaut celui de la famille, modifiable ici et repris dans l'export), prime de l'exercice suivant (santé TTC, IA, RC),
+   observations (plafond annuel, quotas d'alerte, résiliation pour ordre). Société (entreprise) ou particulier (personne physique).
    ========================================================================= */
 
 const NATURES = [['', 'Toutes'], ['ENTREPRISE', 'Entreprises'], ['PARTICULIER', 'Particuliers']];
@@ -27,11 +27,11 @@ const tauxSaisi = (saisies, cle) => {
   return Number.isFinite(v) && v >= -100 && v <= 1000 ? v / 100 : null;
 };
 
-// Tranche de la clause pour un S/P, le pourcentage arrondi à l'unité, seuils exclus (comme tranche_clause côté serveur)
+// Tranche de la clause pour un S/P, le pourcentage arrondi à l'unité (comme tranche_clause côté serveur)
 const trancheDe = (sp, clause) => {
   if (sp === null || sp === undefined) return null;
   const p = Math.round(sp * 100);
-  return (clause || []).find((t) => !t.Seuil && (t.Min === null || p >= t.Min) && (t.Max === null || p <= t.Max)) || null;
+  return (clause || []).find((t) => (t.Min === null || p >= t.Min) && (t.Max === null || p <= t.Max)) || null;
 };
 const estResiliation = (tranche) => !!tranche && tranche.Taux === null;
 const texteTranche = (tranche) => (estResiliation(tranche)

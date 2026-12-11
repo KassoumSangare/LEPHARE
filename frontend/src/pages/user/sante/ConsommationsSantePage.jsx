@@ -24,7 +24,7 @@ import { StatistiquesMinene } from './consommations/StatistiquesMinene';
    - Données : imports des relevés, effectifs et états des cotisations.
    Statistiques (2026-12-02) : état détaillé des consommations par souscripteur au modèle des classeurs d'OREOLE et son fichier Excel
    (consommations/StatistiquesConsommations.jsx), export à part du rapport Word ; MINENE Santé (2026-12-08) : même fichier statistique,
-   famille par famille, aux règles des conditions particulières MINENE : S/P sur la prime nette, clause d'ajustement, tiers payant,
+   famille par famille, aux règles des conditions particulières MINENE : S/P sur la prime nette, clause d'ajustement,
    plafond et quotas d'alerte, prime de l'exercice suivant (consommations/StatistiquesMinene.jsx).
    Données de santé : chaque onglet suit son droit (consommations.view, consommations.fraude, consommations.import).
    ========================================================================= */

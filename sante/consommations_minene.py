@@ -13,7 +13,8 @@ une ligne par prestation, tiers payant (TP) ou remboursement direct (RD), avec l
   acquise = P x mois couverts depuis le 1er janvier ou l'entrée de la famille / 12 ; S = dépenses des relevés clôturés du 1er janvier à
   l'arrêté (soins depuis l'entrée de la famille dans la police) ; taux = S / prime
   acquise (rythme prolongé sur 12 mois) ; arrêté = fin de la période demandée, sinon dernière clôture des relevés ; « À surveiller » dès
-  le seuil de la clause (50 % : perte du bénéfice du tiers payant), « Prime dépassée » à 100 % ;
+  que la clause d'ajustement majore la prime (71 %, S/P arrondi à l'unité comme la clause ; auparavant 50 %, seuil de perte du tiers
+  payant, règle retirée le 2026-12-11), « Prime dépassée » à 100 % ;
 - portefeuille MINENE de LE PHARE (familles des contrats en vigueur à l'arrêté) : primes acquises face aux dépenses, par formule ;
 - centres exécutants et communes, médecins, actes, délais des soins à la clôture ;
 - anomalies : règles F01 à F10 des consommations (detecter_fraude) sur les seules prestations MINENE.
@@ -28,7 +29,7 @@ GET /api/consommations/minene/?du&au&police&entreprise : rien n'est écrit (droi
 import re
 import unicodedata
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import ROUND_HALF_UP, Decimal
 from statistics import median
 
 from django.db import connection
@@ -47,7 +48,7 @@ TYPES = {"TP": "Tiers payant", "RD": "Remboursement direct", "HO": "Hospitalisat
 STATUTS = {"A": "Assuré", "C": "Conjoint(e)", "E": "Enfant"}
 SEXES = {"F": "Femmes", "M": "Hommes"}
 TRANCHES = [(0, 5, "0 à 5 ans"), (6, 17, "6 à 17 ans"), (18, 35, "18 à 35 ans"), (36, 55, "36 à 55 ans"), (56, 200, "56 ans et plus")]
-SEUIL_SURVEILLANCE, SEUIL_DEPASSEMENT = Decimal("0.5"), Decimal("1")
+SEUIL_SURVEILLANCE, SEUIL_DEPASSEMENT = Decimal("0.71"), Decimal("1")
 TOP = 12
 
 
@@ -103,13 +104,13 @@ def _repartition(prestations, cle, libelle=lambda c: c or "Non renseigné", tota
 
 
 def _situation(taux, seuil=SEUIL_SURVEILLANCE, contrat=None):
-    """Situation face aux primes acquises : seuil de la clause (perte du tiers payant), prime dépassée ; contrat sans prime acquise à
-    l'arrêté (famille entrée après) : normale."""
+    """Situation face aux primes acquises : majoration de la clause (S/P arrondi à l'unité, comme ses tranches), prime dépassée ; contrat
+    sans prime acquise à l'arrêté (famille entrée après) : normale."""
     if taux is None:
         return "NORMALE" if contrat else "SANS_CONTRAT"
     if taux >= SEUIL_DEPASSEMENT:
         return "DEPASSEE"
-    if taux >= seuil:
+    if (Decimal(taux) * 100).quantize(Decimal(1), ROUND_HALF_UP) >= Decimal(seuil) * 100:
         return "A_SURVEILLER"
     return "NORMALE"
 
@@ -237,7 +238,7 @@ def analyser(prestations, etats, mois_couverts=None, seuil=SEUIL_SURVEILLANCE):
       lignes par famille (Code et CodesReleve du gestionnaire, Police, Option, Prime, PrimeSantePeriode, Depenses, SP, Beneficiaires),
       totaux ; ils portent les primes, les dépenses et les taux (portefeuille de l'analyse) ;
     mois_couverts : nombre de mois de la période analysée, affiché (défaut : mois distincts des soins) ;
-    seuil : seuil de sinistralité de la clause (« À surveiller »).
+    seuil : S/P dès lequel la clause d'ajustement majore la prime (« À surveiller »).
     """
     index = index_contrats(etats)
 
@@ -366,7 +367,7 @@ def analyser(prestations, etats, mois_couverts=None, seuil=SEUIL_SURVEILLANCE):
         constats.append(f"Prise en charge : {round(total / total_reclame * 100)} % des montants réclamés, le reste à la charge des assurés.")
     surveillees = [f for f in familles if f["Situation"] in ("DEPASSEE", "A_SURVEILLER")]
     if surveillees:
-        constats.append(f"{len(surveillees)} famille(s) à au moins {round(seuil * 100)} % de leur prime acquise : seuil de perte du bénéfice du tiers payant.")
+        constats.append(f"{len(surveillees)} famille(s) à au moins {round(seuil * 100)} % de leur prime acquise : majoration de la clause d'ajustement.")
     sans_contrat = [f for f in familles if f["Situation"] == "SANS_CONTRAT"]
     if sans_contrat:
         constats.append(f"{len(sans_contrat)} famille(s) du relevé absente(s) des contrats MINENE de LE PHARE en vigueur.")
