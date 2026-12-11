@@ -21,7 +21,7 @@ import { champsReglementApi, disponibleCheque, modesGuichet, natureMode, regleme
    1. Client : recherche sur TOUTES les quittances à encaisser (GET caisse/a-encaisser/), n° d'assuré et téléphone
       pour distinguer deux homonymes ;
    2. Quittances : celles du client, cochées une à une, montant de chacune (acompte possible, jamais au-delà du reste dû) ;
-      un package Oreole Santé ou MINENE se règle seul ;
+      un package Oreole Santé ou MINENE se règle seul : une, deux ou ses trois polices (demande du 2026-12-11) ;
    3. Règlement : aucun mode choisi d'avance ; seuls les modes qui font entrer une prime ; numéro obligatoire pour un
       chèque, un virement ou une traite ; « À l'ordre de » à choisir ; chèques déjà remis par le client proposés ;
    4. Vérification : récapitulatif en clair, alertes (acompte, quittance déjà réglée aujourd'hui), validation au montant.
@@ -46,8 +46,11 @@ const compact = (texte) => normaliserTexte(texte).replace(/[^0-9a-z]/g, '');
 const alphanumerique = (valeur) => valeur.replace(/[^\p{L}\p{N} \-/._]/gu, '');
 
 /* ------------------------------------------------------------------ lignes à encaisser */
-// Une ligne par quittance ; un package Oreole Santé ou MINENE (une quittance par police) tient sur une ligne, le serveur
-// répartit le règlement entre ses quittances
+const PRODUITS_PACKAGE = { Sante: 'Santé', IA: 'Individuelle Accidents', RC: 'RC chef de famille', AFA: 'AFA' };
+
+// Une ligne par quittance ; un package Oreole Santé ou MINENE (une quittance par police) tient sur une ligne. Au guichet, ses
+// polices restant dues (sousLignes) se cochent une à une ou toutes ensemble (demande du 2026-12-11 : « choisir la police qui sera
+// encaissée et, ou encaisser les 3 polices »)
 export const construireLignes = (quittances = [], packages = []) => {
   const parNumero = new Map(quittances.map((q) => [q.NumeroQuittance, q]));
   const dansPackage = new Set();
@@ -58,8 +61,23 @@ export const construireLignes = (quittances = [], packages = []) => {
     const regles = membres.map((m) => m.RegleAujourdhui).filter(Boolean);
     const minene = p.Branche === 'MINENE';
     const compagnies = [...new Set(p.Quittances.map((q) => q.Compagnie).filter(Boolean))];
+    const cle = `${minene ? 'minene' : 'oreole'}-${p.IdDevis}`;
+    const sousLignes = p.Quittances.filter((q) => Number(q.Reste) > 0).map((q) => {
+      const m = parNumero.get(q.NumeroQuittance) || {};
+      return {
+        cle: `${cle}|${q.NumeroQuittance}`, clePackage: cle, idClient: reference.IdClient ?? null, client: reference.Client || p.Client || '',
+        numeroAssure: reference.NumeroAssure || '', telephone: reference.Telephone || '',
+        numeroQuittance: q.NumeroQuittance, numeroPolice: q.NumeroPolice, policeCompagnie: m.PoliceCompagnie || '',
+        compagnie: q.Compagnie || '', compagnies: q.Compagnie ? [q.Compagnie] : [], idCompagnie: q.IdCompagnie ?? m.IdCompagnie ?? null,
+        produit: PRODUITS_PACKAGE[q.Produit] || m.Produit || q.Produit || '', avenant: m.Avenant || reference.Avenant || '',
+        codeAvenant: m.CodeAvenant || reference.CodeAvenant || '', dateEmission: m.DateEmission || p.DateEmission || '',
+        dateEffet: m.DateEffet || reference.DateEffet || '', dateExpiration: m.DateExpiration || reference.DateExpiration || '',
+        prime: Number(q.PrimeTtc) || 0, encaisse: Number(q.Encaisse) || 0, reste: Number(q.Reste) || 0,
+        regleAujourdhui: m.RegleAujourdhui || null, package: p, minene, idContrat: q.IdContrat ?? m.IdContrat ?? null,
+      };
+    });
     return {
-      cle: `${minene ? 'minene' : 'oreole'}-${p.IdDevis}`,
+      cle,
       idClient: reference.IdClient ?? null, client: reference.Client || p.Client || '', numeroAssure: reference.NumeroAssure || '',
       telephone: reference.Telephone || '', numeroQuittance: p.NumeroQuittance, numeroPolice: p.NumeroPolice, policeCompagnie: '',
       compagnie: compagnies.join(', '), compagnies,
@@ -70,7 +88,7 @@ export const construireLignes = (quittances = [], packages = []) => {
       regleAujourdhui: regles.length
         ? { Montant: regles.reduce((t, r) => t + (Number(r.Montant) || 0), 0), Heure: regles.map((r) => r.Heure).sort().pop() || '', Par: regles[0].Par }
         : null,
-      package: p, minene, idContrat: reference.IdContrat ?? null,
+      package: p, minene, idContrat: reference.IdContrat ?? null, sousLignes,
     };
   });
   const simples = quittances.filter((q) => !dansPackage.has(q.NumeroQuittance)).map((q) => ({
@@ -193,17 +211,20 @@ export const GuichetEncaissement = ({
   }, [groupes, recherche]);
 
   const groupeChoisi = groupes.find((g) => g.cle === cleClientChoisi) || null;
-  const lignesClient = groupeChoisi ? groupeChoisi.lignes : [];
+  // Quittances cochables : celles du client, un package étant remplacé par ses polices restant dues
+  const lignesClient = groupeChoisi ? groupeChoisi.lignes.flatMap((l) => (l.package ? l.sousLignes : [l])) : [];
 
   const ouvrirClient = (cle, cochees = []) => {
     const groupe = groupes.find((g) => g.cle === cle);
     if (!groupe) return;
     setCleClientChoisi(cle);
-    // Une seule quittance : cochée d'office ; sinon celles visées par la recherche ou la demande
-    const aCocher = groupe.lignes.length === 1 ? [groupe.lignes[0].cle] : cochees;
-    const premierPackage = aCocher.map((c) => groupe.lignes.find((l) => l.cle === c)).find((l) => l?.package);
-    const retenues = premierPackage ? [premierPackage.cle] : aCocher;
-    setSelection(Object.fromEntries(retenues.map((c) => [c, groupe.lignes.find((l) => l.cle === c)?.reste || 0])));
+    // Une seule quittance ou un seul package : coché d'office ; sinon ceux visés par la recherche ou la demande. Un package demandé :
+    // toutes ses polices, qui se décochent ensuite une à une
+    const aCocher = (groupe.lignes.length === 1 ? [groupe.lignes[0].cle] : cochees)
+      .flatMap((c) => { const l = groupe.lignes.find((x) => x.cle === c); return !l ? [] : l.package ? l.sousLignes : [l]; });
+    const premierPackage = aCocher.find((l) => l.package);
+    const retenues = premierPackage ? aCocher.filter((l) => l.clePackage === premierPackage.clePackage) : aCocher;
+    setSelection(Object.fromEntries(retenues.map((l) => [l.cle, l.reste])));
     setAcomptes({});
     setReglement({ ...reglementVide(String(groupe.client || '').slice(0, 50)), ordre: '' });
     setTentative(false);
@@ -268,11 +289,20 @@ export const GuichetEncaissement = ({
         const { [ligne.cle]: _retiree, ...reste } = actuelle;
         return reste;
       }
-      // Un package se règle seul ; une quittance ordinaire ne se joint pas à un package
-      if (ligne.package) return { [ligne.cle]: ligne.reste };
-      const sansPackage = Object.fromEntries(Object.entries(actuelle).filter(([c]) => !lignesClient.find((l) => l.cle === c)?.package));
-      return { ...sansPackage, [ligne.cle]: ligne.reste };
+      // Les polices d'un package se règlent seules, une ou plusieurs ; une quittance ordinaire ne se joint pas à un package
+      const compatibles = Object.fromEntries(Object.entries(actuelle).filter(([c]) => {
+        const autre = lignesClient.find((l) => l.cle === c);
+        return ligne.package ? autre?.clePackage === ligne.clePackage : !autre?.package;
+      }));
+      return { ...compatibles, [ligne.cle]: ligne.reste };
     });
+    setDoublonConfirme(false);
+  };
+  // Case du package : toutes ses polices en totalité, ou aucune
+  const basculerPackage = (paquet) => {
+    const toutes = paquet.sousLignes.every((l) => selection[l.cle] !== undefined);
+    setAcomptes((a) => Object.fromEntries(Object.entries(a).filter(([c]) => !paquet.sousLignes.some((l) => l.cle === c))));
+    setSelection(toutes ? {} : Object.fromEntries(paquet.sousLignes.map((l) => [l.cle, l.reste])));
     setDoublonConfirme(false);
   };
   const toutCocher = () => {
@@ -283,8 +313,8 @@ export const GuichetEncaissement = ({
 
   /* ---------- étape 3 : règlement */
   const compagniesChoisies = [...new Set(choisies.flatMap((l) => l.compagnies))];
-  // Package Oreole Santé, ou MINENE de plusieurs compagnies : toujours à l'ordre du cabinet (le serveur le refuse sinon)
-  const ordreImpose = packageChoisi && (!packageChoisi.minene || packageChoisi.compagnies.length > 1) ? 'CABINET' : '';
+  // Package Oreole Santé, ou polices MINENE de plusieurs compagnies : toujours à l'ordre du cabinet (le serveur le refuse sinon)
+  const ordreImpose = packageChoisi && (!packageChoisi.minene || compagniesChoisies.length > 1) ? 'CABINET' : '';
   const avecOrdre = nature.bancaire && !nature.especes;
   const ordre = ordreImpose || reglement.ordre;
 
@@ -393,12 +423,11 @@ export const GuichetEncaissement = ({
         date_encaissement: `${jour}-${mois}-${annee}`,
         montant_total: total,
       };
+      // Package : les polices cochées, chacune avec son montant ; le serveur contrôle qu'elles sont bien du package
+      const listeQuittances = choisies.map((l) => ({ numero_quittance: l.numeroQuittance, montant_encaissement: arrondi(selection[l.cle]) }));
       const res = packageChoisi
-        ? await (packageChoisi.minene ? mineneApi : oreoleApi).encaisser(packageChoisi.package.IdDevis, charge)
-        : await cashApi.collectPremium({
-          ...charge,
-          liste_quittance: choisies.map((l) => ({ numero_quittance: l.numeroQuittance, montant_encaissement: arrondi(selection[l.cle]) })),
-        });
+        ? await (packageChoisi.minene ? mineneApi : oreoleApi).encaisser(packageChoisi.package.IdDevis, { ...charge, liste_quittance: listeQuittances })
+        : await cashApi.collectPremium({ ...charge, liste_quittance: listeQuittances });
       const idEncaissement = res.data?.id_encaissement;
       const recu = { idEncaissement, commun: Boolean(packageChoisi) || choisies.length > 1 };
       setResultat({
@@ -430,6 +459,62 @@ export const GuichetEncaissement = ({
   };
 
   const resteClient = groupeChoisi ? groupeChoisi.lignes : [];
+
+  // Carte d'une quittance à cocher (quittance ordinaire ou police d'un package)
+  const carteQuittance = (l) => {
+    const cochee = selection[l.cle] !== undefined;
+    const erreur = erreurMontant(l);
+    const montant = selection[l.cle];
+    return (
+      <div key={l.cle} className={`guichet-quittance${cochee ? ' cochee' : ''}${erreur ? ' en-erreur' : ''}`}>
+        <label className="guichet-quittance-tete">
+          <input type="checkbox" checked={cochee} onChange={() => basculer(l)} />
+          <span className="guichet-quittance-ident">
+            <strong>Police {l.numeroPolice}</strong>
+            <span className="guichet-muet">Quittance {l.numeroQuittance}{l.policeCompagnie ? ` · police compagnie ${l.policeCompagnie}` : ''}</span>
+            <span>
+              {l.produit}{l.compagnie ? ` · ${l.compagnie}` : ''}
+              {libelleMouvement(l) ? ` · ${libelleMouvement(l)}` : ''}{periode(l) ? ` · ${periode(l)}` : ''}
+            </span>
+          </span>
+          <span className="guichet-quittance-chiffres">
+            <span className="guichet-muet">Prime {fcfa(l.prime)} F{l.encaisse > 0 ? ` · acomptes déjà versés ${fcfa(l.encaisse)} F` : ''}</span>
+            <strong>Reste dû {fcfa(l.reste)} F</strong>
+          </span>
+        </label>
+        {l.regleAujourdhui && (
+          <div className="guichet-alerte-ligne">
+            <AlertTriangle size={14} aria-hidden="true" />
+            Déjà réglé aujourd'hui : {fcfa(l.regleAujourdhui.Montant)} F{l.regleAujourdhui.Heure ? ` à ${l.regleAujourdhui.Heure}` : ''}{l.regleAujourdhui.Par ? ` par ${l.regleAujourdhui.Par}` : ''}
+          </div>
+        )}
+        {cochee && (
+          <div className="guichet-quittance-montant">
+            <div className="guichet-paiement" role="radiogroup" aria-label={`Paiement de la quittance ${l.numeroQuittance}`}>
+              <button type="button" role="radio" aria-checked={!acomptes[l.cle]} className={!acomptes[l.cle] ? 'choisi' : ''} onClick={() => choisirPaiement(l, false)}>
+                Totalité · {fcfa(l.reste)} F
+              </button>
+              <button type="button" role="radio" aria-checked={Boolean(acomptes[l.cle])} className={acomptes[l.cle] ? 'choisi' : ''} onClick={() => choisirPaiement(l, true)}>
+                Acompte
+              </button>
+            </div>
+            {acomptes[l.cle] && (
+              <>
+                <label htmlFor={`montant-${l.cle}`}>Montant de l’acompte</label>
+                <ChampMontant id={`montant-${l.cle}`} valeur={montant} libelle={`Montant de l’acompte sur la quittance ${l.numeroQuittance}`} invalide={Boolean(erreur)}
+                  autoFocus onChange={(v) => setSelection((s) => ({ ...s, [l.cle]: v }))} />
+              </>
+            )}
+            {erreur
+              ? <span className="guichet-erreur">{erreur}</span>
+              : acomptes[l.cle]
+                ? <span className="guichet-acompte">Reste après cet acompte : {fcfa(l.reste - montant)} F</span>
+                : <span className="guichet-solde"><Check size={13} /> Soldée</span>}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   /* ------------------------------------------------------------------ rendu */
   const resumeEtape = (n) => {
@@ -548,65 +633,24 @@ export const GuichetEncaissement = ({
             )}
           </div>
           <div className="guichet-quittances" role="group" aria-label="Quittances à encaisser du client">
-            {lignesClient.map((l) => {
-              const cochee = selection[l.cle] !== undefined;
-              const erreur = erreurMontant(l);
-              const montant = selection[l.cle];
+            {groupeChoisi.lignes.map((l) => {
+              if (!l.package) return carteQuittance(l);
+              const cochees = l.sousLignes.filter((x) => selection[x.cle] !== undefined).length;
               return (
-                <div key={l.cle} className={`guichet-quittance${cochee ? ' cochee' : ''}${erreur ? ' en-erreur' : ''}`}>
-                  <label className="guichet-quittance-tete">
-                    <input type="checkbox" checked={cochee} onChange={() => basculer(l)} />
-                    <span className="guichet-quittance-ident">
-                      <strong>Police {l.numeroPolice}</strong>
-                      <span className="guichet-muet">Quittance {l.numeroQuittance}{l.policeCompagnie ? ` · police compagnie ${l.policeCompagnie}` : ''}</span>
-                      <span>
-                        {l.package && <PackageCheck size={13} aria-hidden="true" />} {l.produit}{l.compagnie ? ` · ${l.compagnie}` : ''}
-                        {libelleMouvement(l) ? ` · ${libelleMouvement(l)}` : ''}{periode(l) ? ` · ${periode(l)}` : ''}
-                      </span>
+                <div key={l.cle} className={`guichet-package-groupe${cochees ? ' cochee' : ''}`} role="group" aria-label={`${l.produit} ${l.numeroPolice}`}>
+                  <label className="guichet-package-tete">
+                    {l.sousLignes.length > 1 && (
+                      <input type="checkbox" checked={cochees === l.sousLignes.length}
+                        ref={(el) => { if (el) el.indeterminate = cochees > 0 && cochees < l.sousLignes.length; }}
+                        onChange={() => basculerPackage(l)} aria-label={`Les ${l.sousLignes.length} polices du package`} />
+                    )}
+                    <span className="guichet-package-titre">
+                      <PackageCheck size={15} aria-hidden="true" /> <strong>{l.produit}</strong>
+                      <span className="guichet-muet">{l.sousLignes.length > 1 ? `Les ${l.sousLignes.length} polices` : '1 police restant due'}</span>
                     </span>
-                    <span className="guichet-quittance-chiffres">
-                      <span className="guichet-muet">Prime {fcfa(l.prime)} F{l.encaisse > 0 ? ` · acomptes déjà versés ${fcfa(l.encaisse)} F` : ''}</span>
-                      <strong>Reste dû {fcfa(l.reste)} F</strong>
-                    </span>
+                    <strong className="guichet-package-reste">Reste dû {fcfa(l.reste)} F</strong>
                   </label>
-                  {l.package && (
-                    <div className="guichet-package">
-                      {l.package.Quittances.map((q) => (
-                        <span key={q.NumeroQuittance}>{q.Produit} - {q.Compagnie} : {fcfa(q.Reste)} F</span>
-                      ))}
-                      <span className="guichet-muet">Se règle seul, en un règlement réparti entre ses polices.</span>
-                    </div>
-                  )}
-                  {l.regleAujourdhui && (
-                    <div className="guichet-alerte-ligne">
-                      <AlertTriangle size={14} aria-hidden="true" />
-                      Déjà réglé aujourd'hui : {fcfa(l.regleAujourdhui.Montant)} F{l.regleAujourdhui.Heure ? ` à ${l.regleAujourdhui.Heure}` : ''}{l.regleAujourdhui.Par ? ` par ${l.regleAujourdhui.Par}` : ''}
-                    </div>
-                  )}
-                  {cochee && (
-                    <div className="guichet-quittance-montant">
-                      <div className="guichet-paiement" role="radiogroup" aria-label={`Paiement de la quittance ${l.numeroQuittance}`}>
-                        <button type="button" role="radio" aria-checked={!acomptes[l.cle]} className={!acomptes[l.cle] ? 'choisi' : ''} onClick={() => choisirPaiement(l, false)}>
-                          Totalité · {fcfa(l.reste)} F
-                        </button>
-                        <button type="button" role="radio" aria-checked={Boolean(acomptes[l.cle])} className={acomptes[l.cle] ? 'choisi' : ''} onClick={() => choisirPaiement(l, true)}>
-                          Acompte
-                        </button>
-                      </div>
-                      {acomptes[l.cle] && (
-                        <>
-                          <label htmlFor={`montant-${l.cle}`}>Montant de l’acompte</label>
-                          <ChampMontant id={`montant-${l.cle}`} valeur={montant} libelle={`Montant de l’acompte sur la quittance ${l.numeroQuittance}`} invalide={Boolean(erreur)}
-                            autoFocus onChange={(v) => setSelection((s) => ({ ...s, [l.cle]: v }))} />
-                        </>
-                      )}
-                      {erreur
-                        ? <span className="guichet-erreur">{erreur}</span>
-                        : acomptes[l.cle]
-                          ? <span className="guichet-acompte">Reste après cet acompte : {fcfa(l.reste - montant)} F</span>
-                          : <span className="guichet-solde"><Check size={13} /> Soldée</span>}
-                    </div>
-                  )}
+                  <div className="guichet-package-polices">{l.sousLignes.map((x) => carteQuittance(x))}</div>
                 </div>
               );
             })}

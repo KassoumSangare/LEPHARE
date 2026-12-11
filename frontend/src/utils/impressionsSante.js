@@ -255,7 +255,7 @@ const pagesCp = (d) => {
   // Clause d'ajustement réglée : « de x à y : » comme sur cp_MINENE.pdf
   const lignesClause = r.clause.map(({ rapport, ajustement }) => [/^de\s/i.test(rapport) && !/:\s*$/.test(rapport) ? `${rapport} :` : rapport, ajustement]);
   const page3 = `
-    <p>- Les les Primes (cotisations) (P) représentent le montant total des primes nettes de taxes et de frais ; émises pendant la période du 1er janvier au 31 décembre de l’année de l'exercice N. Cet Ajustement est effectué sur les bases suivantes :</p>
+    <p>- Les Primes (cotisations) (P) représentent le montant total des primes nettes de taxes et de frais ; émises pendant la période du 1er janvier au 31 décembre de l’année de l'exercice N. Cet Ajustement est effectué sur les bases suivantes :</p>
     <table class="ajustement">
       <tr><td>Rapport S/P de :</td><td>Pourcentage d'ajustement</td></tr>
       ${lignesClause.map(([sp, ajustement]) => `<tr><td>${texte(sp)}</td><td>${texte(ajustement)}</td></tr>`).join('')}

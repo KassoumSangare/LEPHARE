@@ -180,9 +180,10 @@ class AnalyseMineneTests(SimpleTestCase):
         prestations = [*self.prestations, prestation(5, 3002, 30, 20000, mois=1)]
         etats = contrats(prestations, effet_p3=dt.date(2026, 2, 1), matricule_p3="3001")
         famille = next(f for f in analyser(prestations, etats)["Familles"] if f["Code"] == 30)
-        # Un mois couvert : 300 000 / 12 = 25 000 acquis, 10 000 dépensés depuis l'entrée
-        self.assertEqual((famille["Rembourse"], famille["DepensesContrat"], famille["PrimeAcquise"]), (30000, 10000, 25000))
-        self.assertAlmostEqual(famille["Taux"], 0.4)
+        # Deux mois de l'exercice (prime MINENE sans prorata, comptée depuis le 1er janvier) : 300 000 x 2/12 = 50 000 acquis, 10 000
+        # dépensés depuis l'entrée
+        self.assertEqual((famille["Rembourse"], famille["DepensesContrat"], famille["PrimeAcquise"]), (30000, 10000, 50000))
+        self.assertAlmostEqual(famille["Taux"], 0.2)
         self.assertEqual(famille["Situation"], "NORMALE")
         p3 = next(e for e in etats if e["Polices"][0]["Police"] == "P3")
         self.assertEqual((p3["Totaux"]["Anterieures"], p3["Totaux"]["Alertes"]), (D(20000), 0))

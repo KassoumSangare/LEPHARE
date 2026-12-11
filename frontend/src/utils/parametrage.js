@@ -344,10 +344,10 @@ export const ageRestreintGaranties = ({ idCompagnie, ageAns, codeCategorie }) =>
 export const formulesSante = () => etat.SanteFormules || FORMULES_SANTE_ORIGINE;
 export const formuleSante = (idOffre) => formulesSante().find((f) => Number(f.IdOffre) === Number(idOffre)) || null;
 
-// Clause d'ajustement d'origine (cp_MINENE.pdf), une tranche par ligne « rapport S/P | ajustement »
+// Clause d'ajustement d'origine (cp_MINENE.pdf), une tranche par ligne « rapport S/P | ajustement » ; 2026-12-11, demande de l'utilisateur :
+// ligne « à 50 % » retirée (la perte du tiers payant reste au seuil de sinistralité) et réduction de 10 % dès 0 % (51 % avant)
 const CLAUSE_AJUSTEMENT_ORIGINE = [
-  'à 50 % | Perte du bénéfice du tiers payant',
-  'de 51% à 65% | Réduction de 10%',
+  'de 0% à 65% | Réduction de 10%',
   'de 66% à 70% | Aucune modification',
   'de 71 à 80% | 15% de majoration',
   'de 81% à 90% | 20% de majoration',

@@ -1055,8 +1055,9 @@ def caisse(request):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def encaissement(request, iddevis):
-    """Règlement unique du package : mêmes champs et mêmes contrôles que la caisse, le serveur répartit le montant entre les quittances."""
-    from sante.oreole import ErreurOreole, ventiler_reglement
+    """Règlement du package : mêmes champs et mêmes contrôles que la caisse ; polices choisies au guichet (une, deux ou les trois), sinon
+    montant réparti entre toutes (sante.oreole.reglement_du_package)."""
+    from sante.oreole import ErreurOreole, reglement_du_package
 
     from .views import enregistrer_encaissement
 
@@ -1069,15 +1070,15 @@ def encaissement(request, iddevis):
             groupes = quittances_des_packages(cursor, iddevis, verrou=True)
             if not groupes:
                 raise ErreurMinene("Aucune quittance MINENE émise pour ce devis.")
-            quittances = groupes[0]["Quittances"]
-            # Un chèque à l'ordre d'une compagnie ne règle que ses quittances : refusé si le package réunit plusieurs compagnies
-            if len({q["IdCompagnie"] for q in quittances}) > 1:
+            liste, reglees = reglement_du_package(groupes[0]["Quittances"], request.data.get("liste_quittance"), montant)
+            # Un chèque à l'ordre d'une compagnie ne règle que ses quittances : refusé si les polices réglées relèvent de plusieurs compagnies
+            if len({q["IdCompagnie"] for q in reglees}) > 1:
                 cursor.execute("""SELECT LOWER(TRIM(libellemodepaiement)), UPPER(TRIM(COALESCE(abregereglement, ''))) FROM stdmodeencaissement
                                   WHERE idmodeencaissement = %s""", [int(request.data.get("mode_encaissement") or 0)])
                 libelle_mode, abrege_mode = cursor.fetchone() or ("", "")
                 if abrege_mode != "ESP" and (str(request.data.get("ordre_reglement") or "").strip().upper() == "COMPAGNIE" or libelle_mode == "a la compagnie"):
-                    raise ErreurMinene("Ce package MINENE réunit plusieurs compagnies : il se règle à l'ordre d'OREOLE, qui reverse la part de chacune.")
-            donnees = {**request.data, "montant_total": str(montant), "liste_quittance": ventiler_reglement(quittances, montant)}
+                    raise ErreurMinene("Les polices choisies relèvent de plusieurs compagnies : elles se règlent à l'ordre d'OREOLE, qui reverse la part de chacune.")
+            donnees = {**request.data, "montant_total": str(montant), "liste_quittance": liste}
             return enregistrer_encaissement(request.user, donnees)
     except (ErreurMinene, ErreurOreole) as erreur:
         return Response({"erreur": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)

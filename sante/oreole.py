@@ -1605,6 +1605,43 @@ def ventiler_reglement(quittances, montant):
     return [{"numero_quittance": numero, "montant_encaissement": str(part)} for (numero, _du), part in zip(dues, parts) if part > 0]
 
 
+def reglement_du_package(quittances, liste, montant):
+    """Quittances réglées et leur montant. Demande du 2026-12-11 : « pour les polices liées comme les 3 polices de MINENE et d'Oreole
+    Santé, à l'encaissement le système doit permettre de choisir la police qui sera encaissée et, ou encaisser les 3 polices ».
+    - liste (numero_quittance, montant_encaissement) envoyée par le guichet : polices choisies, chacune en totalité ou en acompte ;
+      chaque quittance doit appartenir au package, une seule fois, pour un montant positif au plus égal à son reste dû ; la somme est le
+      montant du règlement ;
+    - sans liste (ancien écran) : le montant est réparti sur toutes les polices du package (ventiler_reglement).
+    Renvoie (liste pour la caisse, quittances réglées)."""
+    if not liste:
+        ventilation = ventiler_reglement(quittances, montant)
+        reglees = {v["numero_quittance"] for v in ventilation}
+        return ventilation, [q for q in quittances if q["NumeroQuittance"] in reglees]
+    par_numero = {q["NumeroQuittance"]: q for q in quittances}
+    resultat, reglees = [], []
+    for ligne in liste:
+        numero = str((ligne or {}).get("numero_quittance") or "").strip()
+        q = par_numero.get(numero)
+        if q is None:
+            raise ErreurOreole(f"La quittance {numero or '(sans numéro)'} n'appartient pas à ce package.")
+        if any(r["numero_quittance"] == numero for r in resultat):
+            raise ErreurOreole(f"La quittance {numero} est choisie deux fois.")
+        try:
+            part = Decimal(str(ligne.get("montant_encaissement") or 0))
+        except InvalidOperation:
+            raise ErreurOreole(f"Montant illisible pour la quittance {numero}.") from None
+        if part <= 0:
+            raise ErreurOreole(f"Le montant de la quittance {numero} doit être supérieur à zéro.")
+        du = q["PrimeTtc"] - q["Encaisse"]
+        if part > du:
+            raise ErreurOreole(f"La quittance {numero} n'a que {_franc(du):,.0f} F à encaisser.".replace(",", " "))
+        resultat.append({"numero_quittance": numero, "montant_encaissement": str(part)})
+        reglees.append(q)
+    if abs(sum((Decimal(r["montant_encaissement"]) for r in resultat), ZERO) - montant) > Decimal("0.005"):
+        raise ErreurOreole("Le montant du règlement ne correspond pas au total des polices choisies.")
+    return resultat, reglees
+
+
 def packages_a_encaisser():
     """Packages dont il reste à encaisser, pour la caisse."""
     with connection.cursor() as cursor:
@@ -2278,7 +2315,8 @@ def caisse(request):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def encaissement(request, iddevis):
-    """Règlement unique du package : mêmes champs et mêmes contrôles que la caisse, le serveur répartit le montant entre les quittances."""
+    """Règlement du package : mêmes champs et mêmes contrôles que la caisse ; polices choisies au guichet (une, deux ou les trois), sinon
+    montant réparti entre toutes (reglement_du_package)."""
     from production.views import enregistrer_encaissement
 
     try:
@@ -2296,7 +2334,8 @@ def encaissement(request, iddevis):
             # Espèces : l'écran les envoie toujours à l'ordre de la compagnie, elles suivent le circuit de la réclamation
             if abrege_mode != "ESP" and (_texte(request.data.get("ordre_reglement")).upper() == "COMPAGNIE" or libelle_mode == "a la compagnie"):
                 raise ErreurOreole("Un package Oreole Santé se règle à l'ordre d'OREOLE : le cabinet reverse ensuite la part de chaque compagnie.")
-            donnees = {**request.data, "montant_total": str(montant), "liste_quittance": ventiler_reglement(groupes[0]["Quittances"], montant)}
+            liste, _reglees = reglement_du_package(groupes[0]["Quittances"], request.data.get("liste_quittance"), montant)
+            donnees = {**request.data, "montant_total": str(montant), "liste_quittance": liste}
             return enregistrer_encaissement(request.user, donnees)
     except ErreurOreole as erreur:
         return Response({"erreur": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)

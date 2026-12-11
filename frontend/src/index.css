@@ -5146,7 +5146,16 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .guichet-quittance-ident > span:last-child { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.25rem; }
 .guichet-quittance-chiffres { display: flex; flex-direction: column; align-items: flex-end; text-align: right; gap: 0.15rem; }
 .guichet-quittance-chiffres strong { color: var(--accent-rose); font-variant-numeric: tabular-nums; white-space: nowrap; }
-.guichet-package { display: flex; flex-direction: column; gap: 0.15rem; padding: 0 0.9rem 0.6rem 2.8rem; font-size: 0.8rem; color: var(--text-secondary); }
+/* package MINENE ou Oreole Santé : en-tête (toutes les polices) puis une carte par police restant due (demande du 2026-12-11) */
+.guichet-package-groupe { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.5rem; border-radius: var(--radius-lg);
+  border: 1px dashed var(--border-medium); background: color-mix(in srgb, var(--text-primary) 2%, transparent); transition: border-color 0.18s ease; }
+.guichet-package-groupe.cochee { border-color: var(--primary-500); }
+.guichet-package-tete { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.75rem; align-items: center; padding: 0.3rem 0.4rem; cursor: pointer; }
+.guichet-package-tete input[type="checkbox"] { width: 1.15rem; height: 1.15rem; accent-color: var(--primary-600); cursor: pointer; }
+.guichet-package-titre { display: inline-flex; flex-wrap: wrap; align-items: center; gap: 0.35rem 0.5rem; font-size: 0.88rem; color: var(--text-primary); }
+.guichet-package-titre svg { color: var(--primary-600); }
+.guichet-package-reste { grid-column: -2; color: var(--accent-rose); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.guichet-package-polices { display: flex; flex-direction: column; gap: 0.4rem; }
 .guichet-alerte-ligne { display: flex; align-items: center; gap: 0.4rem; margin: 0 0.9rem 0.6rem 2.8rem; padding: 0.35rem 0.6rem; border-radius: var(--radius-md);
   font-size: 0.8rem; font-weight: 600; color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 10%, transparent); }
 .guichet-quittance-montant { display: flex; align-items: center; flex-wrap: wrap; gap: 0.6rem 0.9rem; padding: 0.6rem 0.9rem 0.75rem 2.8rem;
@@ -5247,7 +5256,9 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
   .guichet-fleche { display: none; }
   .guichet-quittance-tete { grid-template-columns: auto minmax(0, 1fr); }
   .guichet-quittance-chiffres { grid-column: 2; align-items: flex-start; text-align: left; }
-  .guichet-package, .guichet-quittance-montant { padding-left: 0.9rem; }
+  .guichet-quittance-montant { padding-left: 0.9rem; }
+  .guichet-package-tete { grid-template-columns: auto minmax(0, 1fr); }
+  .guichet-package-reste { grid-column: 2; }
   .guichet-alerte-ligne { margin-left: 0.9rem; }
   .guichet-recap { grid-template-columns: 1fr; }
   .guichet-recap-details > div { grid-template-columns: 1fr; gap: 0; }

@@ -9,19 +9,22 @@ Règles des conditions particulières :
 - clause d'ajustement (2026-12-10 : « la majoration doit se faire selon cette CP ») : S/P de l'EXERCICE CIVIL N, comme la CP : S =
   dépenses de santé réglées aux prestataires (remboursements des relevés du gestionnaire) du 1er janvier N à l'arrêté (au plus tard le
   30 septembre), prolongées jusqu'au 31 décembre au rythme observé ; P = primes nettes de taxes et de frais émises (contrat et avenants) ;
-  d'où S/P = dépenses / (prime nette x mois couverts / 12). Une famille d'une police renouvelée, reprise ou transférée en cours d'année
-  compte depuis le 1er janvier (auparavant : depuis l'effet du renouvellement, ses soins de janvier à l'échéance étaient écartés) ; une
-  famille entrée en cours d'année (affaire nouvelle, incorporation) compte depuis son entrée ;
+  d'où S/P = dépenses / (prime nette x mois de l'exercice jusqu'à l'arrêté / 12). Toute famille compte depuis le 1er janvier, celle
+  d'une police renouvelée, reprise ou transférée en cours d'année (auparavant : depuis l'effet du renouvellement) comme celle entrée en
+  cours d'année (2026-12-11, classeurs finals d'OREOLE au 31/10/2026 : « =G/12*10 » pour les affaires nouvelles du 03/02 et du 21/04 ;
+  primes MINENE sans prorata, la prime émise est celle de l'exercice ; auparavant : depuis son entrée) ; ses soins d'avant son entrée
+  dans la police restent hors S/P ;
 - prime de la famille (2026-12-10 : « la majoration commence lorsque le rapport S/P est de 71 à 80 % », famille à 10 % de S/P dont la
   prime suivante était majorée) : une prime ne s'écarte de la prime de base de la formule que par les surprimes de la CP (âge, affection
   chronique) et par la clause d'ajustement. Affaire nouvelle : prime de l'état des cotisations (barème et surprimes), aucune clause n'a
   encore joué ; l'écart avec la prime émise n'est pas reporté sur les familles (police 069Y : 8 067 088 F émis pour 5 265 150 F au
   barème, soit 53 % de « majoration » sans fondement). Renouvellement, reprise, transfert : prime nette émise de la police répartie sur
   ses familles, qui porte l'ajustement de l'exercice précédent (classeur OREOLE de la Société de Pétrole et Dérivés) ;
-- taux d'ajustement provisoire : tranche de la clause (réglage sante.minene.clause_ajustement) pour le S/P arrondi à l'unité ; sous la
-  première tranche, aucun ajustement ; tranche sans taux (au-delà de 115 % : résiliation pour ordre de la police) : 0 % proposé ;
-- taux à titre commercial : par défaut celui de la clause pour le S/P du contrat (l'ajustement porte sur les primes de la police),
-  modifiable à l'écran et repris dans l'export ;
+- taux d'ajustement provisoire de chaque famille : tranche de la clause (réglage sante.minene.clause_ajustement) pour le S/P de LA
+  FAMILLE arrondi à l'unité (2026-12-11 : « S/P appliqué pour la famille pas pour toute la police vu que chaque famille a une
+  consommation différente » ; auparavant le S/P du contrat) ; sous la première tranche, aucun ajustement ; tranche sans taux (au-delà de
+  115 % : résiliation pour ordre de la police) : RESILIATION, 0 % appliqué ;
+- taux à titre commercial : saisi à l'écran pour une famille, il remplace son taux provisoire, et l'export le reprend ;
 - observations de chaque famille : seuil de la clause (« à 50 % » : perte du bénéfice du tiers payant, basculement en mode remboursement
   dès que le taux de sinistralité atteint 50 % ; à défaut de ligne dans la clause, réglage sante.minene.seuil_sinistralite), plafond
   annuel de la formule atteint, quotas d'alerte du barème (bons de prise en charge, frais pharmaceutiques, par bénéficiaire) ; au total,
@@ -89,10 +92,11 @@ HORS_CONTRAT = "Absente du contrat"
 TIERS_PAYANT = "Perte du bénéfice du tiers payant"
 ANTERIEURES = "Soins antérieurs à l'entrée dans la police"
 # Clause des conditions particulières MINENE (cp_MINENE.pdf, police 1186123263154C), valeur par défaut du réglage
-# sante.minene.clause_ajustement (migration configuration_api 0083)
+# sante.minene.clause_ajustement (migration configuration_api 0083) ; 2026-12-11, demande de l'utilisateur (« retire la ligne des 50 %, et
+# de 51 % à 65 % : réduction de 10 % c'est plutôt de 0 % à 65 % ») : sans la ligne « à 50 % » (la perte du tiers payant suit alors le
+# réglage sante.minene.seuil_sinistralite, comme le dit la CP), réduction de 10 % dès 0 % (migration production 0253)
 CLAUSE_DEFAUT = "\n".join([
-    "à 50 % | Perte du bénéfice du tiers payant",
-    "de 51% à 65% | Réduction de 10%",
+    "de 0% à 65% | Réduction de 10%",
     "de 66% à 70% | Aucune modification",
     "de 71 à 80% | 15% de majoration",
     "de 81% à 90% | 20% de majoration",
@@ -163,13 +167,20 @@ def lire_clause(texte):
     return lignes
 
 
+def avec_seuil(tranches, seuil=REGLES_DEFAUT["SeuilSinistralite"]):
+    """Tranches de la clause complétées, sans ligne de seuil, par la perte du tiers payant au seuil de sinistralité du barème (CP : « le
+    taux de sinistralité de l'assuré atteint le seuil de 50 % »)."""
+    if not any(t["Seuil"] for t in tranches):
+        tranches = [{"Min": Decimal(seuil), "Max": None, "Taux": None, "Libelle": TIERS_PAYANT, "Seuil": True}, *tranches]
+    return tranches
+
+
 def clause_en_vigueur():
     """Clause du réglage ; sans seuil, celui du barème (réglage sante.minene.seuil_sinistralite : fin du tiers payant)."""
     tranches = lire_clause(valeur_parametre("sante.minene.clause_ajustement", CLAUSE_DEFAUT) or CLAUSE_DEFAUT)
-    if not any(t["Seuil"] for t in tranches):
-        seuil = valeur_parametre("sante.minene.seuil_sinistralite", REGLES_DEFAUT["SeuilSinistralite"])
-        tranches.insert(0, {"Min": Decimal(seuil), "Max": None, "Taux": None, "Libelle": TIERS_PAYANT, "Seuil": True})
-    return tranches
+    if any(t["Seuil"] for t in tranches):
+        return tranches
+    return avec_seuil(tranches, valeur_parametre("sante.minene.seuil_sinistralite", REGLES_DEFAUT["SeuilSinistralite"]))
 
 
 def regles_en_vigueur():
@@ -209,33 +220,12 @@ def mesure_courte(libelle):
     return "RESILIATION" if "RESILIATION" in normaliser(libelle) else str(libelle)
 
 
-def texte_taux(tranche):
-    """Résultat de formule_clause : « -10% », « 15% », « 0% » sans tranche, RESILIATION pour une mesure sans taux."""
-    if tranche is None:
-        return "0%"
-    if tranche["Taux"] is None:
+def taux_provisoire(tranche):
+    """Taux d'ajustement provisoire d'une famille dans le classeur (fraction, comme le modèle SOAC) : 0 sans tranche, RESILIATION pour
+    une mesure sans taux."""
+    if tranche is not None and tranche["Taux"] is None:
         return mesure_courte(tranche["Libelle"])
-    return f"{format((tranche['Taux'] * CENT).normalize(), 'f')}%"
-
-
-def formule_clause(ref, tranches):
-    """Formule Excel du taux d'ajustement provisoire, construite sur les tranches de la clause (S/P arrondi à l'unité comme
-    tranche_clause) : =IF(ROUND(K4*100,0)<51,"0%",IF(ROUND(K4*100,0)<=65,"-10%",…,"RESILIATION"))."""
-    r = f"ROUND({ref}*100,0)"
-    bandes = sorted((t for t in tranches if not t.get("Seuil")), key=lambda t: (t["Min"] is not None, t["Min"] or 0))
-    conditions, precedent, fin = [], None, "0%"
-    for t in bandes:
-        if t["Min"] is not None and (precedent is None or t["Min"] > precedent + 1):
-            conditions.append((f"{r}<{t['Min']}", "0%"))
-        if t["Max"] is None:
-            fin = texte_taux(t)
-            break
-        conditions.append((f"{r}<={t['Max']}", texte_taux(t)))
-        precedent = t["Max"]
-    formule = '"{}"'.format(fin.replace('"', '""'))
-    for condition, valeur in reversed(conditions):
-        formule = 'IF({},"{}",{})'.format(condition, valeur.replace('"', '""'), formule)
-    return "=" + formule
+    return taux_tranche(tranche)
 
 
 def arrete_par_defaut(derniere_cloture, aujourdhui=None):
@@ -451,9 +441,8 @@ def construire(polices, familles, tarifs, prestations, arrete):
             base_formule = Decimal(principal["primebase"] or 0)
             t = tarifs.get(idadherent) or {"Base": base_formule, "Pathologie": ZERO, "Age": ZERO, "Nette": base_formule}
             entree = entree_famille(pol, principal.get("adhesion"))
-            debut = max(exercice, entree) if entree else exercice
             familles_police.append({
-                "Cle": f"{cle}-A{idadherent}", "IdAdherent": idadherent, "Police": pol["police"], "Debut": debut, "Entree": entree,
+                "Cle": f"{cle}-A{idadherent}", "IdAdherent": idadherent, "Police": pol["police"], "Debut": exercice, "Entree": entree,
                 "Code": codes.most_common(1)[0][0] if codes else None, "MatriculeLePhare": matricule_gestionnaire(principal["matricule"]),
                 "MatriculeReleve": None, "Nom": principal["nom"], "Prenoms": principal["prenoms"], "Sexe": principal["sexe"],
                 "Naissance": principal["naissance"], "Option": principal["option"] or "", "Beneficiaires": len(membres),
@@ -461,7 +450,7 @@ def construire(polices, familles, tarifs, prestations, arrete):
                 "PrimeCalculee": Decimal(t["Nette"]), "Accessoire": Decimal(principal["accessoire"] or 0), "TauxTaxe": pol["taux_taxe"],
                 "IA": pol["unitaire_ia"] if pol["choix"]["IA"] else ZERO, "RC": pol["unitaire_rc"] if pol["choix"]["RC"] else ZERO,
                 "Plafond": Decimal(principal["plafond"]) if principal.get("plafond") else None,
-                "Mois": mois_couverts(debut, arrete), "Depenses": ZERO, "Prestations": 0, "Anterieures": ZERO, "HorsContrat": False,
+                "Mois": mois_couverts(exercice, arrete), "Depenses": ZERO, "Prestations": 0, "Anterieures": ZERO, "HorsContrat": False,
                 "_beneficiaires": {},
             })
         repartir(familles_police, prime_de_reference(pol))
@@ -527,8 +516,9 @@ def observations(ligne, sp, tranches, regles):
 
 
 def appliquer(etat, tranches, taux=None, regles=None):
-    """S/P, tranche de la clause, taux à titre commercial (saisi par clé de famille, sinon celui de la clause pour le S/P du contrat),
-    primes de l'exercice suivant, observations et totaux de l'état."""
+    """S/P de chaque famille, sa tranche de la clause, taux retenu (TauxCommercial : celui de la tranche de la famille, sinon le taux à
+    titre commercial saisi pour sa clé, TauxSaisi), primes de l'exercice suivant, observations et totaux de l'état (S/P du contrat :
+    mesure de la police au-delà de 115 %)."""
     taux, regles = taux or {}, regles or REGLES_DEFAUT
     somme = lambda cle: sum((l[cle] for l in etat["Lignes"] if l[cle] is not None), ZERO)  # noqa: E731
     periode, depenses = somme("PrimeSantePeriode"), somme("Depenses")
@@ -537,22 +527,26 @@ def appliquer(etat, tranches, taux=None, regles=None):
     taux_contrat = taux_tranche(tranche_contrat)
     for l in etat["Lignes"]:
         if l["HorsContrat"]:
-            l.update({"SP": None, "Tranche": None, "TauxClause": None, "TauxCommercial": None, "Montant": None, "PrimeSuivante": None,
-                      "PrimeSanteSuivante": None, "TotalSuivant": None, "Observations": [HORS_CONTRAT]})
+            l.update({"PrimeTtcSante": None, "SP": None, "Tranche": None, "TauxClause": None, "TauxSaisi": None, "TauxCommercial": None,
+                      "Montant": None, "PrimeSuivante": None, "PrimeSanteSuivante": None, "TotalSuivant": None, "Observations": [HORS_CONTRAT]})
             continue
         sp = l["Depenses"] / l["PrimeSantePeriode"] if l["PrimeSantePeriode"] else None
         tranche = tranche_clause(sp, tranches)
         saisi = _taux_saisi(taux[l["Cle"]]) if l["Cle"] in taux else None
-        retenu = taux_contrat if saisi is None else saisi
+        # Chaque famille a sa consommation : son ajustement suit son propre S/P, pas celui de la police
+        retenu = taux_tranche(tranche) if saisi is None else saisi
         sante = _arrondi((_arrondi(l["Prime"] * (UN + retenu)) + l["Accessoire"]) * (UN + l["TauxTaxe"] / CENT))
+        # Majoration ou réduction sur la prime HT de l'année (prime de base + ajustement ou surprime), jamais sur la prime de base
         montant = (l["Prime"] * retenu).quantize(CENTIME, ROUND_HALF_UP)
-        l.update({"SP": sp, "Tranche": tranche, "TauxClause": taux_tranche(tranche), "TauxCommercial": retenu, "Montant": montant,
+        l.update({"PrimeTtcSante": _arrondi((_arrondi(l["Prime"]) + l["Accessoire"]) * (UN + l["TauxTaxe"] / CENT)),
+                  "SP": sp, "Tranche": tranche, "TauxClause": taux_tranche(tranche), "TauxSaisi": saisi, "TauxCommercial": retenu, "Montant": montant,
                   "PrimeSuivante": l["Prime"] + montant, "PrimeSanteSuivante": sante, "TotalSuivant": sante + l["IA"] + l["RC"],
                   "Observations": observations(l, sp, tranches, regles)})
     mesure = tranche_contrat["Libelle"] if tranche_contrat and tranche_contrat["Taux"] is None else None
     etat["Totaux"] = {
         "Familles": len(etat["Lignes"]), "Beneficiaires": sum(l["Beneficiaires"] or 0 for l in etat["Lignes"]), "PrimeBase": somme("PrimeBase"),
-        "Majoration": somme("Majoration"), "Prime": somme("Prime"), "PrimeSante": somme("PrimeSante"), "PrimeSantePeriode": periode,
+        "Majoration": somme("Majoration"), "Prime": somme("Prime"), "PrimeSante": somme("PrimeSante"), "PrimeTtcSante": somme("PrimeTtcSante"),
+        "PrimeSantePeriode": periode,
         "Depenses": depenses, "SP": sp_contrat, "Tranche": tranche_contrat, "TauxClause": taux_contrat, "Mesure": mesure,
         "Montant": somme("Montant"), "PrimeSuivante": somme("PrimeSuivante"), "PrimeSanteSuivante": somme("PrimeSanteSuivante"),
         "IA": somme("IA"), "RC": somme("RC"), "TotalSuivant": somme("TotalSuivant"),
@@ -736,13 +730,7 @@ def rapprochement(releves, etats, sans_contrat):
     return r
 
 
-# ------------------------------------------------------------------ export Excel au modèle des statistiques Oreole Santé
-def _hauteur(notes, largeur=30):
-    """Hauteur d'une ligne dont la cellule des observations porte ces mentions, une par ligne, à la largeur de la colonne."""
-    lignes = sum(max(1, -(-len(n) // int(largeur * 1.1))) for n in notes)
-    return max(22, 15 * lignes + 6)
-
-
+# ------------------------------------------------------------------ export Excel au format final d'OREOLE (modèle SOAC)
 def _resultats_ligne(l):
     """Résultats des formules d'une ligne de famille, calculés comme elles (fichier lu sans recalcul : mode protégé, aperçus)."""
     prime = _decimal(l["Prime"])
@@ -750,151 +738,104 @@ def _resultats_ligne(l):
     sp = _decimal(l["Depenses"]) / periode if periode > 0 else ZERO
     montant = prime * _decimal(l["TauxCommercial"])
     suivante = prime + montant
-    ttc = _arrondi((_arrondi(suivante) + _decimal(l["Accessoire"])) * (UN + _decimal(l["TauxTaxe"]) / CENT))
-    return {"prime": prime, "periode": periode, "sp": sp, "montant": montant, "suivante": suivante, "ttc": ttc,
-            "total": ttc + _decimal(l["IA"]) + _decimal(l["RC"])}
-
-
-def _formule_ttc(colonne_suivante, r, l):
     taxe = UN + _decimal(l["TauxTaxe"]) / CENT
-    return f"=ROUND((ROUND({colonne_suivante}{r},0)+{_nombre_formule(l['Accessoire'])})*{_nombre_formule(taxe)},0)"
+    return {"prime": prime, "ttc_an": _arrondi((_arrondi(prime) + _decimal(l["Accessoire"])) * taxe), "periode": periode, "sp": sp,
+            "montant": montant, "suivante": suivante, "ttc": _arrondi((_arrondi(suivante) + _decimal(l["Accessoire"])) * taxe)}
 
 
-def _feuille_societe(ws, etat, arrete, tranches, resultats=None):
-    an = etat["Debut"].year if etat["Debut"] else arrete.year
-    au, du = f"{arrete:%d/%m/%Y}", f"{etat['Debut']:%d-%m}" if etat["Debut"] else "01-01"
-    colonnes = [("N°", 6, None), ("ASSURES", 36, None), ("NBRE BENE", 9, None), ("OPTION", 13, None), ("PRIME DE BASE", 14, None),
-                ("MAJORATION OU SURPRIME", 14, None), (f"PRIME {an}", 14, None), ("PRIME SANTE", 14, None), (f"PRIME SANTE AU {au}", 15, None),
-                (f"DEPENSES AU {au}", 15, "depenses"), (f"S/P AU {au}", 11, "sp"), ("TAUX D'AJUSTEMENT PROVISOIRE A APPLIQUER", 15, "bareme"),
-                ("TAUX D'AJUSTEMENT PROVISOIRE APPLIQUER A TITRE COMMERCIAL", 17, "commercial"), ("MONTANT DE LA MAJORATION", 15, None),
-                ("PRIME TOTALE SANTE", 15, None), (f"PRIME TOTALE DE LA PERIODE DU {du} AU {au}", 17, None),
-                (f"DEPENSES TOTALES DE LA PERIODE DU {du} AU {au}", 17, None), ("S/P", 10, None), (f"PRIME {an + 1}", 14, "assure"),
-                (f"PRIME MINENE SANTE TTC {an + 1}", 15, "assure"), ("PRIME INDIVIDUELLE ACCIDENTS", 14, None), ("PRIME RC CHEF DE FAMILLE", 14, None),
-                (f"PRIME MINENE {an + 1}", 15, "assure"), ("OBSERVATIONS", 30, None)]
-    _mise_en_page(ws, colonnes, f"ETAT DETAILLE DES CONSOMMATIONS AU {au} P/C {etat['Nom']}", len(colonnes))
-    premiere = 4
-    lignes = etat["Lignes"] or [None]
-    total = premiere + len(lignes)
-    options = {l["Option"] for l in etat["Lignes"] if not l["HorsContrat"]}
-    # Option commune à toutes les familles : une cellule fusionnée, comme les classeurs d'OREOLE
-    option_fusionnee = len(options) == 1 and len(lignes) > 1 and not any(l["HorsContrat"] for l in etat["Lignes"])
-    somme = defaultdict(lambda: ZERO)  # résultats des totaux (SUM) par colonne
-    for n, l in enumerate(lignes, 1):
-        r = premiere + n - 1
-        ws.row_dimensions[r].height = 22
-        if l is None:
-            for colonne in range(1, len(colonnes) + 1):
-                if colonne not in range(15, 19):
-                    _ecrire(ws, r, colonne, None)
-            continue
-        _ecrire(ws, r, 1, n)
-        _ecrire(ws, r, 2, l["Assure"], fond="assure")
-        _ecrire(ws, r, 3, l["Beneficiaires"])
-        somme[3] += _decimal(l["Beneficiaires"])
-        somme[10] += _decimal(l["Depenses"])
-        if not option_fusionnee:
-            _ecrire(ws, r, 4, l["Option"] or None)
-        ws.row_dimensions[r].height = _hauteur(l["Observations"])
-        if l["HorsContrat"]:
-            for colonne in (5, 6, 7, 8, 9, 11, 12, 13, 14, 19, 20, 21, 22, 23):
-                _ecrire(ws, r, colonne, None, MONTANT)
-            _ecrire(ws, r, 10, l["Depenses"], MONTANT)
-            _ecrire(ws, r, 24, "\n".join(l["Observations"]))
-            continue
-        x = _resultats_ligne(l)
-        for colonne, valeur in ((5, l["PrimeBase"]), (6, l["Majoration"]), (7, x["prime"]), (8, x["prime"]), (9, x["periode"]), (14, x["montant"]),
-                                (19, x["suivante"]), (20, x["ttc"]), (21, l["IA"]), (22, l["RC"]), (23, x["total"])):
-            somme[colonne] += _decimal(valeur)
-        _ecrire(ws, r, 5, l["PrimeBase"], MONTANT)
-        _ecrire(ws, r, 6, l["Majoration"], MONTANT)
-        _ecrire_formule(resultats, ws, r, 7, f"=E{r}+F{r}", x["prime"], MONTANT)
-        _ecrire_formule(resultats, ws, r, 8, f"=G{r}", x["prime"], MONTANT)
-        _ecrire_formule(resultats, ws, r, 9, f"=H{r}/12*{_nombre_formule(l['Mois'])}", x["periode"], MONTANT)
-        _ecrire(ws, r, 10, l["Depenses"], MONTANT)
-        _ecrire_formule(resultats, ws, r, 11, f"=IF(I{r}>0,J{r}/I{r},0)", x["sp"], POURCENT)
-        _ecrire_formule(resultats, ws, r, 12, formule_clause(f"K{r}", tranches), texte_taux(tranche_clause(x["sp"], tranches)))
-        _ecrire(ws, r, 13, l["TauxCommercial"], _taux_format(l["TauxCommercial"]))
-        _ecrire_formule(resultats, ws, r, 14, f"=G{r}*M{r}", x["montant"], MONTANT)
-        _ecrire_formule(resultats, ws, r, 19, f"=G{r}+N{r}", x["suivante"], MONTANT, fond="assure")
-        _ecrire_formule(resultats, ws, r, 20, _formule_ttc("S", r, l), x["ttc"], MONTANT, fond="assure")
-        _ecrire(ws, r, 21, l["IA"], MONTANT)
-        _ecrire(ws, r, 22, l["RC"], MONTANT)
-        _ecrire_formule(resultats, ws, r, 23, f"=SUM(T{r}:V{r})", x["total"], MONTANT, fond="assure")
-        _ecrire(ws, r, 24, "\n".join(l["Observations"]) or None)
-    derniere = total - 1
-    sp_total = somme[10] / somme[9] if somme[9] > 0 else ZERO
-    if option_fusionnee:
-        _fusionner(ws, premiere, 4, derniere, 4, next(iter(options)) or None)
-    for colonne, formule, resultat, format_ in ((15, f"=H{total}", somme[8], MONTANT), (16, f"=I{total}", somme[9], MONTANT),
-                                                (17, f"=J{total}", somme[10], MONTANT),
-                                                (18, f"=IF(P{premiere}>0,Q{premiere}/P{premiere},0)", sp_total, POURCENT)):
-        _fusionner(ws, premiere, colonne, derniere, colonne, formule, format_)
-        if resultats is not None:
-            resultats.noter(ws.cell(premiere, colonne), resultat)
-    _fusionner(ws, total, 1, total, 2, "TOTAL")
-    ws.row_dimensions[total].height = _hauteur([etat["Totaux"]["Mesure"]] if etat["Totaux"]["Mesure"] else [])
-    _ecrire_formule(resultats, ws, total, 3, f"=SUM(C{premiere}:C{derniere})", somme[3])
-    _ecrire(ws, total, 4, None)
-    for colonne in (5, 6, 7, 8, 9, 10, 14, 19, 20, 21, 22, 23):
-        lettre = get_column_letter(colonne)
-        _ecrire_formule(resultats, ws, total, colonne, f"=SUM({lettre}{premiere}:{lettre}{derniere})", somme[colonne], MONTANT)
-    _ecrire_formule(resultats, ws, total, 11, f"=IF(I{total}>0,J{total}/I{total},0)", sp_total, POURCENT)
-    # Taux de la clause pour le S/P du contrat : l'ajustement porte sur les primes de la police
-    _ecrire_formule(resultats, ws, total, 12, formule_clause(f"K{total}", tranches), texte_taux(tranche_clause(sp_total, tranches)))
-    _ecrire(ws, total, 13, None)
-    _ecrire_formule(resultats, ws, total, 15, f"=H{total}", somme[8], MONTANT)
-    _ecrire_formule(resultats, ws, total, 16, f"=I{total}", somme[9], MONTANT)
-    _ecrire_formule(resultats, ws, total, 17, f"=J{total}", somme[10], MONTANT)
-    _ecrire_formule(resultats, ws, total, 18, f"=IF(P{total}>0,Q{total}/P{total},0)", sp_total, POURCENT)
-    _ecrire(ws, total, 24, etat["Totaux"]["Mesure"])
+def _formule_ttc(colonne, r, l):
+    taxe = UN + _decimal(l["TauxTaxe"]) / CENT
+    return f"=ROUND((ROUND({colonne}{r},0)+{_nombre_formule(l['Accessoire'])})*{_nombre_formule(taxe)},0)"
 
 
-def _feuille_particulier(ws, etat, arrete, tranches, resultats=None):
+# Format final du fichier (2026-12-11) : classeur d'OREOLE « STATISTIQUES MINENE SANTE AU 31-10-2026 SOAC », colonnes A à P, une ligne
+# par famille puis le total. Prime HT de l'année = prime de base + ajustement ou surprime ; L = taux provisoire de la tranche du S/P de
+# la famille ; M = taux à titre commercial saisi (0 % sans saisie, comme le modèle) ; N = majoration ou réduction sur la prime HT (règle
+# de l'utilisateur du 2026-12-11), au taux de L, ou de M s'il est saisi ; O et P = primes HT et TTC santé de l'exercice suivant. Ni bloc
+# de période, ni IA, RC, total MINENE, ni observations (restés à l'écran). Même feuille pour un particulier (titre « / » au lieu de « P/C »).
+HAUTEUR_ENTETE, HAUTEUR_LIGNE, HAUTEUR_TOTAL = 108.75, 51, 36.75
+SOMMES = (5, 6, 7, 8, 9, 10, 14, 15, 16)  # colonnes totalisées : E à J, N à P
+VERTES = (2, 15, 16)  # ASSURES et primes de l'exercice suivant, sur fond vert
+
+
+def _colonnes(an, au):
+    return [("N°", 6, None), ("ASSURES", 36, None), ("NBRE BENE", 9, None), ("OPTION", 13, None), ("PRIME DE BASE", 14, None),
+            ("AJUSTEMENT OU SURPRIME", 24, None), (f"PRIME HT SANTE {an}", 14, None), (f"PRIME TTC SANTE {an}", 13, None),
+            (f"PRIME SANTE AU {au}", 15, None), (f"DEPENSES AU {au}", 13, "depenses"), (f"S/P AU {au}", 11, "sp"),
+            ("TAUX D'AJUSTEMENT PROVISOIRE A APPLIQUER", 15, "bareme"),
+            ("TAUX D'AJUSTEMENT PROVISOIRE APPLIQUER A TITRE COMMERCIAL", 17, "commercial"), ("MONTANT DE LA MAJORATION / REDUCTION", 15, None),
+            (f"PRIME HT SANTE {an + 1}", 14, "assure"), (f"PRIME SANTE TTC {an + 1}", 15, "assure")]
+
+
+def _ligne_vide(ws, r, valeurs):
+    """Ligne sans prime (famille du gestionnaire absente du contrat, état sans famille) : valeurs {colonne: valeur}, le reste vide."""
+    for colonne in range(1, 17):
+        _ecrire(ws, r, colonne, valeurs.get(colonne), MONTANT if colonne >= 5 else None, "assure" if colonne in VERTES else None)
+
+
+def _ligne_famille(ws, r, n, l, resultats):
+    x = _resultats_ligne(l)
+    provisoire = taux_provisoire(l["Tranche"])
+    commercial = ZERO if l["TauxSaisi"] is None else l["TauxSaisi"]
+    # N : taux de la tranche de la famille (L), sauf taux à titre commercial saisi ou résiliation (M)
+    retenu = "L" if l["TauxSaisi"] is None and not isinstance(provisoire, str) else "M"
+    _ecrire(ws, r, 1, n)
+    _ecrire(ws, r, 2, l["Assure"], fond="assure")
+    _ecrire(ws, r, 3, l["Beneficiaires"])
+    _ecrire(ws, r, 4, l["Option"] or None)
+    _ecrire(ws, r, 5, l["PrimeBase"], MONTANT)
+    _ecrire(ws, r, 6, l["Majoration"], MONTANT)
+    _ecrire_formule(resultats, ws, r, 7, f"=E{r}+F{r}", x["prime"], MONTANT)
+    _ecrire_formule(resultats, ws, r, 8, _formule_ttc("G", r, l), x["ttc_an"], MONTANT)
+    _ecrire_formule(resultats, ws, r, 9, f"=G{r}/12*{_nombre_formule(l['Mois'])}", x["periode"], MONTANT)
+    _ecrire(ws, r, 10, l["Depenses"], MONTANT)
+    _ecrire_formule(resultats, ws, r, 11, f"=IF(I{r}>0,J{r}/I{r},0)", x["sp"], POURCENT)
+    _ecrire(ws, r, 12, provisoire, None if isinstance(provisoire, str) else _taux_format(provisoire))
+    _ecrire(ws, r, 13, commercial, _taux_format(commercial))
+    _ecrire_formule(resultats, ws, r, 14, f"=G{r}*{retenu}{r}", x["montant"], MONTANT)
+    _ecrire_formule(resultats, ws, r, 15, f"=G{r}+N{r}", x["suivante"], MONTANT, fond="assure")
+    _ecrire_formule(resultats, ws, r, 16, _formule_ttc("O", r, l), x["ttc"], MONTANT, fond="assure")
+    return {5: l["PrimeBase"], 6: l["Majoration"], 7: x["prime"], 8: x["ttc_an"], 9: x["periode"], 14: x["montant"], 15: x["suivante"],
+            16: x["ttc"]}
+
+
+def _feuille(ws, etat, arrete, resultats=None):
+    """Feuille d'un souscripteur au format final : familles du gestionnaire absentes du contrat avec leurs seules dépenses (entreprise),
+    écartées pour un particulier."""
+    societe = etat["Nature"] != PARTICULIER
     an = etat["Debut"].year if etat["Debut"] else arrete.year
     au = f"{arrete:%d/%m/%Y}"
-    colonnes = [("N°", 6, None), ("ASSURES", 36, None), ("NBRE BENE", 10, None), ("OPTION", 13, None), (f"PRIME {an}", 15, None),
-                ("PRIME SANTE", 15, None), (f"PRIME SANTE AU {au}", 15, None), (f"DEPENSES AU {au}", 15, "depenses"), (f"S/P AU {au}", 12, "sp"),
-                ("TAUX D'AJUSTEMENT PROVISOIRE A APPLIQUER", 15, "bareme"), ("TAUX D'AJUSTEMENT PROVISOIRE APPLIQUER A TITRE COMMERCIAL", 17, "commercial"),
-                ("MONTANT DE LA MAJORATION", 15, None), (f"PRIME  {an + 1}", 15, "assure"), (f"PRIME MINENE SANTE TTC {an + 1}", 15, "assure"),
-                ("PRIME INDIVIDUELLE ACCIDENTS", 14, None), ("PRIME RC CHEF DE FAMILLE", 14, None), (f"PRIME MINENE {an + 1}", 15, "assure"),
-                ("OBSERVATIONS", 30, None)]
-    _mise_en_page(ws, colonnes, f"ETAT DETAILLE DES CONSOMMATIONS AU {au} / {etat['Nom']}", len(colonnes))
+    colonnes = _colonnes(an, au)
+    _mise_en_page(ws, colonnes, f"ETAT DETAILLE DES CONSOMMATIONS AU {au} {'P/C' if societe else '/'} {etat['Nom']}", len(colonnes))
+    ws.row_dimensions[3].height = HAUTEUR_ENTETE
     premiere = 4
-    lignes = [l for l in etat["Lignes"] if not l["HorsContrat"]]
+    lignes = [l for l in etat["Lignes"] if societe or not l["HorsContrat"]]
     somme = defaultdict(lambda: ZERO)  # résultats des totaux (SUM) par colonne
-    for n, l in enumerate(lignes, 1):
+    for n, l in enumerate(lignes or [None], 1):
         r = premiere + n - 1
-        ws.row_dimensions[r].height = _hauteur(l["Observations"])
-        x = _resultats_ligne(l)
-        for colonne, valeur in ((5, x["prime"]), (6, x["prime"]), (7, x["periode"]), (8, l["Depenses"]), (12, x["montant"]), (13, x["suivante"]),
-                                (14, x["ttc"]), (15, l["IA"]), (16, l["RC"]), (17, x["total"])):
+        ws.row_dimensions[r].height = HAUTEUR_LIGNE
+        if l is None:
+            _ligne_vide(ws, r, {})
+            continue
+        somme[3] += _decimal(l["Beneficiaires"])
+        somme[10] += _decimal(l["Depenses"])
+        if l["HorsContrat"]:
+            _ligne_vide(ws, r, {1: n, 2: l["Assure"], 3: l["Beneficiaires"], 10: l["Depenses"]})
+            continue
+        for colonne, valeur in _ligne_famille(ws, r, n, l, resultats).items():
             somme[colonne] += _decimal(valeur)
-        valeurs = [(n, None, None), (l["Assure"], None, "assure"), (l["Beneficiaires"], None, None), (l["Option"] or None, None, None),
-                   (l["Prime"], MONTANT, None), ((f"=E{r}", x["prime"]), MONTANT, None),
-                   ((f"=F{r}/12*{_nombre_formule(l['Mois'])}", x["periode"]), MONTANT, None), (l["Depenses"], MONTANT, None),
-                   ((f"=IF(G{r}>0,H{r}/G{r},0)", x["sp"]), POURCENT, None),
-                   ((formule_clause(f"I{r}", tranches), texte_taux(tranche_clause(x["sp"], tranches))), None, None),
-                   (l["TauxCommercial"], _taux_format(l["TauxCommercial"]), None), ((f"=E{r}*K{r}", x["montant"]), MONTANT, None),
-                   ((f"=E{r}+L{r}", x["suivante"]), MONTANT, "assure"), ((_formule_ttc("M", r, l), x["ttc"]), MONTANT, "assure"),
-                   (l["IA"], MONTANT, None), (l["RC"], MONTANT, None), ((f"=SUM(N{r}:P{r})", x["total"]), MONTANT, "assure"),
-                   ("\n".join(l["Observations"]) or None, None, None)]
-        for colonne, (valeur, format_, fond) in enumerate(valeurs, 1):
-            if isinstance(valeur, tuple):
-                _ecrire_formule(resultats, ws, r, colonne, valeur[0], valeur[1], format_, fond)
-            else:
-                _ecrire(ws, r, colonne, valeur, format_, fond)
     total = premiere + max(len(lignes), 1)
     derniere = total - 1
-    sp_total = somme[8] / somme[7] if somme[7] > 0 else ZERO
-    _fusionner(ws, total, 1, total, 4, "TOTAL")
-    ws.row_dimensions[total].height = _hauteur([etat["Totaux"]["Mesure"]] if etat["Totaux"]["Mesure"] else [])
-    for colonne in (5, 6, 7, 8, 12, 13, 14, 15, 16, 17):
+    ws.row_dimensions[total].height = HAUTEUR_TOTAL
+    _fusionner(ws, total, 1, total, 2, "TOTAL")
+    _ecrire_formule(resultats, ws, total, 3, f"=SUM(C{premiere}:C{derniere})", somme[3])
+    for colonne in (4, 12, 13):
+        _ecrire(ws, total, colonne, None)
+    for colonne in SOMMES:
         lettre = get_column_letter(colonne)
         _ecrire_formule(resultats, ws, total, colonne, f"=SUM({lettre}{premiere}:{lettre}{derniere})", somme[colonne], MONTANT)
-    _ecrire_formule(resultats, ws, total, 9, f"=IF(G{total}>0,H{total}/G{total},0)", sp_total, POURCENT)
-    _ecrire_formule(resultats, ws, total, 10, formule_clause(f"I{total}", tranches), texte_taux(tranche_clause(sp_total, tranches)))
-    _ecrire(ws, total, 11, None)
-    _ecrire(ws, total, 18, etat["Totaux"]["Mesure"])
+    sp_total = somme[10] / somme[9] if somme[9] > 0 else ZERO
+    _ecrire_formule(resultats, ws, total, 11, f"=IF(I{total}>0,J{total}/I{total},0)", sp_total, POURCENT)
 
 
 def nom_fichier(arrete, etats):
@@ -927,7 +868,7 @@ def exporter(donnees):
     for e in choisis:
         appliquer(e, tranches, taux, regles)
         ws = classeur.create_sheet(_nom_feuille(e["Nom"], pris))
-        (_feuille_particulier if e["Nature"] == PARTICULIER else _feuille_societe)(ws, e, arrete, tranches, resultats)
+        _feuille(ws, e, arrete, resultats)
     classeur.calculation.fullCalcOnLoad = True
     flux = io.BytesIO()
     classeur.save(flux)

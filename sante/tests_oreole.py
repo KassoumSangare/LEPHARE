@@ -3,7 +3,7 @@ from decimal import Decimal as D
 
 from django.test import SimpleTestCase
 
-from sante.oreole import ErreurOreole, taux_age, tarifer_adherent, ventiler_reglement
+from sante.oreole import ErreurOreole, reglement_du_package, taux_age, tarifer_adherent, ventiler_reglement
 
 REGLES = {"SurprimeAffection": D(30), "Age1Debut": 60, "Age1Taux": D(25), "Age2Debut": 66, "Age2Taux": D(50), "Carte": D(3000)}
 OFFRE_436 = {"cotisation": D(436800), "primeht": D(123333), "accessoires": D(10000), "partia": D(6000), "partafa": D(7500), "enfantsupplementaire": D(35000)}
@@ -312,6 +312,47 @@ class ReglementCommun(SimpleTestCase):
             ventiler_reglement(self.QUITTANCES, D(436801))
         with self.assertRaises(ErreurOreole):
             ventiler_reglement(self.QUITTANCES, D(0))
+
+
+class PolicesChoisies(SimpleTestCase):
+    """Demande du 2026-12-11 : choisir au guichet la ou les polices du package à encaisser (MINENE, Oreole Santé)."""
+    QUITTANCES = ReglementCommun.QUITTANCES
+
+    @staticmethod
+    def _choix(*paires):
+        return [{"numero_quittance": n, "montant_encaissement": str(m)} for n, m in paires]
+
+    def test_une_police_seule(self):
+        liste, reglees = reglement_du_package(self.QUITTANCES, self._choix(("I", 6000)), D(6000))
+        self.assertEqual((ReglementCommun._parts(liste), [q["NumeroQuittance"] for q in reglees]), ({"I": D(6000)}, ["I"]))
+
+    def test_deux_polices_dont_un_acompte(self):
+        liste, reglees = reglement_du_package(self.QUITTANCES, self._choix(("S", 100000), ("A", 7500)), D(107500))
+        self.assertEqual(ReglementCommun._parts(liste), {"S": D(100000), "A": D(7500)})
+        self.assertEqual([q["NumeroQuittance"] for q in reglees], ["S", "A"])
+
+    def test_les_trois_polices(self):
+        liste, _reglees = reglement_du_package(self.QUITTANCES, self._choix(("S", 423300), ("I", 6000), ("A", 7500)), D(436800))
+        self.assertEqual(ReglementCommun._parts(liste), {"S": D(423300), "I": D(6000), "A": D(7500)})
+
+    def test_sans_choix_le_montant_est_reparti_sur_toutes(self):
+        liste, reglees = reglement_du_package(self.QUITTANCES, None, D(436800))
+        self.assertEqual((ReglementCommun._parts(liste), len(reglees)), ({"S": D(423300), "I": D(6000), "A": D(7500)}, 3))
+
+    def test_choix_refuses(self):
+        refus = [
+            (self._choix(("X", 100)), D(100)),                       # quittance hors du package
+            (self._choix(("I", 3000), ("I", 3000)), D(6000)),         # même police deux fois
+            (self._choix(("I", 6001)), D(6001)),                      # au-delà du reste dû
+            (self._choix(("I", 0)), D(0)),                            # montant nul
+            (self._choix(("I", 6000)), D(13500)),                     # total différent du règlement
+        ]
+        for liste, montant in refus:
+            with self.subTest(liste=liste), self.assertRaises(ErreurOreole):
+                reglement_du_package(self.QUITTANCES, liste, montant)
+        deja = [{**self.QUITTANCES[0]}, {**self.QUITTANCES[1], "Encaisse": D(6000)}, self.QUITTANCES[2]]
+        with self.assertRaises(ErreurOreole):
+            reglement_du_package(deja, self._choix(("I", 1)), D(1))
 
 
 class ProvisionOreole(SimpleTestCase):

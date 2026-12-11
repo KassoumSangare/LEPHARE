@@ -121,7 +121,7 @@ const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExp
   const { lignes, totaux } = calcul;
   const modifie = etat.Lignes.some((l) => saisies[l.Cle] !== undefined);
   const plusieursPolices = etat.Polices.length > 1;
-  const colonnes = societe ? 19 : 17;
+  const colonnes = societe ? 20 : 18;
   const moisEtat = Math.max(0, ...lignes.map((l) => Number(l.Mois) || 0));
   return (
     <section className="glass-panel cs-carte">
@@ -149,7 +149,7 @@ const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExp
         <Tuile libelle={`Prime de la période du ${du} au ${au}`} valeur={francs(totaux.PrimeSantePeriode)} />
         <Tuile libelle="Dépenses totales de la période" valeur={francs(totaux.Depenses)} />
         <Tuile libelle="S/P du contrat" valeur={<SP valeur={totaux.SP} tranche={totaux.Tranche} />}
-          detail={totaux.SP === null ? null : totaux.Mesure || `clause : ${texteTranche(totaux.Tranche)}`} />
+          detail={totaux.SP === null ? null : totaux.Mesure} />
         <Tuile libelle={`Prime MINENE ${an + 1}`} valeur={francs(totaux.TotalSuivant)}
           detail={`santé ${francs(totaux.PrimeSanteSuivante)}, IA et RC ${francs((totaux.IA || 0) + (totaux.RC || 0))}`} />
       </div>
@@ -159,11 +159,11 @@ const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExp
           <thead>
             <tr>
               <th className="cs-st-num">N°</th><th className="cs-st-nom">Assurés</th><th className="cs-nombre">Bénéf.</th><th>Option</th>
-              {societe && <><th className="cs-nombre">Prime de base</th><th className="cs-nombre">Majoration ou surprime</th></>}
-              <th className="cs-nombre">{`Prime ${an}`}</th>
+              {societe && <><th className="cs-nombre">Prime de base</th><th className="cs-nombre">Ajustement ou surprime</th></>}
+              <th className="cs-nombre">{`Prime HT ${an}`}</th><th className="cs-nombre">{`Prime TTC santé ${an}`}</th>
               <th className="cs-nombre">{`Prime santé au ${au}`}</th><th className="cs-nombre">{`Dépenses au ${au}`}</th>
               <th className="cs-nombre">{`S/P au ${au}`}</th><th className="cs-nombre">Taux provisoire à appliquer</th>
-              <th className="cs-nombre">Taux à titre commercial</th><th className="cs-nombre">Montant de la majoration</th>
+              <th className="cs-nombre">Taux à titre commercial</th><th className="cs-nombre">Montant de la majoration / réduction</th>
               <th className="cs-nombre">{`Prime ${an + 1}`}</th><th className="cs-nombre">{`Prime MINENE santé TTC ${an + 1}`}</th>
               <th className="cs-nombre">Prime individuelle accidents</th><th className="cs-nombre">Prime RC chef de famille</th>
               <th className="cs-nombre">{`Prime MINENE ${an + 1}`}</th><th>Observations</th>
@@ -183,6 +183,7 @@ const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExp
                 <td>{l.Option || '-'}</td>
                 {societe && <><td className="cs-nombre">{francs(l.PrimeBase)}</td><td className="cs-nombre">{francs(l.Majoration)}</td></>}
                 <td className="cs-nombre">{francs(l.Prime)}</td>
+                <td className="cs-nombre">{francs(l.PrimeTtcSante)}</td>
                 <td className="cs-nombre">
                   {francs(l.PrimeSantePeriode)}
                   {l.Mois !== null && l.Mois < moisEtat && <span className="cs-sous-texte">{`${String(l.Mois).replace('.', ',')} mois`}</span>}
@@ -207,10 +208,10 @@ const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExp
               <td className="cs-st-num" /><td className="cs-st-nom">TOTAL</td>
               <td className="cs-nombre">{entier(totaux.Beneficiaires)}</td><td />
               {societe && <><td className="cs-nombre">{francs(totaux.PrimeBase)}</td><td className="cs-nombre">{francs(totaux.Majoration)}</td></>}
-              <td className="cs-nombre">{francs(totaux.Prime)}</td>
+              <td className="cs-nombre">{francs(totaux.Prime)}</td><td className="cs-nombre">{francs(totaux.PrimeTtcSante)}</td>
               <td className="cs-nombre">{francs(totaux.PrimeSantePeriode)}</td><td className="cs-nombre">{francs(totaux.Depenses)}</td>
               <td className="cs-nombre"><SP valeur={totaux.SP} tranche={totaux.Tranche} /></td>
-              <td className="cs-nombre">{totaux.SP === null ? '-' : texteTranche(totaux.Tranche)}</td><td />
+              <td /><td />
               <td className="cs-nombre">{francs(totaux.Montant)}</td><td className="cs-nombre">{francs(totaux.PrimeSuivante)}</td>
               <td className="cs-nombre">{francs(totaux.PrimeSanteSuivante)}</td><td className="cs-nombre">{francs(totaux.IA)}</td>
               <td className="cs-nombre">{francs(totaux.RC)}</td><td className="cs-nombre">{francs(totaux.TotalSuivant)}</td>
@@ -350,7 +351,7 @@ export const StatistiquesMinene = () => {
             <Tuile libelle="Prime santé de la période" valeur={francs(periode)} detail={`prime nette annuelle ${francs(somme('PrimeSante'))}`} />
             <Tuile libelle="Dépenses de la période" valeur={francs(depenses)}
               detail={anterieures ? `hors ${francs(anterieures)} de soins antérieurs à l'entrée des familles` : null} />
-            <Tuile libelle="S/P" valeur={<SP valeur={spGlobal} tranche={trancheGlobale} />} detail={spGlobal === null ? null : `clause : ${texteTranche(trancheGlobale)}`} />
+            <Tuile libelle="S/P" valeur={<SP valeur={spGlobal} tranche={trancheGlobale} />} />
             <Tuile libelle={`Primes MINENE ${anSuivant}`} valeur={francs(somme('TotalSuivant'))}
               detail={`santé ${francs(somme('PrimeSanteSuivante'))}, IA et RC ${francs(somme('IA') + somme('RC'))}`} />
           </div>
@@ -362,7 +363,7 @@ export const StatistiquesMinene = () => {
                   <tr>
                     <th className="cs-st-nom">Souscripteur</th><th className="cs-nombre">Familles</th><th className="cs-nombre">Prime nette</th>
                     <th className="cs-nombre">Prime santé de la période</th><th className="cs-nombre">Dépenses</th><th className="cs-nombre">S/P</th>
-                    <th className="cs-nombre">Taux de la clause</th><th className="cs-nombre">{`Primes MINENE ${anSuivant}`}</th><th aria-label="Ouvrir" />
+                    <th className="cs-nombre">Majoration / réduction</th><th className="cs-nombre">{`Primes MINENE ${anSuivant}`}</th><th aria-label="Ouvrir" />
                   </tr>
                 </thead>
                 <tbody>
@@ -384,7 +385,7 @@ export const StatistiquesMinene = () => {
                         <td className="cs-nombre">{francs(t.PrimeSantePeriode)}</td>
                         <td className="cs-nombre">{francs(t.Depenses)}</td>
                         <td className="cs-nombre"><SP valeur={t.SP} tranche={t.Tranche} /></td>
-                        <td className="cs-nombre">{t.SP === null ? '-' : texteTranche(t.Tranche)}</td>
+                        <td className="cs-nombre">{t.SP === null ? '-' : francs(t.Montant)}</td>
                         <td className="cs-nombre">{francs(t.TotalSuivant)}</td>
                         <td className="cs-nombre"><ChevronRight size={16} className="cs-muet" aria-hidden="true" /></td>
                       </tr>
