@@ -16,7 +16,7 @@ Règles reprises de l'étude :
 import datetime as dt
 from collections import Counter, defaultdict
 
-from .rafas_lecture import categorie_depuis_college, libelle_mois, normaliser, zone_depuis_college
+from .rafas_lecture import categorie_depuis_college, libelle_mois, nom_police, normaliser, zone_depuis_college
 from .rafas_modeles import ALERTE_BONS, ALERTE_PHARMACIE
 
 STATUTS = {"A": "Assuré", "C": "Conjoint(e)", "E": "Enfant"}
@@ -104,6 +104,9 @@ class Contexte:
         y = dict(x)
         y["_college"] = code
         y["_categorie"] = self.par_code[code]["categorie"] if code else (lien.get("categorie") or categorie_depuis_college(x.get("college"), x.get("police")))
+        # Entreprise (EXAT AGRICULTURE, CLUB SAINT MICHEL...) : celle du collège de la convention, sinon la société de la police
+        police = x.get("police") or lien.get("police")
+        y["_entite"] = (self.par_code[code].get("entite") if code else None) or (nom_police(police) if str(police or "").strip() else "Non renseignée")
         y["_zone"] = (lien.get("zone") or zone_depuis_college(x.get("college")) or "Non renseignée").strip()
         y["_age"] = age(x.get("date_naissance"), self.annee)
         y["_tranche"] = tranche(y["_age"])
@@ -269,7 +272,49 @@ def _effectifs(ctx, effectif, reference):
                      **{g: sum(1 for b in de_s if b["_genre"] == g) for g in GENRES}, "Total": len(de_s)}
         zone_statut.append(ls)
     return {"Total": total, "TotalRef": total_ref, "Categories": categories, "ParCollege": par_college, "Mouvements": mouvements,
-            "ParStatut": par_statut, "ParTranche": par_tranche, "TranchesComparees": tranches_comparees, "ParZone": par_zone, "ZoneStatut": zone_statut}
+            "ParStatut": par_statut, "ParTranche": par_tranche, "TranchesComparees": tranches_comparees, "ParZone": par_zone, "ZoneStatut": zone_statut,
+            "Repartition": repartition_personnes(ctx, effectif, categories)}
+
+
+def _ventiler(liste):
+    """Personnes d'un groupe de bénéficiaires : assurés (A), conjoints (C), enfants (E), autres liens, total, familles (adhérents distincts)."""
+    n = Counter(b["_statut"] for b in liste)
+    return {"A": n["Assuré"], "C": n["Conjoint(e)"], "E": n["Enfant"], "Autres": n["Autre"], "Total": len(liste),
+            "Familles": len({b.get("matricule_adherent") or b["matricule"] for b in liste})}
+
+
+def repartition_personnes(ctx, effectif, categories):
+    """Nombre de personnes par collège et par catégorie, et par zone de concentration et par catégorie (demande du 2026-12-10, modèle de
+    la feuille « REPARTION » d'OREOLE) : assurés, conjoints, enfants, total et part.
+    - Colleges : un collège par ligne, rangés par catégorie avec un sous-total par catégorie (Niveau « categorie ») et le total général ;
+      part = poids dans l'effectif total ;
+    - Zones : par zone, les personnes de chaque catégorie et leur part dans la catégorie (comme la colonne % de la feuille), puis le total
+      de la zone et sa part dans l'effectif ; dernière ligne : le total général."""
+    total = len(effectif)
+    colleges = []
+    for cat in categories:
+        de_cat = [b for b in effectif if b["_categorie"] == cat]
+        codes = [c["code"] for c in ctx.colleges if c["categorie"] == cat and any(b["_college"] == c["code"] for b in de_cat)]
+        if any(not b["_college"] for b in de_cat):
+            codes.append("")
+        for code in codes:
+            dans = [b for b in de_cat if b["_college"] == code]
+            colleges.append({"Niveau": "college", "Code": code, "Libelle": ctx.libelle(code), "Categorie": cat, **_ventiler(dans), "Part": div(len(dans), total)})
+        colleges.append({"Niveau": "categorie", "Code": f"*{cat}", "Libelle": f"Total {cat}", "Categorie": cat, **_ventiler(de_cat), "Part": div(len(de_cat), total)})
+    colleges.append({"Niveau": "total", "Code": "*", "Libelle": "Total général", "Categorie": "", **_ventiler(effectif), "Part": div(total, total) if total else None})
+    par_cat = {c: [b for b in effectif if b["_categorie"] == c] for c in categories}
+    zones = sorted({b["_zone"] for b in effectif}, key=lambda z: (-sum(1 for b in effectif if b["_zone"] == z), z))
+    lignes = []
+    for z in zones + ["*"]:
+        dans = effectif if z == "*" else [b for b in effectif if b["_zone"] == z]
+        ligne = {"Zone": "Total général" if z == "*" else z, "Niveau": "total" if z == "*" else "zone", "ParCategorie": {}}
+        for c in categories:
+            de_c = [b for b in dans if b["_categorie"] == c]
+            ligne["ParCategorie"][c] = {**_ventiler(de_c), "Part": div(len(de_c), len(par_cat[c]))}
+        ligne.update(_ventiler(dans))
+        ligne["Part"] = div(len(dans), total)
+        lignes.append(ligne)
+    return {"Categories": categories, "Colleges": colleges, "Zones": lignes}
 
 
 # ------------------------------------------------------------------ dépenses

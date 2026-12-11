@@ -46,9 +46,9 @@ from autorisations.journal import completer_audit
 from production.renouvellement import AUTHENTIFICATION
 
 from .rafas_analyse import Contexte, analyser, mois_entre, moins_un_an
-from .rafas_lecture import (CHAMPS_PRESTATION, ErreurRafas, categorie_depuis_college, cle_police, fin_de_mois, libelle_mois, lire_classeur, normaliser,
-                            proposer_college, repartir_sinistres, zone_depuis_college)
-from .rafas_modeles import DEFAUTS_CONVENTION, DEFAUTS_EXERCICE, MONTANT_APPEL_FONDS, PLAFONDS_FAMILLE, SEUIL_ALERTE_FONDS, modeles
+from .rafas_lecture import (CHAMPS_PRESTATION, ErreurRafas, categorie_depuis_college, categorie_ligne, cle_police, fin_de_mois, libelle_mois, lire_classeur,
+                            nom_police, normaliser, proposer_college, repartir_sinistres, zone_depuis_college)
+from .rafas_modeles import DEFAUTS_CONVENTION, DEFAUTS_EXERCICE, MONTANT_APPEL_FONDS, PLAFONDS_FAMILLE, SEUIL_ALERTE_FONDS, cotisation_convention, modeles
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,8 @@ CHAMPS_EXERCICE = {"rang": int, "date_effet": dt.date, "date_echeance": dt.date,
                    "mois_provision": int, "seuil_alerte_mois": Decimal, "seuil_alerte_montant": int, "montant_appel": int, "date_signature": dt.date,
                    "observations": str}
 MODES = ("VIREMENT", "CHEQUE", "ESPECES", "MOBILE", "COMPENSATION")
+# Honoraires de gestion réglés sur la provision du souscripteur : mode de règlement de la facture, référence « VRS-<n° du versement> »
+MODE_PRELEVEMENT = "PRELEVEMENT"
 PREFIXES = {"APPEL": "RAF-AF", "COURTIER": "RAF-FC", "GESTIONNAIRE": "RAF-HG", "INCORPORATION": "RAF-IN", "RETRAIT": "RAF-RE"}
 NATURES_MOUVEMENT = {"INCORPORATION": "Incorporation", "RETRAIT": "Retrait"}
 
@@ -661,7 +663,7 @@ def _colleges_convention(exercices):
     vus = {}
     for e in exercices:
         for c in e["colleges"]:
-            vus[c["code"]] = {"code": c["code"], "libelle": c["libelle"], "categorie": c["categorie"]}
+            vus[c["code"]] = {"code": c["code"], "libelle": c["libelle"], "categorie": c["categorie"], "entite": c.get("entite")}
     return list(vus.values())
 
 
@@ -1158,9 +1160,81 @@ def enregistrer_convention(donnees, user, idconvention=None):
             cursor.execute(f"INSERT INTO lephare_rafas_convention ({', '.join(colonnes)}) VALUES ({', '.join(['%s'] * len(colonnes))}) RETURNING idconvention",
                            [*complet.values(), getattr(user, "id", None)])
             idconvention = cursor.fetchone()[0]
-            _ecrire_exercice(cursor, idconvention, donnees["Exercice"])
+            idexercice = _ecrire_exercice(cursor, idconvention, donnees["Exercice"])
             _liens_proposes(cursor, idconvention, donnees.get("Liens") or [])
+            _premiers_versements(cursor, idexercice, donnees.get("Versements") or [], user)
     return lire_convention(idconvention)
+
+
+def _premiers_versements(cursor, idexercice, versements, user):
+    """Premier versement du souscripteur, saisi avec la convention (demande du 2026-12-10 : « à la création de la convention il y a un premier
+    montant qui est versé ») : un par entité du groupe au plus ; honoraires de gestion prélevés dessus si demandé (_prelever_frais)."""
+    lignes = [v for v in versements if isinstance(v, dict) and str(v.get("montant") or "").strip() not in ("", "0")]
+    if not lignes:
+        return
+    e = _exercice_de(cursor, idexercice)
+    vues = set()
+    for v in lignes:
+        montant, jour, mode, reference = _lire_versement(v)
+        entite = _entite_saisie(cursor, e, v.get("entite"), "du premier versement") if colonnes_entite(cursor) else ""
+        if normaliser(entite) in vues:
+            raise ErreurRafas(f"Un seul premier versement par entité : {entite or e['souscripteur']}.")
+        vues.add(normaliser(entite))
+        idversement, _entite = _inserer_versement(cursor, e, None, entite, montant, jour, mode, reference, v, user)
+        if _oui(v.get("prelever_frais")):
+            _prelever_frais(cursor, e, entite, jour, idversement, user)
+
+
+def _oui(v):
+    return str(v).strip().lower() in ("true", "1", "oui", "on")
+
+
+def frais_convention(cursor, e, entite=None):
+    """Honoraires de gestion dus selon la convention sur l'exercice e (ligne de _exercice_de) pour une entité du groupe (None : toute la
+    convention) : cotisations de ses collèges après incorporations et retraits, honoraires du gestionnaire et commission de courtage à leur
+    taux (budget_ajuste). Renvoie (budget, exercice complet avec ses collèges)."""
+    ex = next(x for x in _exercices(cursor, e["idconvention"]) if x["idexercice"] == e["idexercice"])
+    colleges = ex["colleges"]
+    if entite and len(liste_entites(colleges, e["souscripteur"])) > 1:
+        colleges = [c for c in colleges if normaliser(entite_de(c, e["souscripteur"])) == normaliser(entite)]
+    codes = {c["code"] for c in colleges}
+    partiel = {**ex, "colleges": colleges, "budget": budget(colleges, ex["taux_honoraires"], ex["taux_commission"])}
+    return budget_ajuste(partiel, [m for m in _mouvements(cursor, ex["idexercice"]) if m["code_college"] in codes]) or partiel["budget"], ex
+
+
+def _prelever_frais(cursor, e, entite, jour, idversement, user):
+    """Honoraires de gestion prélevés sur un versement (demande du 2026-12-10 : « un premier montant est versé, sur lequel s'appliquent les
+    frais de prestation du gestionnaire et d'OREOLE ; après ces frais, le fichier des sinistres débite les fonds restants »). La convention
+    les définit (« par honoraires de gestion, il faut entendre le coût des prestations du gestionnaire et la commission du courtier, basés sur
+    la cotisation par famille ») : honoraires du gestionnaire au taux de l'exercice (8,5 %) et commission de courtage (6,5 %) sur les
+    cotisations de l'entité (frais_convention). Une facture par bénéficiaire pour toute la période, émise et réglée sur la provision le jour du
+    versement (mode PRELEVEMENT, référence VRS-<versement>) : la provision disponible = versement - honoraires, puis les sinistres la débitent.
+    Une part déjà facturée pour l'entité sur l'exercice ne l'est pas deux fois ; un taux nul ne facture rien. Renvoie les factures créées."""
+    b, ex = frais_convention(cursor, e, entite)
+    avec, sur = colonnes_entite(cursor), colonnes_annulation(cursor)
+    deja = _lignes(cursor, f"SELECT beneficiaire{', entite' if avec else ''} FROM lephare_rafas_honoraire WHERE idexercice = %s", [e["idexercice"]])
+    crees = []
+    for beneficiaire, taux, montant in (("GESTIONNAIRE", ex["taux_honoraires"], b["Honoraires"]), ("COURTIER", ex["taux_commission"], b["Commission"])):
+        if montant <= 0 or any(h["beneficiaire"] == beneficiaire and (not avec or normaliser(h["entite"]) == normaliser(entite)) for h in deja):
+            continue
+        numero = _numero(cursor, "lephare_rafas_honoraire", PREFIXES[beneficiaire], jour.year)
+        valeurs = {"idexercice": e["idexercice"], "beneficiaire": beneficiaire, "numero": numero, "periode_du": ex["date_effet"],
+                   "periode_au": ex["date_echeance"], "base": b["Cotisations"], "taux": taux, "montant": montant, "date_emission": jour,
+                   "observations": f"Prélevé sur le versement du {jour:%d/%m/%Y}", "idoperateur": getattr(user, "id", None),
+                   "date_paiement": jour, "mode": MODE_PRELEVEMENT, "reference": f"VRS-{idversement}"}
+        if avec:
+            valeurs["entite"] = entite
+        if sur:
+            valeurs["sur_fonds"] = True
+        cursor.execute(f"INSERT INTO lephare_rafas_honoraire ({', '.join(valeurs)}) VALUES ({', '.join(['%s'] * len(valeurs))})", list(valeurs.values()))
+        crees.append({"Beneficiaire": beneficiaire, "Numero": numero, "Montant": montant, "Entite": entite})
+    return crees
+
+
+def _rendre_prelevements(cursor, idversement):
+    """Versement annulé ou supprimé : les honoraires prélevés dessus ne sont plus réglés (ils restent dus, à régler à nouveau)."""
+    cursor.execute("UPDATE lephare_rafas_honoraire SET date_paiement = NULL, mode = '', reference = '' WHERE mode = %s AND reference = %s",
+                   [MODE_PRELEVEMENT, f"VRS-{idversement}"])
 
 
 def _liens_proposes(cursor, idconvention, liens):
@@ -1252,13 +1326,14 @@ def _propositions_liens(colleges, liens, lignes):
         vus.setdefault(code, x)
         if x.get("zone"):
             zones[code][normaliser(x["zone"])] += 1
-    nouveaux = []
+    nouveaux, lues = [], categories_par_code(lignes)
     for code, x in sorted(vus.items()):
         if code in liens:
             continue
+        categorie = lues.get(code) or categorie_depuis_college(x.get("college"), x.get("police"))
         nouveaux.append({"code_college": code, "libelle": (x.get("college") or "")[:150], "police": (x.get("police") or "")[:150], "idpolice": x.get("idpolice"),
-                         "college": proposer_college(colleges, x.get("police") or "", x.get("college") or "") or "",
-                         "categorie": categorie_depuis_college(x.get("college"), x.get("police")),
+                         "college": proposer_college(colleges, x.get("police") or "", x.get("college") or "", categorie) or "",
+                         "categorie": categorie,
                          "zone": (zones[code].most_common(1)[0][0] if zones[code] else zone_depuis_college(x.get("college")))[:60]})
     return nouveaux
 
@@ -1311,7 +1386,8 @@ def _resume_feuilles(lecture, code):
                          "Doublons": doublons, "Situation": f["Situation"], "Proposee": propose, "Beneficiaires": len({b["matricule"] for b in f["Lignes"]}),
                          "Motif": "" if propose else f"{doublons} matricules en double : feuille de travail qui réunit plusieurs périodes, à ne pas importer comme effectif.",
                          "Familles": len({b.get("matricule_adherent") or b["matricule"] for b in f["Lignes"]}),
-                         "Liens": dict(Counter(b["lien"] or "?" for b in f["Lignes"])), "Sorties": sum(1 for b in f["Lignes"] if b.get("date_sortie"))})
+                         "Liens": dict(Counter(b["lien"] or "?" for b in f["Lignes"])), "Sorties": sum(1 for b in f["Lignes"] if b.get("date_sortie")),
+                         "Repartition": repartition_effectif(f["Lignes"])})
     return feuilles
 
 
@@ -1423,40 +1499,53 @@ def importer(idconvention, contenu, nom, choix, user):
         # imports de relevé dont toutes les lignes ont été remplacées : retirés de l'historique
         cursor.execute("""DELETE FROM lephare_rafas_import i WHERE i.idconvention = %s AND i.nature = 'SINISTRES'
                           AND NOT EXISTS (SELECT 1 FROM lephare_rafas_prestation p WHERE p.idimport = i.idimport)""", [idconvention])
-        # Consommations validées : la provision se recalcule ; un relevé qui la rend négative (ou la creuse) est signalé, jamais refusé
-        # (la convention ajuste la provision aux dépenses réelles : appel de fonds à émettre)
+        # Consommations validées : le fichier des sinistres débite la provision. Un relevé qui la fait passer sous le seuil d'alerte (15 000 000 F)
+        # ou la rend négative est signalé avec l'appel de fonds conseillé (40 000 000 F), jamais refusé (la convention ajuste la provision aux
+        # dépenses réelles)
         apres = _soldes_exercices(cursor, convention, exercices, _liens(cursor, idconvention), mois_importes)
-        compte["AlertesFonds"] = [{"Exercice": x["date_effet"], "Echeance": x["date_echeance"], "Entite": entite, "Avant": avant.get(cle, (x, 0, entite))[1],
-                                   "Apres": solde, "Depassement": -solde}
-                                  for cle, (x, solde, entite) in apres.items() if solde < 0 and solde < avant.get(cle, (x, 0, entite))[1]]
+        compte["AlertesFonds"] = [{"Exercice": x["Exercice"]["date_effet"], "Echeance": x["Exercice"]["date_echeance"], "Entite": x["Entite"],
+                                   "Avant": avant[cle]["Solde"] if cle in avant else None, "Apres": x["Solde"], "Depassement": max(0, -x["Solde"]),
+                                   "Niveau": "depassement" if x["Solde"] < 0 else "seuil", "Seuil": x["Seuil"], "AppelConseille": x["AppelConseille"],
+                                   "EnAttente": x["EnAttente"]}
+                                  for cle, x in apres.items() if x["Solde"] < x["Seuil"] and (cle not in avant or x["Solde"] < avant[cle]["Solde"])]
     return _json({**compte, "Convention": lire_convention(idconvention)})
 
 
 def _soldes_exercices(cursor, convention, exercices, liens, mois):
     """Provision disponible des exercices qui contiennent l'un des mois : par entité quand le groupe en a plusieurs, sinon de la convention.
-    {(idexercice, entité): (exercice, solde, entité)}."""
+    {(idexercice, entité): {Exercice, Entite, Solde, Seuil, AppelConseille, EnAttente}}."""
     soldes = {}
     for x in exercices:
         if not any(dt.date(x["date_effet"].year, x["date_effet"].month, 1) <= m <= x["date_echeance"] for m in mois):
             continue
         s = situation_fonds(cursor, convention, x, liens)
-        if s.get("ParEntite"):
-            for e in s["ParEntite"]:
-                soldes[(x["idexercice"], e["Entite"])] = (x, e["Solde"], e["Entite"])
-        else:
-            soldes[(x["idexercice"], "")] = (x, s["Solde"], s["Entite"] or "")
+        for e in s.get("ParEntite") or [s]:
+            soldes[(x["idexercice"], e["Entite"] or "")] = {"Exercice": x, "Entite": e["Entite"] or "", **{k: e[k] for k in ("Solde", "Seuil", "AppelConseille", "EnAttente")}}
     return soldes
 
 
+def alertes_cloche(jour=None):
+    """Fonds sous le seuil d'alerte, pour la cloche de la barre du haut (droit rafas.view ; demande du 2026-12-10 : « quand le seuil sera à
+    15 M on doit avoir une alerte pour l'appel de réapprovisionnement de fonds de 40 M ») : conventions en vigueur, exercice en cours, une
+    ligne par entité sous son seuil avec l'appel de fonds conseillé, ou les appels émis restant à verser."""
+    jour = jour or dt.date.today()
+    resultat = []
+    with connection.cursor() as cursor:
+        if not _tables_presentes(cursor):
+            return resultat
+        for c in _lignes(cursor, "SELECT * FROM lephare_rafas_convention WHERE statut = 'EN_VIGUEUR' ORDER BY souscripteur, idconvention"):
+            e = next((x for x in _exercices(cursor, c["idconvention"]) if x["date_effet"] <= jour <= x["date_echeance"]), None)
+            if not e:
+                continue
+            s = situation_fonds(cursor, c, e, jour=jour)
+            for x in s.get("ParEntite") or [s]:
+                if x["Alerte"]:
+                    resultat.append({"IdConvention": c["idconvention"], "Souscripteur": c["souscripteur"], "Entite": x["Entite"] or "",
+                                     "Solde": x["Solde"], "Seuil": x["Seuil"], "AppelConseille": x["AppelConseille"], "EnAttente": x["EnAttente"]})
+    return _json(resultat)
+
+
 # ------------------------------------------------------------------ nouvelle convention d'après un fichier du gestionnaire
-def nom_police(police):
-    """Nom de l'entreprise d'une police du gestionnaire : « SOCIETE EXAT AGRICULTURE AM/O » -> EXAT AGRICULTURE ;
-    « CLUB SAINT MICHEL S/C EXAT AGRICULTURE » -> CLUB SAINT MICHEL."""
-    n = re.split(r"\s+S/C\s+", normaliser(police))[0]
-    n = re.sub(r"[\s(-]*(AM/?O|AM-O|CADRES?)\)?$", "", n).strip(" -")
-    return re.sub(r"^SOCIETE\s+", "", n) or "COLLEGE"
-
-
 def _frequent(valeurs):
     compte = Counter(v for v in valeurs if v not in (None, ""))
     return compte.most_common(1)[0][0] if compte else None
@@ -1482,10 +1571,20 @@ def periode_proposee(beneficiaires):
     return {"date_effet": effet, "date_echeance": echeance, "rang": effet.year - debut.year, "debut_convention": debut}
 
 
+def categories_par_code(lignes):
+    """Collège AM/O ou CADRES écrit dans le fichier (colonne « Collège (aide) »), le plus fréquent pour chaque collège du gestionnaire."""
+    compte = defaultdict(Counter)
+    for x in lignes:
+        if x.get("code_college") is not None and x.get("categorie_fichier"):
+            compte[x["code_college"]][x["categorie_fichier"]] += 1
+    return {code: c.most_common(1)[0][0] for code, c in compte.items()}
+
+
 def colleges_proposes(beneficiaires, prestations, situation=None):
-    """Collèges de la convention : ceux du fichier du gestionnaire, tels qu'il les liste (demande du 2026-12-10 : « la liste des collèges
-    figure dans le fichier importé »), un par libellé de collège ; familles = adhérents distincts de l'effectif (sortis exclus), bénéficiaires ;
-    entité = société de la police du collège (appels de fonds par entité) ; rattachement de chaque collège du gestionnaire et sa zone."""
+    """Collèges de la convention : un par entreprise et par collège AM/O ou CADRES (règle de l'utilisateur du 2026-12-10 : « EXAT et CLUB
+    SAINT sont des entreprises, le collège est AM/O et CADRES » ; les vingt collèges du fichier du gestionnaire sont des découpages par zone,
+    rattachés à leur collège avec leur zone). Entreprise = société de la police ; collège = colonne « Collège (aide) » du fichier quand elle
+    existe, sinon le libellé du collège du gestionnaire. Familles = adhérents distincts de l'effectif (sortis exclus), bénéficiaires."""
     sources = beneficiaires or prestations
     par_code, zones = {}, defaultdict(Counter)
     for x in sources:
@@ -1494,13 +1593,14 @@ def colleges_proposes(beneficiaires, prestations, situation=None):
         par_code.setdefault(x["code_college"], x)
         if x.get("zone"):
             zones[x["code_college"]][normaliser(x["zone"])] += 1
+    lues = categories_par_code(sources)
     groupes, liens = {}, []
     for code, x in sorted(par_code.items()):
-        categorie = categorie_depuis_college(x.get("college"), x.get("police"))
+        categorie = lues.get(code) or categorie_depuis_college(x.get("college"), x.get("police"))
         entreprise = nom_police(x.get("police") or x.get("college"))
-        libelle = re.sub(r"\s+", " ", str(x.get("college") or "").strip())[:150] or f"COLLEGE {code}"
-        g = groupes.setdefault(normaliser(libelle), {"libelle": libelle, "entreprise": entreprise, "categorie": categorie, "codes": [], "familles": set(),
-                                                     "beneficiaires": 0, "lignes": 0})
+        libelle = f"{entreprise} - {categorie}"
+        g = groupes.setdefault(libelle, {"libelle": libelle, "entreprise": entreprise, "categorie": categorie, "codes": [], "familles": set(),
+                                         "beneficiaires": 0, "lignes": 0})
         g["codes"].append(code)
         liens.append({"code_college": code, "libelle": (x.get("college") or "")[:150], "police": (x.get("police") or "")[:150], "idpolice": x.get("idpolice"),
                       "college_libelle": g["libelle"], "categorie": categorie,
@@ -1521,6 +1621,28 @@ def colleges_proposes(beneficiaires, prestations, situation=None):
     ordre = sorted(groupes.values(), key=lambda g: (-poids[g["entreprise"]], g["entreprise"], g["categorie"] != "CADRES", g["libelle"]))
     return [{"libelle": g["libelle"], "categorie": g["categorie"], "entite": g["entreprise"], "familles": len(g["familles"]),
              "beneficiaires": g["beneficiaires"], "codes": g["codes"]} for g in ordre], liens
+
+
+def repartition_effectif(beneficiaires, situation=None):
+    """Effectif d'un fichier par entreprise (société de la police) et par collège AM/O ou CADRES : familles, assurés, conjoints, enfants et
+    personnes, montré à l'import pour le filtrer avant de l'enregistrer. Un matricule compte une fois (la dernière ligne, comme l'import) ;
+    personnes sorties à la date de situation écartées."""
+    groupes = {}
+    for b in {b["matricule"]: b for b in beneficiaires if b.get("matricule") is not None}.values():
+        if situation and b.get("date_sortie") and b["date_sortie"] <= situation:
+            continue
+        entreprise = nom_police(b.get("police") or b.get("college")) if str(b.get("police") or b.get("college") or "").strip() else "Non renseignée"
+        cle = (entreprise, categorie_ligne(b))
+        g = groupes.setdefault(cle, {"Entreprise": cle[0], "College": cle[1], "familles": set(), "A": 0, "C": 0, "E": 0, "Autres": 0, "Personnes": 0})
+        g["familles"].add(b.get("matricule_adherent") or b["matricule"])
+        lien = (b.get("lien") or "").upper()
+        g[lien if lien in ("A", "C", "E") else "Autres"] += 1
+        g["Personnes"] += 1
+    poids = Counter()
+    for g in groupes.values():
+        poids[g["Entreprise"]] += g["Personnes"]
+    ordre = sorted(groupes.values(), key=lambda g: (-poids[g["Entreprise"]], g["Entreprise"], g["College"] != "CADRES"))
+    return [{**{k: v for k, v in g.items() if k != "familles"}, "Familles": len(g["familles"])} for g in ordre]
 
 
 def cotisations_existantes(exercices, souscripteur):
@@ -1559,8 +1681,12 @@ def proposer_convention(contenu, nom):
     lecture = lire_classeur(contenu, nom)
     effectifs = [f for f in lecture["Effectifs"] if effectif_propose(f)[0] and f["Lignes"]]
     sinistres = [f for f in lecture["Sinistres"] if f["Lignes"]]
-    if not effectifs and not sinistres:
-        raise ErreurRafas("Ce classeur ne contient ni effectif ni relevé de prestations du gestionnaire : choisissez le fichier VITALIS (effectif ou détail des sinistres).")
+    # La convention commence par l'effectif assuré (demande du 2026-12-10 : « pour commencer la convention on doit d'abord importer la liste
+    # de l'effectif ») : un relevé de prestations seul ne suffit plus
+    if not effectifs:
+        raise ErreurRafas(("Ce classeur ne contient qu'un relevé de prestations. " if sinistres else "Ce classeur ne contient pas l'effectif assuré. ")
+                          + "La convention commence par l'effectif : choisissez la liste de l'effectif du gestionnaire (numéro de bénéficiaire, "
+                          "lien de parenté, collège).")
     effectif = max(effectifs, key=lambda f: (f["Situation"] or dt.date.min, len(f["Lignes"]))) if effectifs else None
     # un matricule en double dans l'effectif compte une fois, comme à l'import (la dernière ligne l'emporte)
     beneficiaires = list({b["matricule"]: b for b in effectif["Lignes"]}.values()) if effectif else []
@@ -1592,8 +1718,14 @@ def proposer_convention(contenu, nom):
         client = _client_du_portefeuille(cursor, souscripteur)
         par_entite, par_categorie = cotisations_existantes(_exercices(cursor, existante["idconvention"]), existante["souscripteur"]) if existante else ({}, {})
     for c in colleges:
-        cotisation = par_entite.get((normaliser(c["entite"]), c["categorie"])) or par_categorie.get(c["categorie"]) or ""
-        c.update(cotisation=cotisation, plafond_famille=m["Colleges"][c["categorie"]]["plafond_famille"], bareme=m["Colleges"][c["categorie"]]["bareme"])
+        # Cotisation annuelle par famille : celle de la convention existante du même souscripteur pour l'entité et la catégorie, sinon celle
+        # que fixe la convention RAFAS (tableau « Cotisation annuelle par collège », COTISATIONS_CONVENTION), sinon la seule de la catégorie
+        # dans la convention existante, sinon à saisir
+        precedente = par_entite.get((normaliser(c["entite"]), c["categorie"]))
+        fixee = cotisation_convention(c["entite"], c["categorie"])
+        categorie = par_categorie.get(c["categorie"])
+        c.update(cotisation=precedente or fixee or categorie or "", cotisation_source="precedente" if precedente or not fixee and categorie else "convention" if fixee else "",
+                 plafond_famille=m["Colleges"][c["categorie"]]["plafond_famille"], bareme=m["Colleges"][c["categorie"]]["bareme"])
     mois = sorted({p["mois"] for p in prestations})
     return _json({
         "Fichier": nom, "Feuilles": _resume_feuilles(lecture, code), "Ignorees": lecture["Ignorees"],
@@ -1603,6 +1735,7 @@ def proposer_convention(contenu, nom):
                        "adresse": (client or {}).get("adresse", ""), "contact": (client or {}).get("telephone", ""), "idclient": (client or {}).get("idclient")},
         "Exercice": {**m["Exercice"], **(periode or {})}, "Colleges": colleges, "Liens": liens, "Polices": polices,
         "Situation": situation, "Beneficiaires": len(beneficiaires), "Familles": len({b.get("matricule_adherent") or b["matricule"] for b in beneficiaires}),
+        "Repartition": repartition_effectif(beneficiaires),
         "Prestations": len(prestations), "MoisReleves": [libelle_mois(x) for x in (mois[0], mois[-1])] if mois else [],
         "Client": client, "Existante": existante, "Modeles": m,
     })
@@ -1626,7 +1759,22 @@ def _contexte(cursor, idconvention, au):
         raise ErreurRafas("Convention RAFAS introuvable.")
     exercices = _exercices(cursor, idconvention)
     liens = _liens(cursor, idconvention)
-    return convention, exercices, liens, Contexte(_colleges_convention(exercices), liens, au.year)
+    colleges = _colleges_convention(exercices)
+    for c in colleges:
+        c["entite"] = entite_de(c, convention["souscripteur"])
+    return convention, exercices, liens, Contexte(colleges, liens, au.year)
+
+
+def selection_colleges(colleges, params):
+    """Collèges analysés : la liste « colleges » (codes) si elle est donnée, sinon ceux de l'entreprise et du collège AM/O ou CADRES choisis
+    (« entreprise », « categorie ») ; aucun filtre : tous. colleges : ceux du contexte, entité renseignée."""
+    selection = [c for c in str(params.get("colleges") or "").split(",") if c]
+    entreprise, categorie = normaliser(params.get("entreprise")), normaliser(params.get("categorie"))
+    if selection or not (entreprise or categorie):
+        return selection
+    choisis = [c["code"] for c in colleges if (not entreprise or normaliser(c.get("entite")) == entreprise)
+               and (not categorie or normaliser(c.get("categorie")) == categorie)]
+    return choisis or ["-"]  # aucun collège ne répond au filtre : analyse vide
 
 
 def periode_par_defaut(cursor, idconvention, exercices):
@@ -1655,7 +1803,7 @@ def charger_analyse(idconvention, params):
         if len(mois_entre(du, au)) > 24:
             raise ErreurRafas("Période de 24 mois au plus.")
         convention, exercices, liens, ctx = _contexte(cursor, idconvention, au)
-        selection = [c for c in str(params.get("colleges") or "").split(",") if c]
+        selection = selection_colleges(ctx.colleges, params)
         situation, imports = _situation(cursor, idconvention, fin_de_mois(au))
         if params.get("situation"):
             choisie = [i for i in imports if str(i["idimport"]) == str(params["situation"])]
@@ -1692,7 +1840,8 @@ def charger_analyse(idconvention, params):
     a["Convention"] = {"idconvention": convention["idconvention"], "souscripteur": convention["souscripteur"], "gestionnaire": convention["gestionnaire"],
                        "polices": convention["polices"]}
     a["Selection"] = selection
-    a["Colleges"] = [{"Code": c["code"], "Libelle": c["libelle"], "Categorie": c["categorie"]} for c in ctx.colleges]
+    a["Colleges"] = [{"Code": c["code"], "Libelle": c["libelle"], "Categorie": c["categorie"], "Entite": entite_de(c, convention["souscripteur"])}
+                     for c in ctx.colleges]
     a["Situation"] = {"IdImport": situation["idimport"], "Date": situation["situation"]} if situation else None
     a["Reference"] = {"IdImport": reference_info["idimport"], "Date": reference_info["situation"]} if reference is not None else None
     a["ReferenceDepenses"] = {"Du": du_ref, "Au": au_ref, "Disponible": bool(prestations_ref)}
@@ -1717,6 +1866,15 @@ def liste_effectif(idconvention, params):
         lignes = [ctx.enrichir(b) for b in _beneficiaires(cursor, situation["idimport"])]
     q = normaliser(params.get("q"))
     college, lien, zone = params.get("college") or "", (params.get("lien") or "").upper(), normaliser(params.get("zone"))
+    entreprise, categorie = normaliser(params.get("entreprise")), normaliser(params.get("categorie"))
+    # Choix des listes : sur tout l'effectif, avant les filtres
+    entreprises = sorted({b["_entite"] for b in lignes}, key=lambda e: (-sum(1 for b in lignes if b["_entite"] == e), e))
+    categories = [c for c in ("CADRES", "AM/O") if any(b["_categorie"] == c for b in lignes)]
+    zones = sorted({b["_zone"] for b in lignes})
+    if entreprise:
+        lignes = [b for b in lignes if normaliser(b["_entite"]) == entreprise]
+    if categorie:
+        lignes = [b for b in lignes if normaliser(b["_categorie"]) == categorie]
     if q:
         lignes = [b for b in lignes if q in normaliser(f"{b['nom']} {b['adherent']} {b['matricule']} {b['matricule_adherent']}")]
     if college:
@@ -1734,9 +1892,10 @@ def liste_effectif(idconvention, params):
     extrait = lignes[(page - 1) * taille:page * taille]
     return _json({"Total": len(lignes), "Page": page, "Taille": taille, "Situation": situation["situation"],
                   "Situations": [{"IdImport": i["idimport"], "Date": i["situation"]} for i in imports],
-                  "Zones": sorted({b["_zone"] for b in lignes}),
+                  "Zones": zones, "Entreprises": entreprises, "Categories": categories,
                   "Lignes": [{"Matricule": b["matricule"], "MatriculeAdherent": b["matricule_adherent"], "Adherent": b["adherent"], "Nom": b["nom"],
-                              "Statut": b["_statut"], "Sexe": b["sexe"], "Naissance": b["date_naissance"], "Age": b["_age"], "College": ctx.libelle(b["_college"]),
+                              "Statut": b["_statut"], "Sexe": b["sexe"], "Naissance": b["date_naissance"], "Age": b["_age"],
+                              "Entreprise": b["_entite"], "Categorie": b["_categorie"], "College": ctx.libelle(b["_college"]),
                               "Zone": b["_zone"], "Entree": b["date_entree"], "Sortie": b["date_sortie"], "Motif": b["motif_sortie"]} for b in extrait]})
 
 
@@ -2058,10 +2217,11 @@ def annuler_versement(idversement, d, user):
             raise ErreurRafas("Ce versement est déjà annulé.")
         cursor.execute("""UPDATE lephare_rafas_versement SET annule = true, motif_annulation = %s, date_annulation = now(), operateur_annulation = %s
                           WHERE idversement = %s""", [motif, _operateur(user), idversement])
+        _rendre_prelevements(cursor, idversement)
     return fonds(v["idconvention"], {"exercice": v["idexercice"]})
 
 
-def creer_versement(idexercice, d, user):
+def _lire_versement(d):
     montant = _entier(d.get("montant"), "Montant", mini=1)
     if not montant:
         raise ErreurRafas("Montant du versement obligatoire.")
@@ -2071,48 +2231,65 @@ def creer_versement(idexercice, d, user):
     mode = str(d.get("mode") or "VIREMENT").upper()
     if mode not in MODES:
         raise ErreurRafas("Mode de versement inconnu.")
-    reference = str(d.get("reference") or "").strip()[:60]
+    return montant, jour, mode, str(d.get("reference") or "").strip()[:60]
+
+
+def creer_versement(idexercice, d, user):
+    """Versement du souscripteur ; prelever_frais : honoraires de gestion de l'entité prélevés sur ce versement (_prelever_frais), comme
+    pour le premier versement saisi avec la convention."""
+    montant, jour, mode, reference = _lire_versement(d)
     with transaction.atomic(), connection.cursor() as cursor:
         e = _exercice_de(cursor, idexercice)
         # Saisies simultanées du même versement : une à la fois par exercice
         cursor.execute("SELECT 1 FROM lephare_rafas_exercice WHERE idexercice = %s FOR UPDATE", [idexercice])
-        avec = colonnes_entite(cursor)
-        annulation = colonnes_annulation(cursor)
-        actif = " AND NOT annule" if annulation else ""
         idappel = _entier(d.get("idappel"), "Appel", mini=1) if d.get("idappel") else None
-        entite = ""
-        if idappel:
-            a = _une(cursor, f"""SELECT montant, COALESCE((SELECT SUM(montant) FROM lephare_rafas_versement WHERE idappel = %s{actif}), 0) AS verse
-                                 {", entite" if avec else ""}{", annule" if annulation else ""} FROM lephare_rafas_appel WHERE idappel = %s AND idexercice = %s""",
-                     [idappel, idappel, idexercice])
-            if not a:
-                raise ErreurRafas("Appel de fonds introuvable dans cet exercice.")
-            if a.get("annule"):
-                raise ErreurRafas("Cet appel de fonds est annulé.")
-            if montant > int(a["montant"]) - int(a["verse"]):
-                raise ErreurRafas(f"Le versement dépasse le reste à verser de l'appel ({int(a['montant']) - int(a['verse']):,} F).".replace(",", " "))
-            entite = a.get("entite") or ""
-        elif avec:
-            entite = _entite_saisie(cursor, e, d.get("entite"), "du versement")
-        # Double saisie : même entité payeuse (rattaché à un appel ou non), même date, même montant, même référence (ou même mode sans référence)
-        for x in _lignes(cursor, f"""SELECT v.date_versement, v.montant, v.mode, v.reference, v.idappel{", v.entite" if avec else ""}
-                                     FROM lephare_rafas_versement v WHERE v.idexercice = %s AND v.date_versement = %s AND v.montant = %s{actif}""",
-                         [idexercice, jour, montant]):
-            meme_origine = normaliser(x["entite"]) == normaliser(entite) if avec else True
-            meme_piece = normaliser(x["reference"]) == normaliser(reference) if (reference or x["reference"]) else x["mode"] == mode
-            if meme_origine and meme_piece:
-                raise ErreurRafas(f"Ce versement de {_fr(montant)} du {jour.strftime('%d/%m/%Y')} est déjà enregistré"
-                                  + (f", référence {reference} : il n'est pas compté deux fois." if reference else
-                                     " : il n'est pas compté deux fois. S'il s'agit d'un autre versement, indiquez sa référence."))
-        valeurs = [idexercice, idappel, jour, montant, mode, reference, str(d.get("banque") or "")[:80],
-                   str(d.get("observations") or ""), getattr(user, "id", None)]
-        if avec:
-            cursor.execute("""INSERT INTO lephare_rafas_versement (idexercice, idappel, date_versement, montant, mode, reference, banque, observations,
-                              idoperateur, entite) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s)""", valeurs + [entite])
-        else:
-            cursor.execute("""INSERT INTO lephare_rafas_versement (idexercice, idappel, date_versement, montant, mode, reference, banque, observations,
-                              idoperateur) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)""", valeurs)
-    return fonds(e["idconvention"], {"exercice": idexercice})
+        idversement, entite = _inserer_versement(cursor, e, idappel, None, montant, jour, mode, reference, d, user)
+        preleves = _prelever_frais(cursor, e, entite, jour, idversement, user) if _oui(d.get("prelever_frais")) else []
+    r = fonds(e["idconvention"], {"exercice": idexercice})
+    r["Preleves"] = preleves
+    return r
+
+
+def _inserer_versement(cursor, e, idappel, entite_imposee, montant, jour, mode, reference, d, user):
+    """Contrôles et écriture d'un versement de l'exercice e : appel réglé (reste à verser, entité de l'appel) ou entité du groupe, double
+    saisie refusée. entite_imposee : entité déjà vérifiée (premier versement saisi avec la convention). Renvoie (idversement, entité)."""
+    idexercice = e["idexercice"]
+    avec = colonnes_entite(cursor)
+    annulation = colonnes_annulation(cursor)
+    actif = " AND NOT annule" if annulation else ""
+    entite = ""
+    if idappel:
+        a = _une(cursor, f"""SELECT montant, COALESCE((SELECT SUM(montant) FROM lephare_rafas_versement WHERE idappel = %s{actif}), 0) AS verse
+                             {", entite" if avec else ""}{", annule" if annulation else ""} FROM lephare_rafas_appel WHERE idappel = %s AND idexercice = %s""",
+                 [idappel, idappel, idexercice])
+        if not a:
+            raise ErreurRafas("Appel de fonds introuvable dans cet exercice.")
+        if a.get("annule"):
+            raise ErreurRafas("Cet appel de fonds est annulé.")
+        if montant > int(a["montant"]) - int(a["verse"]):
+            raise ErreurRafas(f"Le versement dépasse le reste à verser de l'appel ({int(a['montant']) - int(a['verse']):,} F).".replace(",", " "))
+        entite = a.get("entite") or ""
+    elif avec:
+        entite = entite_imposee if entite_imposee is not None else _entite_saisie(cursor, e, d.get("entite"), "du versement")
+    # Double saisie : même entité payeuse (rattaché à un appel ou non), même date, même montant, même référence (ou même mode sans référence)
+    for x in _lignes(cursor, f"""SELECT v.date_versement, v.montant, v.mode, v.reference, v.idappel{", v.entite" if avec else ""}
+                                 FROM lephare_rafas_versement v WHERE v.idexercice = %s AND v.date_versement = %s AND v.montant = %s{actif}""",
+                     [idexercice, jour, montant]):
+        meme_origine = normaliser(x["entite"]) == normaliser(entite) if avec else True
+        meme_piece = normaliser(x["reference"]) == normaliser(reference) if (reference or x["reference"]) else x["mode"] == mode
+        if meme_origine and meme_piece:
+            raise ErreurRafas(f"Ce versement de {_fr(montant)} du {jour.strftime('%d/%m/%Y')} est déjà enregistré"
+                              + (f", référence {reference} : il n'est pas compté deux fois." if reference else
+                                 " : il n'est pas compté deux fois. S'il s'agit d'un autre versement, indiquez sa référence."))
+    valeurs = [idexercice, idappel, jour, montant, mode, reference, str(d.get("banque") or "")[:80],
+               str(d.get("observations") or ""), getattr(user, "id", None)]
+    if avec:
+        cursor.execute("""INSERT INTO lephare_rafas_versement (idexercice, idappel, date_versement, montant, mode, reference, banque, observations,
+                          idoperateur, entite) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING idversement""", valeurs + [entite])
+    else:
+        cursor.execute("""INSERT INTO lephare_rafas_versement (idexercice, idappel, date_versement, montant, mode, reference, banque, observations,
+                          idoperateur) VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING idversement""", valeurs)
+    return cursor.fetchone()[0], entite
 
 
 def supprimer_versement(idversement):
@@ -2125,6 +2302,7 @@ def supprimer_versement(idversement):
         if not v:
             raise ErreurRafas("Versement introuvable.")
         cursor.execute("DELETE FROM lephare_rafas_versement WHERE idversement = %s", [idversement])
+        _rendre_prelevements(cursor, idversement)
     return fonds(v["idconvention"], {"exercice": v["idexercice"]})
 
 
@@ -2180,7 +2358,7 @@ def regler_honoraire(idhonoraire, d):
         if paye and not jour:
             raise ErreurRafas("Date de règlement invalide.")
         mode = str(d.get("mode") or "").upper()
-        if jour and mode not in MODES:
+        if jour and mode not in MODES + (MODE_PRELEVEMENT,):
             raise ErreurRafas("Mode de règlement inconnu.")
         cursor.execute("UPDATE lephare_rafas_honoraire SET date_paiement = %s, mode = %s, reference = %s WHERE idhonoraire = %s",
                        [jour, mode if jour else "", str(d.get("reference") or "")[:60] if jour else "", idhonoraire])

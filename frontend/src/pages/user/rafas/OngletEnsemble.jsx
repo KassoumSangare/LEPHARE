@@ -35,7 +35,7 @@ const OngletEnsemble = ({ donnees: a, fonds, onOnglet }) => {
                 <li><span className="cs-cle cs-cle-barre leger" style={{ '--cs-cle': 'var(--cs-jauge)' }} aria-hidden="true" />{`Projeté à l'échéance : ${pct(s.TauxProjete, 0)}`}</li>
                 <li><span className="cs-cle cs-cle-trait" aria-hidden="true" />{`Exercice écoulé : ${pct(s.Attendu, 0)}`}</li>
               </ul>
-              <p className="cs-note">Enveloppe = cotisations des familles de la convention, moins les honoraires du gestionnaire et la commission du cabinet.</p>
+              <p className="cs-note">Enveloppe = cotisations des familles de la convention, moins les honoraires du gestionnaire et la commission de courtage.</p>
             </div>
           ) : <p className="cs-muet">Aucun exercice ne couvre la fin de la période : l'enveloppe des sinistres n'est pas comparée.</p>}
         </Carte>
@@ -81,7 +81,7 @@ const OngletEnsemble = ({ donnees: a, fonds, onOnglet }) => {
         <Carte titre="Zones de concentration" sousTitre="Dépenses, taux de recours et coût par acte des bénéficiaires de chaque zone.">
           <BarresClassees colonnes={['Recours', 'Coût / acte']}
             lignes={d.Zones.map((z) => ({ cle: z.Libelle, libelle: z.Libelle, detail: `${entier(z.Effectif)} bénéficiaires`, valeur: z.Depenses,
-              valeurAffichee: `${francsCourts(z.Depenses)} - ${pct(z.Part, 0)}`, annexes: [pct(z.TauxRecours, 0), francs(z.CoutParActe)] }))} />
+              valeurAffichee: z.Part == null ? francsCourts(z.Depenses) : `${francsCourts(z.Depenses)} - ${pct(z.Part, 0)}`, annexes: [pct(z.TauxRecours, 0), francs(z.CoutParActe)] }))} />
         </Carte>
         <div className="cs-pile">
           {fonds && (

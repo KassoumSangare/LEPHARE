@@ -47,7 +47,7 @@ const OngletControles = ({ donnees: a }) => {
   const visibles = avec.filter((k) => filtre === 'tous' || k.Gravite === filtre);
   return (
     <div className="cs-pile">
-      <div className="glass-panel cs-filtres">
+      <div className="glass-panel cs-filtres rafas-filtres-statiques">
         <div className="rafas-puces" role="group" aria-label="Gravité">
           {FILTRES.map(([cle, libelle]) => (
             <button key={cle} type="button" className={`rafas-puce${filtre === cle ? ' active' : ''}`} aria-pressed={filtre === cle} onClick={() => setFiltre(cle)}>

@@ -1,13 +1,119 @@
 import React, { useEffect, useState } from 'react';
-import { ChevronLeft, ChevronRight, Home, Loader2, Search, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
+import { useSearchParams } from 'react-router-dom';
+import { ChevronLeft, ChevronRight, FileUp, Home, Loader2, Search, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
 import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
+import { aLeDroit } from '../../../utils/droits';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { BarresClassees, Jauge, Pyramide } from '../sante/consommations/graphiques';
 import { Carte, Tableau, Tiroir, Tuile, dateFr, entier, francs, francsCourts, pct } from './rafasCommun';
 
-/* Effectif de la période (effectif du gestionnaire retenu pour la fin de période) : mouvements sur un an, âges, statuts, zones de
-   concentration ; liste des bénéficiaires et fiche de chaque famille (consommation de l'exercice face au plafond annuel). */
+/* Effectif de la période (effectif du gestionnaire retenu pour la fin de période) : mouvements sur un an, personnes par collège et
+   catégorie, âges, statuts, zones de concentration ; liste des bénéficiaires et fiche de chaque famille (consommation de l'exercice face au
+   plafond annuel). L'effectif se met à jour par incorporation ou retrait de familles (onglet Fonds, avenant) ou par un nouvel effectif du
+   gestionnaire (onglet Fichiers du gestionnaire). */
+
+// Personnes par collège et catégorie, ou par zone de concentration et catégorie (demande du 2026-12-10, feuille « REPARTION » d'OREOLE) :
+// assurés (A), conjoints (C), enfants (E), total et part
+const RepartitionPersonnes = ({ r }) => {
+  const [vue, setVue] = useState('college');
+  if (!r || !r.Colleges?.length) return null;
+  const cats = r.Categories;
+  const autres = r.Colleges.some((l) => l.Autres > 0);
+  const classe = (niveau) => (niveau === 'total' ? 'rafas-ligne-total' : niveau === 'categorie' ? 'rafas-ligne-categorie' : undefined);
+  return (
+    <Carte titre="Personnes par collège et catégorie" sousTitre="Effectif retenu : A assurés, C conjoints, E enfants."
+      actions={(
+        <div className="rafas-repartition-bascule" role="group" aria-label="Regroupement">
+          {[['college', 'Par collège'], ['zone', 'Par zone']].map(([cle, libelle]) => (
+            <button key={cle} type="button" aria-pressed={vue === cle} onClick={() => setVue(cle)}>{libelle}</button>
+          ))}
+        </div>
+      )}>
+      <div className="table-wrapper rafas-tableau compact rafas-repartition">
+        {vue === 'college' ? (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th>Collège</th><th>Catégorie</th><th className="cs-nombre" title="Assurés">A</th><th className="cs-nombre" title="Conjoints">C</th>
+                <th className="cs-nombre" title="Enfants">E</th>{autres && <th className="cs-nombre">Autres</th>}<th className="cs-nombre">Personnes</th>
+                <th className="cs-nombre">Familles</th><th className="cs-nombre">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.Colleges.map((l) => (
+                <tr key={l.Code} className={classe(l.Niveau)}>
+                  <td>{l.Libelle}</td><td>{l.Niveau === 'college' ? l.Categorie : ''}</td>
+                  <td className="cs-nombre">{entier(l.A)}</td><td className="cs-nombre">{entier(l.C)}</td><td className="cs-nombre">{entier(l.E)}</td>
+                  {autres && <td className="cs-nombre">{entier(l.Autres)}</td>}
+                  <td className="cs-nombre"><strong>{entier(l.Total)}</strong></td><td className="cs-nombre">{entier(l.Familles)}</td>
+                  <td className="cs-nombre">{pct(l.Part, 1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        ) : (
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th rowSpan={2}>Zone de concentration</th>
+                {cats.map((c) => <th key={c} colSpan={5} className="rafas-groupe">{c}</th>)}
+                <th colSpan={2} className="rafas-groupe">Total général</th>
+              </tr>
+              <tr>
+                {cats.map((c) => (
+                  <React.Fragment key={c}>
+                    <th className="cs-nombre rafas-groupe" title="Assurés">A</th><th className="cs-nombre" title="Conjoints">C</th>
+                    <th className="cs-nombre" title="Enfants">E</th><th className="cs-nombre">Nombre</th><th className="cs-nombre">%</th>
+                  </React.Fragment>
+                ))}
+                <th className="cs-nombre rafas-groupe">Nombre</th><th className="cs-nombre">%</th>
+              </tr>
+            </thead>
+            <tbody>
+              {r.Zones.map((z) => (
+                <tr key={z.Zone} className={classe(z.Niveau)}>
+                  <td>{z.Zone}</td>
+                  {cats.map((c) => {
+                    const x = z.ParCategorie[c] || {};
+                    return (
+                      <React.Fragment key={c}>
+                        <td className="cs-nombre rafas-groupe">{entier(x.A)}</td><td className="cs-nombre">{entier(x.C)}</td><td className="cs-nombre">{entier(x.E)}</td>
+                        <td className="cs-nombre"><strong>{entier(x.Total)}</strong></td><td className="cs-nombre">{pct(x.Part, 1)}</td>
+                      </React.Fragment>
+                    );
+                  })}
+                  <td className="cs-nombre rafas-groupe"><strong>{entier(z.Total)}</strong></td><td className="cs-nombre">{pct(z.Part, 1)}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+    </Carte>
+  );
+};
+
+// Mise à jour de l'effectif : incorporation ou retrait de familles en cours de période (avenant, onglet Fonds) ; nouvel effectif du gestionnaire
+const MiseAJourEffectif = () => {
+  const [, setParams] = useSearchParams();
+  const gerer = aLeDroit('rafas.manage');
+  const importer = aLeDroit('rafas.import');
+  if (!gerer && !importer) return null;
+  const aller = (onglet, mouvement) => setParams((p) => {
+    const n = new URLSearchParams(p);
+    n.set('onglet', onglet);
+    if (mouvement) n.set('mouvement', mouvement);
+    return n;
+  }, { replace: true });
+  return (
+    <div className="rafas-maj-effectif">
+      {gerer && <button type="button" className="btn btn-primary rafas-bouton" onClick={() => aller('fonds', 'INCORPORATION')}><UserPlus size={15} /> Incorporer des familles</button>}
+      {gerer && <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => aller('fonds', 'RETRAIT')}><UserMinus size={15} /> Retirer des familles</button>}
+      {importer && <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => aller('imports')}><FileUp size={15} /> Importer un nouvel effectif</button>}
+    </div>
+  );
+};
 
 export const FicheFamille = ({ id, matricule, onFermer }) => {
   const { error: toastError } = useToast();
@@ -57,7 +163,7 @@ export const FicheFamille = ({ id, matricule, onFermer }) => {
 
 const ListeBeneficiaires = ({ id, donnees, onFamille }) => {
   const { error: toastError } = useToast();
-  const [filtres, setFiltres] = useState({ q: '', college: '', lien: '', zone: '', page: 1 });
+  const [filtres, setFiltres] = useState({ q: '', entreprise: '', categorie: '', lien: '', zone: '', page: 1 });
   const [saisie, setSaisie] = useState('');
   const [liste, setListe] = useState(null);
   const situation = donnees.Situation?.IdImport;
@@ -76,9 +182,15 @@ const ListeBeneficiaires = ({ id, donnees, onFamille }) => {
     <Carte titre="Bénéficiaires" sousTitre={liste ? `${entier(liste.Total)} bénéficiaires dans l'effectif du ${dateFr(liste.Situation)} ; cliquez une ligne pour ouvrir la fiche de la famille.` : ''}>
       <div className="rafas-filtres-liste">
         <label className="rafas-recherche"><Search size={15} aria-hidden="true" /><input className="form-control" placeholder="Nom, adhérent ou matricule" value={saisie} onChange={(e) => setSaisie(e.target.value)} aria-label="Rechercher un bénéficiaire" /></label>
-        <select className="form-control" value={filtres.college} onChange={champ('college')} aria-label="Collège">
+        {(liste?.Entreprises || []).length > 1 && (
+          <select className="form-control" value={filtres.entreprise} onChange={champ('entreprise')} aria-label="Entreprise">
+            <option value="">Toutes les entreprises</option>
+            {liste.Entreprises.map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+        )}
+        <select className="form-control" value={filtres.categorie} onChange={champ('categorie')} aria-label="Collège">
           <option value="">Tous les collèges</option>
-          {donnees.Colleges.map((c) => <option key={c.Code} value={c.Code}>{c.Libelle}</option>)}
+          {(liste?.Categories || ['CADRES', 'AM/O']).map((x) => <option key={x} value={x}>{x}</option>)}
         </select>
         <select className="form-control" value={filtres.lien} onChange={champ('lien')} aria-label="Statut">
           <option value="">Tous les statuts</option><option value="A">Assurés</option><option value="C">Conjoint(e)s</option><option value="E">Enfants</option>
@@ -92,7 +204,8 @@ const ListeBeneficiaires = ({ id, donnees, onFamille }) => {
         <>
           <Tableau compact cle={(b) => b.Matricule} onLigne={(b) => onFamille(b.MatriculeAdherent || Math.floor(b.Matricule / 100))} vide="Aucun bénéficiaire ne correspond." colonnes={[
             { cle: 'Matricule', libelle: 'Matricule', rendu: (b) => String(b.Matricule) }, { cle: 'Nom', libelle: 'Bénéficiaire' }, { cle: 'Statut', libelle: 'Statut' },
-            { cle: 'Sexe', libelle: 'Sexe' }, { cle: 'Age', libelle: 'Âge', nombre: true }, { cle: 'College', libelle: 'Collège' }, { cle: 'Zone', libelle: 'Zone' },
+            { cle: 'Sexe', libelle: 'Sexe' }, { cle: 'Age', libelle: 'Âge', nombre: true }, { cle: 'Entreprise', libelle: 'Entreprise' }, { cle: 'Categorie', libelle: 'Collège' },
+            { cle: 'Zone', libelle: 'Zone' },
             { cle: 'Entree', libelle: 'Entrée', rendu: (b) => dateFr(b.Entree) }, { cle: 'Sortie', libelle: 'Sortie', rendu: (b) => (b.Sortie ? dateFr(b.Sortie) : '') },
           ]} lignes={liste.Lignes} />
           <div className="rafas-pagination">
@@ -120,6 +233,7 @@ const OngletEffectif = ({ id, donnees: a }) => {
         {total && <Tuile libelle="Sortis en un an" icone={UserMinus} valeur={entier(total.Sortis)} detail={`Taux de sortie ${pct(total.TauxSortie)}`} />}
         {total && <Tuile libelle="Présents les deux années" icone={UserCheck} valeur={entier(total.Presents)} detail={`Taux de maintien ${pct(total.TauxMaintien)}`} />}
       </div>
+      <MiseAJourEffectif />
       {total ? (
         <Carte titre="Effectif consolidé par collège" sousTitre={`Comparé à l'effectif du ${dateFr(a.Reference?.Date)} : présents les deux années, nouveaux et sortis.`}>
           <Tableau colonnes={[
@@ -135,6 +249,7 @@ const OngletEffectif = ({ id, donnees: a }) => {
             { cle: 'Total', libelle: 'Total', nombre: true }, { cle: 'Part', libelle: '%', nombre: true, rendu: (l) => pct(l.Part) }]} lignes={e.ParCollege.slice(0, -1)} pied={e.ParCollege[e.ParCollege.length - 1]} />
         </Carte>
       )}
+      <RepartitionPersonnes r={e.Repartition} />
       <div className="cs-deux">
         <Carte titre="Pyramide des âges" sousTitre={`Âge au ${a.Periode.AgeAu}, femmes et hommes.`}>
           <Pyramide libelleGauche="Femmes" libelleDroite="Hommes"

@@ -1,26 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
 import {
-  ArrowLeft, ArrowRight, Check, ChevronDown, CircleCheck, FileSpreadsheet, FileUp, Loader2, PencilLine, SlidersHorizontal, TriangleAlert, Upload,
+  ArrowLeft, ArrowRight, Check, ChevronDown, CircleCheck, FileSpreadsheet, FileUp, Loader2, SlidersHorizontal, TriangleAlert, Upload,
 } from 'lucide-react';
 import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import Modal from '../../../components/common/Modal';
 import { RechercheClient } from '../../../components/common/RechercheClient';
-import { Champ, ChampMontant, EditeurColleges, budgetColleges, dateFr, entier, francs, libelleRang, montantsFonds, nombre, periode, taux } from './rafasCommun';
+import {
+  Champ, ChampMontant, EditeurColleges, RepartitionEffectif, budgetColleges, dateFr, entier, entiteCollege, francs, libelleRang, memeNom, montantsFonds, nombre, periode, taux,
+} from './rafasCommun';
 
 /* =========================================================================
-   RAFAS : création d'une convention (demande du 2026-11-10 : « il y a des valeurs qui n'ont pas besoin d'être saisies, propose mieux »).
-   - Point de départ : le fichier du gestionnaire (effectif ou détail des sinistres VITALIS) donne le souscripteur, son code et son n° client,
-     les polices, la période et le rang de l'avenant, les collèges avec leurs familles, le rattachement des collèges du gestionnaire et les
-     zones (POST /api/rafas/conventions/proposition/, sans écriture) ; le client du portefeuille est retrouvé ; une convention existante
-     du même souscripteur est signalée.
-   - Conditions types (couverture, famille, âges, préavis, délais, honoraires, commission, barèmes) : celles de la dernière convention, repliées.
-   - Seule saisie restante : la cotisation annuelle par famille de chaque collège. À la fin, la convention est créée puis le même fichier
-     importé (effectif et relevé).
+   RAFAS : création d'une convention (demandes du 2026-11-10 et du 2026-12-10).
+   - L'effectif assuré d'abord : le fichier du gestionnaire doit contenir la liste de l'effectif ; il donne le souscripteur, son code et son
+     n° client, les polices, la période et le rang de l'avenant, les collèges avec leurs familles, le rattachement des collèges du
+     gestionnaire et les zones (POST /api/rafas/conventions/proposition/, sans écriture) ; le client du portefeuille est retrouvé ; une
+     convention existante du même souscripteur est signalée.
+   - Cotisations par famille : celles de la convention existante du même souscripteur, sinon celles que fixe la convention RAFAS
+     (« Cotisation annuelle par collège ») pour l'entité et la catégorie ; seules les manquantes restent à saisir.
+   - Premier versement du souscripteur, par entité du groupe : les honoraires de gestion (honoraires du gestionnaire et commission de
+     courtage, aux taux de l'exercice sur les cotisations) se prélèvent dessus ; le reste forme le fonds des sinistres, que débitent
+     ensuite les relevés du gestionnaire (alerte sous le seuil, appel de fonds conseillé).
+   - Conditions types (couverture, famille, âges, préavis, délais, taux, barèmes) : celles de la dernière convention, repliées.
+   - À la fin : la convention est créée avec son premier versement, puis l'effectif importé (et le relevé du même fichier, au choix).
    ========================================================================= */
 
-const ETAPES = ['Point de départ', 'Souscripteur et période', 'Cotisations', 'Récapitulatif'];
+const ETAPES = ['Effectif assuré', 'Souscripteur et période', 'Cotisations', 'Premier versement', 'Récapitulatif'];
+const MODES = [['VIREMENT', 'Virement'], ['CHEQUE', 'Chèque'], ['ESPECES', 'Espèces'], ['MOBILE', 'Mobile money'], ['COMPENSATION', 'Compensation']];
+const aujourdhui = () => new Date().toISOString().slice(0, 10);
 
 const ajouterUnAn = (iso) => {
   if (!iso) return '';
@@ -28,6 +36,16 @@ const ajouterUnAn = (iso) => {
   d.setFullYear(d.getFullYear() + 1);
   d.setDate(d.getDate() - 1);
   return d.toISOString().slice(0, 10);
+};
+
+// Entités du groupe souscripteur, dans l'ordre des collèges (règle du serveur) ; une seule : le souscripteur
+const entitesDe = (colleges, souscripteur) => {
+  const vues = [];
+  colleges.forEach((x) => {
+    const nom = entiteCollege(x, souscripteur);
+    if (nom && !vues.some((v) => memeNom(v, nom))) vues.push(nom);
+  });
+  return vues.length ? vues : [String(souscripteur || '').trim()];
 };
 
 const Repris = ({ visible }) => (visible ? <span className="rafas-repris" title="Valeur reprise du fichier du gestionnaire"><CircleCheck size={11} aria-hidden="true" />Fichier</span> : null);
@@ -45,7 +63,7 @@ const Conditions = ({ c, setC, e, setE, source }) => {
   const tx = (cle, setter) => (ev) => setter((x) => ({ ...x, [cle]: ev.target.value }));
   const resume = [
     `${taux(c.taux_soins)} soins externes, ${taux(c.taux_hospitalisation)} hospitalisation`,
-    `honoraires ${taux(e.taux_honoraires)}, commission ${taux(e.taux_commission)}`,
+    `honoraires du gestionnaire ${taux(e.taux_honoraires)}, commission de courtage ${taux(e.taux_commission)}`,
     `famille ${c.composition_famille}`, `âges ${c.age_adulte} ans, enfants ${c.age_enfant} ans, étudiants ${c.age_etudiant} ans`,
     `préavis ${c.preavis_mois} mois`, `alerte du fonds ${francs(montantsFonds(e).seuil)}, appel de fonds ${francs(montantsFonds(e).appel)}`,
   ];
@@ -68,7 +86,7 @@ const Conditions = ({ c, setC, e, setE, source }) => {
             <Champ libelle="Taux hospitalisation (%)"><input className="form-control rafas-nombre" value={c.taux_hospitalisation ?? ''} onChange={nb('taux_hospitalisation', setC)} /></Champ>
             <Champ libelle="Territoire"><input className="form-control" value={c.territoire || ''} onChange={tx('territoire', setC)} /></Champ>
             <Champ libelle="Honoraires du gestionnaire (%)"><input className="form-control rafas-nombre" value={e.taux_honoraires ?? ''} onChange={nb('taux_honoraires', setE)} /></Champ>
-            <Champ libelle="Commission du cabinet (%)" aide="Chiffre d'affaires du cabinet."><input className="form-control rafas-nombre" value={e.taux_commission ?? ''} onChange={nb('taux_commission', setE)} /></Champ>
+            <Champ libelle="Commission de courtage (%)" aide="Chiffre d'affaires du cabinet."><input className="form-control rafas-nombre" value={e.taux_commission ?? ''} onChange={nb('taux_commission', setE)} /></Champ>
             <Champ libelle="Seuil d'alerte du fonds (F)"><ChampMontant valeur={montantsFonds(e).seuil} vide={0} onChange={montant('seuil_alerte_montant')} /></Champ>
             <Champ libelle="Montant d'un appel de fonds (F)"><ChampMontant valeur={montantsFonds(e).appel} vide={0} onChange={montant('montant_appel')} /></Champ>
             <Champ libelle="Composition de la famille"><input className="form-control" value={c.composition_famille || ''} onChange={tx('composition_famille', setC)} /></Champ>
@@ -86,29 +104,25 @@ const Conditions = ({ c, setC, e, setE, source }) => {
   );
 };
 
-const PointDeDepart = ({ proposition, lecture, onFichier, onManuel, onOuvrirExistante }) => {
+const PointDeDepart = ({ proposition, lecture, onFichier, onOuvrirExistante }) => {
   const entree = useRef(null);
   const [survol, setSurvol] = useState(false);
   const p = proposition;
   return (
     <div className="rafas-depart">
       {!p && (
-        <>
-          <div className={`rafas-depot${survol ? ' survol' : ''}`} onDragOver={(ev) => { ev.preventDefault(); setSurvol(true); }} onDragLeave={() => setSurvol(false)}
-            onDrop={(ev) => { ev.preventDefault(); setSurvol(false); onFichier(ev.dataTransfer.files?.[0]); }}>
-            {lecture ? <><Loader2 size={26} className="spin" aria-hidden="true" /><p>{`Lecture de ${lecture}…`}</p></> : (
-              <>
-                <Upload size={26} aria-hidden="true" />
-                <p><strong>Recommandé : partez du fichier du gestionnaire.</strong></p>
-                <p className="cs-note">L'effectif ou le détail des sinistres VITALIS suffit : souscripteur, polices, période, collèges et familles en sont repris.
-                  Il ne restera qu'à indiquer la cotisation par famille de chaque collège.</p>
-                <button type="button" className="btn btn-primary rafas-bouton" onClick={() => entree.current?.click()}><FileUp size={15} /> Choisir le fichier</button>
-                <input ref={entree} type="file" accept=".xlsx,.xlsm" hidden onChange={(ev) => { onFichier(ev.target.files?.[0]); ev.target.value = ''; }} />
-              </>
-            )}
-          </div>
-          <button type="button" className="btn btn-link rafas-lien" onClick={onManuel}><PencilLine size={14} /> Saisir sans fichier</button>
-        </>
+        <div className={`rafas-depot${survol ? ' survol' : ''}`} onDragOver={(ev) => { ev.preventDefault(); setSurvol(true); }} onDragLeave={() => setSurvol(false)}
+          onDrop={(ev) => { ev.preventDefault(); setSurvol(false); onFichier(ev.dataTransfer.files?.[0]); }}>
+          {lecture ? <><Loader2 size={26} className="spin" aria-hidden="true" /><p>{`Lecture de ${lecture}…`}</p></> : (
+            <>
+              <Upload size={26} aria-hidden="true" />
+              <p><strong>La convention commence par l'effectif assuré.</strong></p>
+              <p className="cs-note">Choisissez la liste de l'effectif reçue du gestionnaire : souscripteur, polices, période, collèges et familles en sont repris.</p>
+              <button type="button" className="btn btn-primary rafas-bouton" onClick={() => entree.current?.click()}><FileUp size={15} /> Choisir l'effectif</button>
+              <input ref={entree} type="file" accept=".xlsx,.xlsm" hidden onChange={(ev) => { onFichier(ev.target.files?.[0]); ev.target.value = ''; }} />
+            </>
+          )}
+        </div>
       )}
       {p && (
         <div className="rafas-repris-liste">
@@ -126,52 +140,86 @@ const PointDeDepart = ({ proposition, lecture, onFichier, onManuel, onOuvrirExis
             </div>
           )}
           <ul>
+            <li><CircleCheck size={15} aria-hidden="true" /><span>Effectif assuré</span><strong>{`${entier(p.Familles)} familles, ${entier(p.Beneficiaires)} bénéficiaires au ${dateFr(p.Situation)}`}</strong></li>
             <li><CircleCheck size={15} aria-hidden="true" /><span>Souscripteur</span><strong>{`${p.Convention.souscripteur}${p.Convention.code_garant ? ` (code ${p.Convention.code_garant}${p.Convention.numero_client ? `, client n°${p.Convention.numero_client}` : ''})` : ''}`}</strong></li>
             {p.Client && <li><CircleCheck size={15} aria-hidden="true" /><span>Client du portefeuille</span><strong>{p.Client.nom}</strong></li>}
             <li><CircleCheck size={15} aria-hidden="true" /><span>Polices</span><strong>{p.Convention.polices || p.Polices.map((x) => x.Libelle).join(', ')}</strong></li>
             {p.Exercice.date_effet ? (
               <li><CircleCheck size={15} aria-hidden="true" /><span>Période</span><strong>{`${libelleRang(p.Exercice.rang)} ${periode(p.Exercice)}${p.Exercice.rang ? `, convention depuis le ${dateFr(p.Exercice.debut_convention)}` : ''}`}</strong></li>
-            ) : <li className="manque"><TriangleAlert size={15} aria-hidden="true" /><span>Période</span><strong>Absente du relevé : à indiquer à l'étape suivante</strong></li>}
-            <li><CircleCheck size={15} aria-hidden="true" /><span>Collèges</span><strong>{p.Colleges.map((x) => x.libelle).join(', ')}</strong></li>
-            {p.Beneficiaires ? (
-              <li><CircleCheck size={15} aria-hidden="true" /><span>Effectif</span><strong>{`${entier(p.Familles)} familles, ${entier(p.Beneficiaires)} bénéficiaires au ${dateFr(p.Situation)}`}</strong></li>
-            ) : <li className="manque"><TriangleAlert size={15} aria-hidden="true" /><span>Familles</span><strong>Pas d'effectif dans ce fichier : nombres à saisir</strong></li>}
+            ) : <li className="manque"><TriangleAlert size={15} aria-hidden="true" /><span>Période</span><strong>Absente du fichier : à indiquer à l'étape suivante</strong></li>}
+            <li><CircleCheck size={15} aria-hidden="true" /><span>Collèges</span><strong>{`${p.Colleges.length} : ${p.Colleges.map((x) => x.libelle).join(', ')}`}</strong></li>
             {p.Prestations > 0 && <li><CircleCheck size={15} aria-hidden="true" /><span>Relevé</span><strong>{`${entier(p.Prestations)} prestations de ${p.MoisReleves[0].toLowerCase()} à ${p.MoisReleves[1].toLowerCase()}`}</strong></li>}
-            <li><CircleCheck size={15} aria-hidden="true" /><span>Zones</span><strong>{`${new Set(p.Liens.map((l) => l.zone)).size} zones de concentration, ${p.Liens.length} collèges du gestionnaire rattachés`}</strong></li>
+            <li><CircleCheck size={15} aria-hidden="true" /><span>Zones</span><strong>{`${new Set(p.Liens.map((l) => l.zone)).size} zones de concentration`}</strong></li>
           </ul>
+          <RepartitionEffectif lignes={p.Repartition} />
         </div>
       )}
     </div>
   );
 };
 
+// Premier versement d'une entité : montant reçu (par défaut ses cotisations annuelles), date, mode, référence ; honoraires de gestion
+// prélevés et fonds des sinistres qui en reste
+const PremierVersement = ({ v, b, seuil, appel, prelever, plusieurs, onChange }) => {
+  const frais = prelever ? b.Honoraires + b.Commission : 0;
+  const fonds = (Number(v.montant ?? b.Cotisations) || 0) - frais;
+  return (
+    <div className={`rafas-versement${v.recu ? '' : ' inactif'}`}>
+      <div className="rafas-versement-tete">
+        <span><strong>{v.entite}</strong><small>{`Cotisations annuelles ${francs(b.Cotisations)}`}</small></span>
+        <label><input type="checkbox" checked={v.recu} onChange={(ev) => onChange({ recu: ev.target.checked })} /> Versement reçu</label>
+      </div>
+      {v.recu && (
+        <>
+          <div className="rafas-grille-4">
+            <Champ libelle="Montant versé (F)" requis><ChampMontant valeur={v.montant ?? b.Cotisations} onChange={(x) => onChange({ montant: x })} aria-label={`Montant versé, ${v.entite}`} /></Champ>
+            <Champ libelle="Date du versement" requis><input type="date" className="form-control" value={v.date_versement || ''} onChange={(ev) => onChange({ date_versement: ev.target.value })} /></Champ>
+            <Champ libelle="Mode"><select className="form-control" value={v.mode} onChange={(ev) => onChange({ mode: ev.target.value })}>{MODES.map(([x, l]) => <option key={x} value={x}>{l}</option>)}</select></Champ>
+            <Champ libelle="Référence"><input className="form-control" value={v.reference || ''} placeholder="N° de virement ou de chèque" onChange={(ev) => onChange({ reference: ev.target.value })} /></Champ>
+          </div>
+          <dl className="rafas-versement-calcul">
+            <div><dt>Honoraires du gestionnaire</dt><dd>{prelever ? `- ${francs(b.Honoraires)}` : '-'}</dd></div>
+            <div><dt>Commission de courtage</dt><dd>{prelever ? `- ${francs(b.Commission)}` : '-'}</dd></div>
+            <div><dt>Honoraires de gestion prélevés</dt><dd>{prelever ? `- ${francs(frais)}` : '-'}</dd></div>
+            <div className={`fonds${fonds < seuil ? ' sous-seuil' : ''}`}><dt>{`Fonds des sinistres${plusieurs ? `, ${v.entite}` : ''}`}</dt><dd>{francs(fonds)}</dd></div>
+          </dl>
+          {fonds < seuil && (
+            <p className="rafas-avertissement"><TriangleAlert size={15} aria-hidden="true" />
+              <span>{`Sous le seuil d'alerte de ${francs(seuil)} : un appel de fonds de ${francs(appel)} sera conseillé.`}</span></p>
+          )}
+        </>
+      )}
+    </div>
+  );
+};
+
 const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExistante }) => {
-  const { success, error: toastError } = useToast();
+  const { success, warning, error: toastError } = useToast();
   const [etape, setEtape] = useState(0);
   const [envoi, setEnvoi] = useState('');
   const [fichier, setFichier] = useState(null);
   const [lecture, setLecture] = useState('');
   const [proposition, setProposition] = useState(null);
-  const [importer, setImporter] = useState(true);
+  const [importerReleve, setImporterReleve] = useState(true);
   const [client, setClient] = useState(null);
   const [c, setC] = useState({});
   const [e, setE] = useState({});
   const [colleges, setColleges] = useState([]);
+  const [versements, setVersements] = useState([]);
+  const [prelever, setPrelever] = useState(true);
 
-  const initialiser = (m) => {
-    setC({ ...m.Convention, souscripteur: '', adresse: '', contact: '', representant: '', code_garant: '', numero_client: '', polices: '' });
-    setE({ ...m.Exercice, date_effet: '', date_echeance: '', date_signature: '', rang: 0 });
-    setColleges([]);
-    setClient(null);
-  };
   useEffect(() => {
     if (!ouvert || !modeles) return;
     setEtape(0);
     setFichier(null);
     setProposition(null);
-    setImporter(true);
-    initialiser(modeles);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    setImporterReleve(true);
+    setC({ ...modeles.Convention, souscripteur: '', adresse: '', contact: '', representant: '', code_garant: '', numero_client: '', polices: '' });
+    setE({ ...modeles.Exercice, date_effet: '', date_echeance: '', date_signature: '', rang: 0 });
+    setColleges([]);
+    setClient(null);
+    setVersements([]);
+    setPrelever(true);
   }, [ouvert, modeles]);
 
   const lire = async (f) => {
@@ -185,6 +233,7 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
       setE({ ...p.Exercice, date_signature: '' });
       setColleges(p.Colleges.map((x) => ({ ...x, code: '' })));
       setClient(p.Client ? { IdClient: p.Client.idclient, Nom: p.Client.nom, Telephone: p.Client.telephone, Adresse: p.Client.adresse } : null);
+      setVersements([]);
     } catch (err) {
       toastError(messageErreurApi(err));
     } finally {
@@ -192,13 +241,32 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
     }
   };
 
+  // Premier versement : une ligne par entité, gardée quand on revient en arrière ; montant par défaut = cotisations de l'entité
+  const entites = entitesDe(colleges, c.souscripteur);
+  const budgetEntite = (nom) => budgetColleges(entites.length > 1 ? colleges.filter((x) => memeNom(entiteCollege(x, c.souscripteur), nom)) : colleges,
+    e.taux_honoraires, e.taux_commission);
+  useEffect(() => {
+    if (etape !== 3) return;
+    setVersements((avant) => entites.map((nom) => avant.find((v) => memeNom(v.entite, nom))
+      || { entite: nom, recu: true, montant: null, date_versement: aujourdhui(), mode: 'VIREMENT', reference: '' }));
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [etape]);
+  const changerVersement = (i, champs) => setVersements((vs) => vs.map((v, j) => (j === i ? { ...v, ...champs } : v)));
+  const verses = versements.filter((v) => v.recu).map((v) => ({ ...v, montant: v.montant ?? budgetEntite(v.entite).Cotisations }));
+  const totalVerse = verses.reduce((s, v) => s + (Number(v.montant) || 0), 0);
+  const fraisPreleves = prelever ? verses.reduce((s, v) => { const x = budgetEntite(v.entite); return s + x.Honoraires + x.Commission; }, 0) : 0;
+  const { seuil, appel } = montantsFonds(e);
+
   const b = budgetColleges(colleges, e.taux_honoraires, e.taux_commission);
   const manquantes = colleges.filter((x) => !Number(x.cotisation));
+  const fixees = colleges.filter((x) => x.cotisation_source === 'convention').length;
+  const incomplet = verses.find((v) => !(Number(v.montant) > 0) || !v.date_versement);
   const erreurs = [
-    null,
+    !proposition && "Choisissez la liste de l'effectif.",
     (!String(c.souscripteur || '').trim() && 'Indiquez le souscripteur.') || ((!e.date_effet || !e.date_echeance || e.date_echeance <= e.date_effet) && "Indiquez la période : l'échéance suit la date d'effet."),
     (!colleges.length && 'Ajoutez au moins un collège.') || (colleges.some((x) => !String(x.libelle || '').trim()) && 'Chaque collège a un libellé.')
       || (manquantes.length && `Cotisation par famille à indiquer : ${manquantes.map((x) => x.libelle).join(', ')}.`),
+    incomplet && `Indiquez le montant et la date du premier versement de ${incomplet.entite}.`,
     null,
   ];
   const bloquant = erreurs[etape];
@@ -213,24 +281,28 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
       const liens = (proposition?.Liens || []).map((l) => ({ ...l, college_libelle: (colleges.find((x) => (x.codes || []).includes(l.code_college)) || {}).libelle || '' }));
       const r = await rafasApi.creer({
         Convention: { ...c, idclient: client?.IdClient || null },
-        Exercice: { ...e, colleges: colleges.map(({ codes, beneficiaires, ...x }) => x) },
+        Exercice: { ...e, colleges: colleges.map(({ codes, beneficiaires, cotisation_source: source, entite, ...x }) => x) },
         Liens: liens,
+        Versements: verses.map((v) => ({ entite: v.entite, montant: v.montant, date_versement: v.date_versement, mode: v.mode, reference: v.reference, prelever_frais: prelever })),
       });
       const id = r.Convention.idconvention;
+      // Effectif importé d'office (la convention commence par lui), relevé du même fichier au choix
+      const feuilles = [...effectifs, ...(importerReleve ? releves : [])];
       let importe = false;
-      if (fichier && importer && (effectifs.length || releves.length)) {
+      if (fichier && feuilles.length) {
         setEnvoi('import');
         try {
           await rafasApi.importer(id, fichier, {
-            feuilles: [...effectifs, ...releves].map((f) => f.Feuille),
+            feuilles: feuilles.map((f) => f.Feuille),
             situations: Object.fromEntries(effectifs.filter((f) => f.Situation).map((f) => [f.Feuille, f.Situation])),
           });
           importe = true;
         } catch (err) {
-          toastError(`Convention créée, mais import du fichier impossible : ${messageErreurApi(err)}`);
+          toastError(`Convention créée, mais l'effectif n'a pas pu être importé : ${messageErreurApi(err)} Importez-le depuis l'onglet Fichiers du gestionnaire.`);
         }
       }
-      success(`Convention RAFAS ${c.souscripteur} enregistrée${importe ? ' et fichier du gestionnaire importé' : ''}.`);
+      success(`Convention RAFAS ${c.souscripteur} enregistrée${verses.length ? ' avec son premier versement' : ''}${importe ? ', effectif importé' : ''}.`);
+      if (!verses.length) warning(`Aucun versement reçu : le fonds est vide, un appel de fonds de ${francs(appel)} est conseillé.`);
       onCree(id, importe);
     } catch (err) {
       toastError(messageErreurApi(err));
@@ -251,10 +323,7 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
         ))}
       </ol>
       <div className="rafas-etape" key={etape}>
-        {etape === 0 && (
-          <PointDeDepart proposition={proposition} lecture={lecture} onFichier={lire} onManuel={() => { initialiser(modeles); setProposition(null); setFichier(null); setEtape(1); }}
-            onOuvrirExistante={onOuvrirExistante} />
-        )}
+        {etape === 0 && <PointDeDepart proposition={proposition} lecture={lecture} onFichier={lire} onOuvrirExistante={onOuvrirExistante} />}
         {etape === 1 && (
           <>
             <div className="rafas-grille-2">
@@ -291,35 +360,60 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
         {etape === 2 && (
           <>
             <p className="rafas-consigne">
-              {repris ? `${colleges.length} collèges repris du fichier, avec leurs familles. Indiquez la cotisation annuelle par famille de chaque collège, telle qu'elle figure à la convention ou au dernier avenant ; plafond annuel et barème sont ceux de la catégorie.`
-                : 'Ajoutez les collèges de la convention, leur cotisation annuelle par famille et leur nombre de familles ; plafond annuel et barème sont proposés selon la catégorie.'}
+              {`${colleges.length} collèges repris de l'effectif, avec leurs familles.`}
+              {fixees ? ` Cotisation annuelle par famille reprise de la convention pour ${fixees === colleges.length ? 'tous' : `${fixees} d'entre eux`}.` : ''}
+              {manquantes.length ? ` Indiquez la cotisation par famille des ${manquantes.length === colleges.length ? 'collèges' : `${manquantes.length} autres`}, telle qu'elle figure à la convention ou au dernier avenant.` : ''}
             </p>
             <EditeurColleges colleges={colleges} onChange={setColleges} modeles={modeles?.Colleges} exigerCotisation />
           </>
         )}
         {etape === 3 && (
+          <div className="rafas-versements">
+            <p className="rafas-consigne">Provision versée par le souscripteur en début d'exercice. Les honoraires de gestion se prélèvent dessus ; le reste forme le fonds des sinistres.</p>
+            <label className="rafas-importer-aussi">
+              <input type="checkbox" checked={prelever} onChange={(ev) => setPrelever(ev.target.checked)} />
+              <span>
+                <strong>Prélever les honoraires de gestion sur ce versement</strong>
+                <span>{`Honoraires du gestionnaire ${taux(e.taux_honoraires)} et commission de courtage ${taux(e.taux_commission)} des cotisations de l'exercice.`}</span>
+              </span>
+            </label>
+            {versements.map((v, i) => (
+              <PremierVersement key={v.entite} v={v} b={budgetEntite(v.entite)} seuil={seuil} appel={appel} prelever={prelever} plusieurs={versements.length > 1}
+                onChange={(champs) => changerVersement(i, champs)} />
+            ))}
+          </div>
+        )}
+        {etape === 4 && (
           <div className="rafas-recap">
             <div className="cs-tuiles larges">
               <div className="cs-tuile"><div className="cs-tuile-libelle">Cotisations annuelles</div><div className="cs-tuile-valeur">{francs(b.Cotisations)}</div>
                 <div className="cs-tuile-detail">{`${entier(colleges.reduce((s, x) => s + (Number(x.familles) || 0), 0))} familles, ${colleges.length} collèges`}</div></div>
               <div className="cs-tuile"><div className="cs-tuile-libelle">Honoraires du gestionnaire</div><div className="cs-tuile-valeur">{francs(b.Honoraires)}</div><div className="cs-tuile-detail">{`${taux(e.taux_honoraires)} des cotisations`}</div></div>
-              <div className="cs-tuile rafas-tuile-accent"><div className="cs-tuile-libelle">Commission du cabinet</div><div className="cs-tuile-valeur">{francs(b.Commission)}</div><div className="cs-tuile-detail">{`${taux(e.taux_commission)}, chiffre d'affaires`}</div></div>
-              <div className="cs-tuile"><div className="cs-tuile-libelle">Enveloppe des sinistres</div><div className="cs-tuile-valeur">{francs(b.Enveloppe)}</div><div className="cs-tuile-detail">Cotisations moins honoraires et commission</div></div>
+              <div className="cs-tuile rafas-tuile-accent"><div className="cs-tuile-libelle">Commission de courtage</div><div className="cs-tuile-valeur">{francs(b.Commission)}</div><div className="cs-tuile-detail">{`${taux(e.taux_commission)}, chiffre d'affaires`}</div></div>
+              <div className="cs-tuile"><div className="cs-tuile-libelle">Premier versement</div><div className="cs-tuile-valeur">{verses.length ? francs(totalVerse) : 'Non reçu'}</div>
+                <div className="cs-tuile-detail">{verses.length ? `Fonds des sinistres ${francs(totalVerse - fraisPreleves)}` : `Appel de fonds conseillé : ${francs(appel)}`}</div></div>
             </div>
             <dl className="cs-chiffres-cles">
               <div><dt>Souscripteur</dt><dd>{c.souscripteur || '-'}</dd></div>
               <div><dt>Gestionnaire</dt><dd>{c.gestionnaire}</dd></div>
               <div><dt>Exercice</dt><dd>{`${libelleRang(e.rang || 0)} ${periode(e)}`}</dd></div>
               <div><dt>Polices</dt><dd>{c.polices || '-'}</dd></div>
+              {verses.map((v) => (
+                <div key={v.entite}><dt>{`Versement${verses.length > 1 ? `, ${v.entite}` : ''}`}</dt><dd>{`${francs(v.montant)} le ${dateFr(v.date_versement)}`}</dd></div>
+              ))}
+              <div><dt>Honoraires de gestion prélevés</dt><dd>{prelever && verses.length ? francs(fraisPreleves) : 'Aucun'}</dd></div>
             </dl>
             <Conditions c={c} setC={setC} e={e} setE={setE} source={modeles?.Source} />
-            {fichier && (effectifs.length > 0 || releves.length > 0) && (
+            {effectifs.length > 0 && (
+              <p className="rafas-avertissement info"><CircleCheck size={15} aria-hidden="true" />
+                <span>{`Effectif importé avec la convention : ${effectifs.map((f) => `${entier(f.Beneficiaires ?? f.Lignes)} bénéficiaires au ${dateFr(f.Situation)}`).join(' ; ')}.`}</span></p>
+            )}
+            {releves.length > 0 && (
               <label className="rafas-importer-aussi">
-                <input type="checkbox" checked={importer} onChange={(ev) => setImporter(ev.target.checked)} />
+                <input type="checkbox" checked={importerReleve} onChange={(ev) => setImporterReleve(ev.target.checked)} />
                 <span>
-                  <strong>Importer aussi le fichier du gestionnaire</strong>
-                  <span>{[...effectifs.map((f) => `effectif du ${dateFr(f.Situation)} : ${entier(f.Beneficiaires ?? f.Lignes)} bénéficiaires`),
-                    ...releves.map((f) => `relevé « ${f.Feuille} » : ${entier(f.Lignes)} prestations`)].join(' ; ')}</span>
+                  <strong>Importer aussi le relevé des prestations</strong>
+                  <span>{releves.map((f) => `« ${f.Feuille} » : ${entier(f.Lignes)} prestations`).join(' ; ')}</span>
                 </span>
               </label>
             )}
@@ -338,7 +432,7 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
         ) : (
           <button type="button" className="btn btn-primary rafas-bouton" disabled={Boolean(envoi)} onClick={enregistrer}>
             {envoi ? <Loader2 size={15} className="spin" /> : <Check size={15} />}
-            {envoi === 'import' ? ' Import du fichier…' : envoi ? ' Création…' : fichier && importer ? ' Créer la convention et importer le fichier' : ' Créer la convention'}
+            {envoi === 'import' ? " Import de l'effectif…" : envoi ? ' Création…' : ' Créer la convention'}
           </button>
         )}
       </div>

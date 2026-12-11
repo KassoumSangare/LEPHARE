@@ -1,8 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import {
-  ArrowLeft, BarChart3, Building2, FileDown, FileSpreadsheet, FileText, FileUp, HeartHandshake, LayoutDashboard, Loader2, RotateCcw, ShieldAlert,
-  Users, Wallet,
+  ArrowLeft, BarChart3, Building2, FileDown, FileSpreadsheet, FileText, FileUp, HeartHandshake, LayoutDashboard, Loader2, RotateCcw,
+  ShieldAlert, Users, Wallet,
 } from 'lucide-react';
 import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
@@ -30,7 +30,7 @@ const GROUPES = [
 ];
 const AVEC_ANALYSE = new Set(['ensemble', 'effectif', 'depenses', 'controles']);
 const SEUILS = [300000, 400000, 500000, 750000, 1000000];
-const FILTRES_VIDES = { du: '', au: '', colleges: '', seuil: '' };
+const FILTRES_VIDES = { du: '', au: '', entreprise: '', categorie: '', seuil: '' };
 
 const moisDe = (debut, fin) => {
   const liste = [];
@@ -45,6 +45,36 @@ const moisDe = (debut, fin) => {
   return liste;
 };
 
+/* Entreprise et collège analysés (règle du 2026-12-10 : « EXAT et CLUB SAINT sont des entreprises, le collège est AM/O et CADRES ») : le
+   serveur retient les collèges de la convention de cette entreprise et de ce collège ; aucun choix = tout l'effectif. */
+const FiltreEntrepriseCollege = ({ colleges, filtres, setFiltres }) => {
+  const entreprises = [...new Set(colleges.map((c) => c.Entite).filter(Boolean))];
+  const categories = ['CADRES', 'AM/O'].filter((x) => colleges.some((c) => c.Categorie === x));
+  const choisir = (cle) => (e) => setFiltres((f) => ({ ...f, [cle]: e.target.value }));
+  return (
+    <>
+      {entreprises.length > 1 && (
+        <label className="cs-filtre">
+          <span>Entreprise</span>
+          <select className="form-control" value={filtres.entreprise} onChange={choisir('entreprise')}>
+            <option value="">Toutes</option>
+            {entreprises.map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </label>
+      )}
+      {categories.length > 1 && (
+        <label className="cs-filtre">
+          <span>Collège</span>
+          <select className="form-control" value={filtres.categorie} onChange={choisir('categorie')}>
+            <option value="">AM/O et CADRES</option>
+            {categories.map((x) => <option key={x} value={x}>{x}</option>)}
+          </select>
+        </label>
+      )}
+    </>
+  );
+};
+
 const BarreFiltres = ({ filtres, setFiltres, donnees, convention, chargement }) => {
   const mois = useMemo(() => {
     const ensemble = new Set((convention?.MoisDisponibles || []).map((m) => m.slice(0, 7)));
@@ -54,22 +84,13 @@ const BarreFiltres = ({ filtres, setFiltres, donnees, convention, chargement }) 
   const disponibles = new Set((convention?.MoisDisponibles || []).map((m) => m.slice(0, 7)));
   const du = filtres.du || donnees?.Periode?.Du?.slice(0, 7) || '';
   const au = filtres.au || donnees?.Periode?.Au?.slice(0, 7) || '';
-  const selection = filtres.colleges ? filtres.colleges.split(',') : [];
-  // Aucun choix = tous les collèges : un clic retire le collège ; revenir à tous efface le choix
-  const basculer = (code) => {
-    const tous = (donnees?.Colleges || []).map((c) => c.Code);
-    const actuels = selection.length ? selection : tous;
-    const suivant = actuels.includes(code) ? actuels.filter((c) => c !== code) : [...actuels, code];
-    if (!suivant.length) return;
-    setFiltres((f) => ({ ...f, colleges: suivant.length === tous.length ? '' : suivant.join(',') }));
-  };
   const appliquerExercice = (id) => {
     const e = (convention?.Exercices || []).find((x) => String(x.idexercice) === id);
     if (e) setFiltres((f) => ({ ...f, du: e.date_effet.slice(0, 7), au: e.date_echeance.slice(0, 7) }));
   };
   const actifs = Object.values(filtres).some(Boolean);
   return (
-    <div className="glass-panel cs-filtres" role="search" aria-label="Période et collèges analysés">
+    <div className="glass-panel cs-filtres" role="search" aria-label="Période, entreprise et collège analysés">
       <label className="cs-filtre">
         <span>Exercice</span>
         <select className="form-control" value="" onChange={(e) => appliquerExercice(e.target.value)}>
@@ -95,15 +116,7 @@ const BarreFiltres = ({ filtres, setFiltres, donnees, convention, chargement }) 
           {SEUILS.map((s) => <option key={s} value={s}>{`${s.toLocaleString('fr-FR')} F`}</option>)}
         </select>
       </label>
-      <div className="cs-filtre large">
-        <span>Collèges analysés</span>
-        <div className="rafas-puces" role="group" aria-label="Collèges">
-          {(donnees?.Colleges || []).map((c) => (
-            <button key={c.Code} type="button" className={`rafas-puce${!selection.length || selection.includes(c.Code) ? ' active' : ''}`} aria-pressed={!selection.length || selection.includes(c.Code)}
-              onClick={() => basculer(c.Code)}>{c.Libelle}</button>
-          ))}
-        </div>
-      </div>
+      {(donnees?.Colleges || []).length > 0 && <FiltreEntrepriseCollege colleges={donnees.Colleges} filtres={filtres} setFiltres={setFiltres} />}
       {actifs && (
         <button type="button" className="btn btn-secondary cs-filtre-bouton" onClick={() => setFiltres(FILTRES_VIDES)}>
           <RotateCcw size={14} aria-hidden="true" /> Exercice en cours

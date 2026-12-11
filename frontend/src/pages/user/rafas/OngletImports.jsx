@@ -5,7 +5,7 @@ import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
 import { confirmer } from '../../../utils/dialogue';
 import { messageErreurApi } from '../../../utils/financeUtils';
-import { Badge, Carte, Tableau, dateFr, entier, francs, francsCourts, moisFr } from './rafasCommun';
+import { Badge, Carte, RepartitionEffectif, Tableau, dateFr, entier, francs, francsCourts, moisFr } from './rafasCommun';
 
 /* Fichiers du gestionnaire : relevés de prestations (DETAIL DES SINISTRES, ETATS PERSONNALISES) et effectifs (EFFECTIF ...), reconnus par
    leurs en-têtes ; lecture sans écriture, choix des feuilles, puis import. Un mois de clôture importé remplace celui déjà en base pour les
@@ -45,6 +45,7 @@ const Feuille = ({ f, coche, onCocher, situation, onSituation }) => (
         </div>
         {f.Motif && <p className="rafas-erreur"><TriangleAlert size={14} aria-hidden="true" /> {f.Motif}</p>}
         {!situation && coche && <p className="rafas-erreur">Indiquez la date de situation de cet effectif.</p>}
+        <RepartitionEffectif lignes={f.Repartition} />
       </div>
     )}
   </div>
@@ -84,8 +85,15 @@ const Depot = ({ id, onModifie, onImporte }) => {
       const r = await rafasApi.importer(id, fichier, { feuilles: choisies.map((x) => x.Feuille), situations });
       const morceaux = [r.Prestations && `${entier(r.Prestations)} prestations (${francs(r.Rembourse)})`, r.Beneficiaires && `${entier(r.Beneficiaires)} bénéficiaires`].filter(Boolean);
       success(`Import terminé : ${morceaux.join(' et ')}.${r.Remplacees ? ` ${entier(r.Remplacees)} lignes déjà importées remplacées.` : ''}`);
-      // Consommations qui dépassent la provision reçue : signalées (onglet Fonds, appel de fonds à émettre), jamais refusées
-      (r.AlertesFonds || []).forEach((a) => warning(`Dépassement des fonds reçus${a.Entite ? `, ${a.Entite}` : ''} : provision de ${francs(a.Apres)} après cet import, ${francs(a.Avant)} avant.`));
+      // Le relevé débite la provision : passage sous le seuil d'alerte ou dépassement des fonds reçus signalé avec l'appel de fonds conseillé,
+      // jamais refusé (onglet Fonds)
+      (r.AlertesFonds || []).forEach((a) => {
+        const qui = a.Entite ? `, ${a.Entite}` : '';
+        const appel = a.AppelConseille > 0 ? ` Appel de fonds conseillé : ${francs(a.AppelConseille)}.` : a.EnAttente > 0 ? ` ${francs(a.EnAttente)} appelés restent à verser.` : '';
+        warning(a.Niveau === 'depassement'
+          ? `Dépassement des fonds reçus${qui} : provision de ${francs(a.Apres)} après cet import${a.Avant !== null && a.Avant !== undefined ? `, ${francs(a.Avant)} avant` : ''}.${appel}`
+          : `Provision sous le seuil d'alerte${qui} : ${francs(a.Apres)} disponibles après cet import, seuil de ${francs(a.Seuil)}.${appel}`);
+      });
       setFichier(null);
       setAnalyse(null);
       onModifie(r.Convention);

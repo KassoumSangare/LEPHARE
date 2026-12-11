@@ -28,23 +28,25 @@ export const Navbar = ({ onToggleMobileSidebar }) => {
     return () => { actif = false; clearInterval(minuterie); };
   }, [voitCaisse]);
 
-  // Devis arrivant à échéance ou échus récemment (cloche) : relus toutes les 5 minutes, au retour sur l'onglet et
-  // à chaque changement d'écran (un devis confirmé ou modifié sort de la liste)
+  // Devis arrivant à échéance ou échus récemment et fonds RAFAS sous le seuil d'alerte (cloche) : relus toutes les 5 minutes, au retour
+  // sur l'onglet et à chaque changement d'écran (un devis confirmé ou modifié sort de la liste)
   const voitDevis = peut('devis.view');
+  const voitRafas = peut('rafas.view');
   const { pathname } = useLocation();
   const [alertesDevis, setAlertesDevis] = useState(null);
+  const [alertesRafas, setAlertesRafas] = useState([]);
   useEffect(() => {
-    if (!voitDevis) { setAlertesDevis(null); return undefined; }
+    if (!voitDevis && !voitRafas) { setAlertesDevis(null); setAlertesRafas([]); return undefined; }
     let actif = true;
     const charger = () => cockpitApi.alertes()
-      .then((d) => { if (actif) setAlertesDevis(d?.Devis || null); })
+      .then((d) => { if (actif) { setAlertesDevis(d?.Devis || null); setAlertesRafas(Array.isArray(d?.Rafas) ? d.Rafas : []); } })
       .catch(() => {});
     charger();
     const minuterie = setInterval(charger, 5 * 60 * 1000);
     const auRetour = () => { if (document.visibilityState === 'visible') charger(); };
     document.addEventListener('visibilitychange', auRetour);
     return () => { actif = false; clearInterval(minuterie); document.removeEventListener('visibilitychange', auRetour); };
-  }, [voitDevis, pathname]);
+  }, [voitDevis, voitRafas, pathname]);
 
   // Bascule Production / Administration : seulement si au moins un écran d'administration est permis
   const isPrivileged = accesAdministration;
@@ -208,7 +210,7 @@ export const Navbar = ({ onToggleMobileSidebar }) => {
         </button>
 
         {/* Cloche : messages de la session (chaque notification l'incrémente) et chèques à déposer */}
-        <ClocheNotifications alertesCheques={alertesCheques} voitCaisse={voitCaisse} alertesDevis={alertesDevis} />
+        <ClocheNotifications alertesCheques={alertesCheques} voitCaisse={voitCaisse} alertesDevis={alertesDevis} alertesRafas={alertesRafas} />
 
         {/* User Card */}
         <div

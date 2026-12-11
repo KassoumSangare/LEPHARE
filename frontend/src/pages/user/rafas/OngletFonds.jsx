@@ -1,4 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
   Ban, Banknote, Building2, Check, CircleAlert, Coins, HandCoins, LineChart, Loader2, Plus, Printer, ReceiptText, ShieldCheck, Trash2, TrendingUp, Undo2, UserMinus,
   UserPlus, Users, Wallet,
@@ -17,10 +18,13 @@ import {
 } from './rafasCommun';
 
 /* Fonds du régime d'un exercice : budget (familles de la convention et effectif du gestionnaire), dépenses remboursées, appels de fonds et
-   versements du souscripteur, solde et appel conseillé ; honoraires du gestionnaire et commission du cabinet (chiffre d'affaires). */
+   versements du souscripteur, solde et appel conseillé ; honoraires de gestion : honoraires du gestionnaire et commission de courtage
+   (chiffre d'affaires du cabinet), prélevés sur le premier versement de chaque entité (demande du 2026-12-10). */
 
 const MODES = [['VIREMENT', 'Virement'], ['CHEQUE', 'Chèque'], ['ESPECES', 'Espèces'], ['MOBILE', 'Mobile money'], ['COMPENSATION', 'Compensation']];
-const libelleMode = (m) => (MODES.find((x) => x[0] === m) || [m, m || '-'])[1];
+// Honoraires de gestion réglés sur la provision du souscripteur (sante/rafas.py MODE_PRELEVEMENT)
+const PRELEVEMENT = ['PRELEVEMENT', 'Prélevé sur la provision'];
+const libelleMode = (m) => ([...MODES, PRELEVEMENT].find((x) => x[0] === m) || [m, m || '-'])[1];
 const aujourdhui = () => new Date().toISOString().slice(0, 10);
 const joursEntre = (du, au) => Math.round((new Date(`${au}T00:00:00`) - new Date(`${du}T00:00:00`)) / 86400000) + 1;
 const jourSuivant = (iso) => {
@@ -155,13 +159,28 @@ const ChoixEntite = ({ fonds, valeur, onChange, libelle = 'Entité' }) => (
   </Champ>
 );
 
+// Honoraires de gestion encore à prélever pour une entité : aucune facture du gestionnaire ni de commission sur l'exercice ; ses montants
+// selon la convention (cotisations après incorporations et retraits) et ses versements déjà reçus
+const fraisEntite = (fonds, entite) => {
+  const x = (fonds.ParEntite && !fonds.Entite ? fonds.ParEntite.find((e) => memeEntite(e.Entite, entite)) : fonds) || null;
+  if (!x) return null;
+  const emis = (x.HonorairesEmis?.GESTIONNAIRE || 0) + (x.HonorairesEmis?.COURTIER || 0);
+  const montant = (x.Budget?.Honoraires || 0) + (x.Budget?.Commission || 0);
+  return emis || !montant ? null : { Honoraires: x.Budget.Honoraires, Commission: x.Budget.Commission, Total: montant, Versements: x.Versements || 0 };
+};
+
 const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
   const [d, setD] = useState({});
   useEffect(() => {
-    if (ouvert) setD({ date_versement: aujourdhui(), montant: appel ? appel.reste : '', mode: 'VIREMENT', reference: '', banque: '', idappel: appel?.idappel || '', entite: fonds.Entite || '' });
+    if (ouvert) setD({ date_versement: aujourdhui(), montant: appel ? appel.reste : '', mode: 'VIREMENT', reference: '', banque: '', idappel: appel?.idappel || '', entite: fonds.Entite || '', prelever: null });
   }, [ouvert, appel, fonds.Entite]);
   const ouverts = fonds.Appels.filter((x) => x.reste > 0);
   const choixEntite = plusieursEntites(fonds) && !d.idappel;
+  const appelChoisi = ouverts.find((o) => String(o.idappel) === String(d.idappel));
+  const entite = appelChoisi ? appelChoisi.entite : (d.entite || fonds.Entite || (fonds.Entites || [])[0] || '');
+  const frais = plusieursEntites(fonds) && !entite ? null : fraisEntite(fonds, entite);
+  // Premier versement de l'entité : prélèvement coché d'office ; une entité déjà approvisionnée sans honoraires facturés (réglés à part) : décoché
+  const prelever = Boolean(frais) && (d.prelever ?? frais.Versements === 0);
   return (
     <Modal isOpen={ouvert} onClose={onFermer} title="Versement du souscripteur" subtitle="Somme reçue pour alimenter le fonds du régime">
       <div className="rafas-grille-2">
@@ -177,11 +196,20 @@ const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
         <Champ libelle="Mode"><select className="form-control" value={d.mode} onChange={(e) => setD({ ...d, mode: e.target.value })}>{MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Champ>
         <Champ libelle="Référence"><input className="form-control" value={d.reference || ''} onChange={(e) => setD({ ...d, reference: e.target.value })} placeholder="N° de virement ou de chèque" /></Champ>
         <Champ libelle="Banque"><input className="form-control" value={d.banque || ''} onChange={(e) => setD({ ...d, banque: e.target.value })} /></Champ>
+        {frais && (
+          <label className="rafas-importer-aussi" style={{ gridColumn: '1 / -1' }}>
+            <input type="checkbox" checked={prelever} onChange={(e) => setD({ ...d, prelever: e.target.checked })} />
+            <span>
+              <strong>{`Prélever les honoraires de gestion sur ce versement : ${francs(frais.Total)}`}</strong>
+              <span>{`Honoraires du gestionnaire ${francs(frais.Honoraires)} et commission de courtage ${francs(frais.Commission)}${plusieursEntites(fonds) ? `, ${entite}` : ''}.`}</span>
+            </span>
+          </label>
+        )}
       </div>
       <div className="rafas-pied-assistant">
         <button type="button" className="btn btn-secondary" onClick={onFermer}>Annuler</button>
         <button type="button" className="btn btn-primary rafas-bouton" disabled={!d.montant || !d.date_versement || (choixEntite && !d.entite)}
-          onClick={() => onValider({ ...d, idappel: d.idappel || null, entite: d.idappel ? '' : d.entite })}><Check size={15} /> Enregistrer</button>
+          onClick={() => onValider({ ...d, idappel: d.idappel || null, entite: d.idappel ? '' : d.entite, prelever_frais: prelever })}><Check size={15} /> Enregistrer</button>
       </div>
     </Modal>
   );
@@ -205,7 +233,7 @@ const FormulaireFacture = ({ fonds, beneficiaire, ouvert, onFermer, onValider })
   const calcule = Math.round((base * taux) / 100);
   const montant = d.montant === null || d.montant === undefined || d.montant === '' ? calcule : d.montant;
   return (
-    <Modal isOpen={ouvert} onClose={onFermer} title={beneficiaire === 'COURTIER' ? 'Facture de commission du cabinet' : 'Honoraires du gestionnaire'}
+    <Modal isOpen={ouvert} onClose={onFermer} title={beneficiaire === 'COURTIER' ? 'Facture de commission de courtage' : 'Honoraires du gestionnaire'}
       subtitle={beneficiaire === 'COURTIER' ? `${tauxFr(taux)} des cotisations : chiffre d'affaires du cabinet, compté au tableau de bord à la date d'émission` : `${tauxFr(taux)} des cotisations`}>
       <div className="rafas-grille-2">
         {choixEntite && <ChoixEntite fonds={fonds} valeur={d.entite} onChange={(v) => setD({ ...d, entite: v, montant: null })} />}
@@ -248,12 +276,13 @@ const FormulaireFacture = ({ fonds, beneficiaire, ouvert, onFermer, onValider })
 
 const FormulaireReglement = ({ facture, onFermer, onValider }) => {
   const [d, setD] = useState({});
-  useEffect(() => { if (facture) setD({ date_paiement: aujourdhui(), mode: 'VIREMENT', reference: '' }); }, [facture]);
+  const modes = facture?.sur_fonds ? [PRELEVEMENT, ...MODES] : MODES;
+  useEffect(() => { if (facture) setD({ date_paiement: aujourdhui(), mode: facture.sur_fonds ? PRELEVEMENT[0] : 'VIREMENT', reference: '' }); }, [facture]);
   return (
     <Modal isOpen={Boolean(facture)} onClose={onFermer} title={`Règlement de ${facture?.numero || ''}`} subtitle={facture ? francs(facture.montant) : ''}>
       <div className="rafas-grille-2">
         <Champ libelle="Date du règlement" requis><input type="date" className="form-control" value={d.date_paiement || ''} onChange={(e) => setD({ ...d, date_paiement: e.target.value })} /></Champ>
-        <Champ libelle="Mode"><select className="form-control" value={d.mode} onChange={(e) => setD({ ...d, mode: e.target.value })}>{MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Champ>
+        <Champ libelle="Mode"><select className="form-control" value={d.mode} onChange={(e) => setD({ ...d, mode: e.target.value })}>{modes.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Champ>
         <Champ libelle="Référence" large><input className="form-control" value={d.reference || ''} onChange={(e) => setD({ ...d, reference: e.target.value })} /></Champ>
       </div>
       <div className="rafas-pied-assistant">
@@ -453,8 +482,16 @@ const OngletFonds = ({ id, convention, onModifie }) => {
   const [fenetre, setFenetre] = useState(null);
   const [envoi, setEnvoi] = useState(false);
   const peut = aLeDroit('rafas.manage');
+  const [params, setParams] = useSearchParams();
+  const demande = params.get('mouvement');
   const charger = useCallback(() => rafasApi.fonds(id, exercice, entite).then(setFonds).catch((err) => toastError(messageErreurApi(err))), [id, exercice, entite, toastError]);
   useEffect(() => { charger(); }, [charger]);
+  useEffect(() => {
+    if (!fonds || !['INCORPORATION', 'RETRAIT'].includes(demande)) return;
+    if (peut && fonds.Colleges.length) setFenetre({ type: 'mouvement', nature: demande });
+    setParams((p) => { const n = new URLSearchParams(p); n.delete('mouvement'); return n; }, { replace: true });
+    document.getElementById('fonds-mouvements')?.scrollIntoView({ block: 'start' });
+  }, [fonds, demande, peut, setParams]);
 
   const action = async (fonction, message) => {
     setEnvoi(true);
@@ -614,7 +651,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
     { id: 'fonds-colleges', libelle: 'Collèges', icone: Users, compte: fonds.Colleges.length },
     { id: 'fonds-mouvements', libelle: 'Incorporations et retraits', icone: UserPlus, compte: mouvementsActifs },
     { id: 'fonds-appels', libelle: 'Appels et versements', icone: HandCoins, compte: appels.length },
-    { id: 'fonds-factures', libelle: 'Commission et honoraires', icone: ReceiptText, compte: factures('COURTIER').length + factures('GESTIONNAIRE').length },
+    { id: 'fonds-factures', libelle: 'Honoraires de gestion', icone: ReceiptText, compte: factures('COURTIER').length + factures('GESTIONNAIRE').length },
   ];
   return (
     <div className="cs-pile">
@@ -684,7 +721,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
           <Tuile libelle="Enveloppe des sinistres" icone={ShieldCheck} valeur={francsCourts(budget.Enveloppe)} detail={`${pct(taux, 0)} consommés`} />
           <Tuile libelle="Projection à l'échéance" icone={TrendingUp} valeur={francsCourts(fonds.Projection)} detail={`Rythme ${francsCourts(fonds.Rythme)} par mois sur ${fonds.MoisAvecDonnees} mois`} />
           <Tuile libelle={`Honoraires du gestionnaire, ${tauxFr(ex.taux_honoraires)}`} icone={Building2} valeur={francsCourts(budget.Honoraires)} detail={`Émis ${francsCourts(fonds.HonorairesEmis.GESTIONNAIRE)}, réglés ${francsCourts(fonds.HonorairesRegles.GESTIONNAIRE)}`} />
-          <Tuile libelle={`Commission du cabinet, ${tauxFr(ex.taux_commission)}`} icone={HandCoins} valeur={francsCourts(budget.Commission)} ton="accent" detail={`Facturée ${francsCourts(fonds.HonorairesEmis.COURTIER)}, encaissée ${francsCourts(fonds.HonorairesRegles.COURTIER)}`} />
+          <Tuile libelle={`Commission de courtage, ${tauxFr(ex.taux_commission)}`} icone={HandCoins} valeur={francsCourts(budget.Commission)} ton="accent" detail={`Facturée ${francsCourts(fonds.HonorairesEmis.COURTIER)}, encaissée ${francsCourts(fonds.HonorairesRegles.COURTIER)}`} />
           <Tuile libelle="Versements du souscripteur" icone={Wallet} valeur={francsCourts(fonds.Versements)} detail={`${fonds.Appels.length} appel${fonds.Appels.length > 1 ? 's' : ''} de fonds`} />
         </div>
       </div>
@@ -899,7 +936,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
       </Carte>
 
       <div className="cs-deux rafas-ancre" id="fonds-factures">
-        <Carte titre={`Commission du cabinet, ${tauxFr(ex.taux_commission)}`} sousTitre="Chiffre d'affaires : comptée au tableau de bord de la direction à la date d'émission, perçue à la date de règlement."
+        <Carte titre={`Commission de courtage, ${tauxFr(ex.taux_commission)}`} sousTitre="Chiffre d'affaires du cabinet : comptée au tableau de bord de la direction à la date d'émission, perçue à la date de règlement."
           actions={peut && <button type="button" className="btn btn-primary rafas-bouton" onClick={() => setFenetre({ type: 'facture', beneficiaire: 'COURTIER' })}><ReceiptText size={15} /> Facturer</button>}>
           <Tableau vide="Aucune facture de commission sur cet exercice." colonnes={colonnesFactures} lignes={factures('COURTIER')} />
         </Carte>
@@ -917,7 +954,12 @@ const OngletFonds = ({ id, convention, onModifie }) => {
           if (appel) imprimerAppel(conv, r, appel);
         }} />
       <FormulaireVersement fonds={fonds} appel={fenetre?.appel} ouvert={fenetre?.type === 'versement'} onFermer={() => setFenetre(null)}
-        onValider={(d) => action(() => rafasApi.creerVersement(ex.idexercice, d), 'Versement enregistré.')} />
+        onValider={async (d) => {
+          const r = await action(() => rafasApi.creerVersement(ex.idexercice, d), null);
+          if (!r) return;
+          const preleves = (r.Preleves || []).reduce((t, h) => t + Number(h.Montant || 0), 0);
+          success(preleves ? `Versement enregistré ; honoraires de gestion prélevés : ${francs(preleves)}.` : 'Versement enregistré.');
+        }} />
       <FormulaireFacture fonds={fonds} beneficiaire={fenetre?.beneficiaire} ouvert={fenetre?.type === 'facture'} onFermer={() => setFenetre(null)}
         onValider={(d) => action(() => rafasApi.creerHonoraire(ex.idexercice, d), d.beneficiaire === 'COURTIER' ? 'Facture de commission enregistrée.' : 'Honoraires enregistrés.')} />
       <FormulaireMouvement fonds={fonds} nature={fenetre?.nature} ouvert={fenetre?.type === 'mouvement'} onFermer={() => setFenetre(null)}

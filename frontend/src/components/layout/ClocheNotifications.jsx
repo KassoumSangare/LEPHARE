@@ -1,6 +1,6 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { AlertTriangle, Bell, CheckCircle2, FileClock, FileX, Info, Landmark, XCircle } from 'lucide-react';
+import { AlertTriangle, Bell, CheckCircle2, FileClock, FileX, Info, Landmark, Wallet, XCircle } from 'lucide-react';
 import { useJournalMessages } from '../../context/ToastContext';
 import { MODULES_EDITION_COMPLETE } from '../../utils/quoteRegistry';
 import { moduleDuProduit, moduleOuvert } from '../../utils/parametrage';
@@ -9,7 +9,8 @@ import { moduleDuProduit, moduleOuvert } from '../../utils/parametrage';
    CLOCHE DE LA BARRE DU HAUT
    Alertes à suivre (consigne du 2026-10-26) : devis non confirmés arrivant à échéance ou échus depuis peu
    (GET /api/alertes/, délai « Alerte des devis à échéance » d'Administration > Le cabinet) et, pour la caisse,
-   chèques de l'échéancier à déposer. Badge = nombre de ces alertes (+ messages consignés sur demande, option
+   chèques de l'échéancier à déposer ; fonds RAFAS sous le seuil d'alerte, avec l'appel de fonds conseillé (droit rafas.view, consigne
+   du 2026-12-10). Badge = nombre de ces alertes (+ messages consignés sur demande, option
    { cloche: true } de useToast). Les messages des opérations (devis, contrat enregistrés…) s'affichent sans
    passer par la cloche. Animations (cloche qui s'agite quand les alertes augmentent, badge, panneau) :
    index.css « CLOCHE ».
@@ -31,13 +32,14 @@ const depuis = (instant) => {
 
 const dateFr = (iso) => (iso ? iso.slice(0, 10).split('-').reverse().join('/') : '');
 const francs = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR')} F TTC`;
+const francsHt = (n) => `${Math.round(Number(n) || 0).toLocaleString('fr-FR')} F`;
 const echeance = (d) => {
   if (d.Jours === 0) return "Échéance aujourd'hui";
   if (d.Jours > 0) return `Échéance dans ${d.Jours} jour${d.Jours > 1 ? 's' : ''}, le ${dateFr(d.DateExpiration)}`;
   return `Échu depuis ${-d.Jours} jour${d.Jours < -1 ? 's' : ''}, le ${dateFr(d.DateExpiration)}`;
 };
 
-export const ClocheNotifications = ({ alertesCheques = 0, voitCaisse = false, alertesDevis = null }) => {
+export const ClocheNotifications = ({ alertesCheques = 0, voitCaisse = false, alertesDevis = null, alertesRafas = [] }) => {
   const navigate = useNavigate();
   const { messages, nonLus, marquerLus, effacer } = useJournalMessages();
   const [ouvert, setOuvert] = useState(false);
@@ -46,7 +48,7 @@ export const ClocheNotifications = ({ alertesCheques = 0, voitCaisse = false, al
   const aEcheance = alertesDevis?.AEcheance || [];
   const echus = alertesDevis?.Echus || [];
   const nombreDevis = aEcheance.length + echus.length;
-  const total = nonLus + (voitCaisse ? alertesCheques : 0) + nombreDevis;
+  const total = nonLus + (voitCaisse ? alertesCheques : 0) + nombreDevis + alertesRafas.length;
 
   // La cloche s'agite quand le nombre d'alertes augmente
   const [agite, setAgite] = useState(false);
@@ -126,7 +128,7 @@ export const ClocheNotifications = ({ alertesCheques = 0, voitCaisse = false, al
   );
 
   const libelle = total > 0 ? `Notifications : ${total} alerte${total > 1 ? 's' : ''}` : 'Notifications';
-  const rien = nombreDevis === 0 && messages.length === 0 && !(voitCaisse && alertesCheques > 0);
+  const rien = nombreDevis === 0 && messages.length === 0 && !(voitCaisse && alertesCheques > 0) && alertesRafas.length === 0;
 
   return (
     <div className="cloche" ref={zone}>
@@ -163,6 +165,27 @@ export const ClocheNotifications = ({ alertesCheques = 0, voitCaisse = false, al
                   </span>
                 </span>
               </button>
+            )}
+
+            {alertesRafas.length > 0 && (
+              <>
+                <div className="cloche-section"><span>Fonds RAFAS sous le seuil - {alertesRafas.length}</span></div>
+                <ul className="cloche-liste">
+                  {alertesRafas.map((f) => (
+                    <li key={`${f.IdConvention}-${f.Entite}`}>
+                      <button type="button" className="cloche-element cloche-action" title="Ouvrir le fonds de la convention"
+                        onClick={() => { setOuvert(false); navigate(`/user/rafas/${f.IdConvention}?onglet=fonds`); }}>
+                        <span className={`cloche-icone ${f.Solde < 0 ? 'erreur' : 'attention'}`} aria-hidden="true"><Wallet size={15} /></span>
+                        <span className="cloche-texte">
+                          <span className="cloche-titre">{f.Entite && f.Entite !== f.Souscripteur ? `${f.Souscripteur} - ${f.Entite}` : f.Souscripteur}</span>
+                          <span className="cloche-message">{`Provision ${francsHt(f.Solde)}, seuil ${francsHt(f.Seuil)}`}</span>
+                          <span className="cloche-heure">{f.AppelConseille > 0 ? `Appel de fonds conseillé : ${francsHt(f.AppelConseille)}` : `${francsHt(f.EnAttente)} appelés restent à verser`}</span>
+                        </span>
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </>
             )}
 
             {groupeDevis('Devis à échéance', aEcheance, FileClock, 'attention', '/user/quotes')}

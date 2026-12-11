@@ -4972,6 +4972,40 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 @media (max-width: 560px) { .rafas-fonds-resume { grid-template-columns: minmax(0, 1fr); } }
 @media (prefers-reduced-motion: reduce) { .rafas-sommaire-lien, .rafas-sommaire-lien svg { transition: none; } }
 
+/* RAFAS : premier versement saisi avec la convention, honoraires de gestion prélevés dessus (AssistantConvention.jsx), et personnes par
+   collège, zone et catégorie de l'effectif assuré (OngletEffectif.jsx) ; demande du 2026-12-10 */
+.rafas-versements { display: flex; flex-direction: column; gap: 0.7rem; }
+.rafas-versement { display: flex; flex-direction: column; gap: 0.65rem; padding: 0.8rem 0.95rem; border-radius: var(--radius-lg); border: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.rafas-versement.inactif .rafas-grille-4, .rafas-versement.inactif .rafas-versement-calcul { opacity: 0.5; }
+.rafas-versement-tete { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.4rem 1rem; }
+.rafas-versement-tete > span { display: flex; flex-direction: column; gap: 0.1rem; }
+.rafas-versement-tete strong { font-size: 0.95rem; color: var(--text-primary); }
+.rafas-versement-tete small { font-size: 0.8rem; color: var(--text-secondary); }
+.rafas-versement-tete label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.82rem; color: var(--text-secondary); cursor: pointer; }
+.rafas-versement-calcul { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 0.5rem; margin: 0; }
+.rafas-versement-calcul > div { display: flex; flex-direction: column; gap: 0.15rem; padding: 0.5rem 0.65rem; border-radius: var(--radius-md); background: color-mix(in srgb, var(--text-primary) 3%, var(--bg-surface)); }
+.rafas-versement-calcul dt { font-size: 0.74rem; color: var(--text-secondary); }
+.rafas-versement-calcul dd { margin: 0; font-size: 0.95rem; font-weight: 700; color: var(--text-primary); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.rafas-versement-calcul > div.fonds { background: color-mix(in srgb, var(--cs-viz-3) 12%, var(--bg-surface)); }
+.rafas-versement-calcul > div.fonds.sous-seuil { background: color-mix(in srgb, var(--cs-statut-attention) 14%, var(--bg-surface)); }
+@media (max-width: 760px) { .rafas-versement-calcul { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.rafas-repartition .data-table thead th[colspan] { text-align: center; }
+.rafas-repartition .data-table th.rafas-groupe, .rafas-repartition .data-table td.rafas-groupe { border-left: 2px solid var(--border-medium); }
+.rafas-repartition .data-table tr.rafas-ligne-total td { font-weight: 800; background: color-mix(in srgb, var(--primary-500) 6%, transparent); }
+.rafas-repartition .data-table tr.rafas-ligne-categorie td { font-weight: 700; background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+.rafas-repartition-bascule { display: inline-flex; gap: 0.25rem; padding: 0.2rem; border-radius: 10px; background: color-mix(in srgb, var(--text-primary) 5%, transparent); }
+.rafas-repartition-bascule button { border: 0; border-radius: 8px; padding: 0.3rem 0.7rem; font: inherit; font-size: 0.8rem; font-weight: 600; cursor: pointer; color: var(--text-secondary); background: transparent; }
+.rafas-repartition-bascule button[aria-pressed="true"] { color: var(--text-primary); background: var(--bg-surface); box-shadow: var(--shadow-sm); }
+.rafas-maj-effectif { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; }
+/* effectif lu d'un fichier, par entreprise et collège (onglet Imports, assistant de convention) */
+.rafas-repartition-effectif { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.75rem; }
+/* barre de filtres de l'analyse : collée sous la barre du haut */
+.rafas-page .cs-filtres:not(.rafas-filtres-statiques) { top: calc(var(--navbar-height) + 0.4rem); z-index: 9; }
+.rafas-page .cs-filtres.rafas-filtres-statiques { z-index: auto; }
+@media (max-width: 760px) {
+  .rafas-page .cs-filtres:not(.rafas-filtres-statiques) { position: relative; top: auto; }
+}
+
 /* =========================================================================
    Correction d'un encaissement (components/cash/CorrectionEncaissement.jsx)
    ========================================================================= */

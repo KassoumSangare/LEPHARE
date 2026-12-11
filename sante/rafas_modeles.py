@@ -9,6 +9,8 @@ Une ligne de barème : Rubrique, Prestation, Taux (%), Plafond (F CFA), Observat
 - PROTHESE_DENTAIRE : prothèses dentaires, plafond par bénéficiaire et par exercice.
 """
 
+from .rafas_lecture import normaliser
+
 DEFAUTS_CONVENTION = {
     "gestionnaire": "VITALIS SANTE", "nature_risque": "SANTE : REGIME AUTOFINANCE", "taux_soins": 80, "taux_hospitalisation": 80,
     "territoire": "Côte d'Ivoire", "composition_famille": "Mr + Mme + 4 enfants", "enfants_max": 4, "age_adulte": 60, "age_enfant": 21,
@@ -24,6 +26,13 @@ DEFAUTS_EXERCICE = {"taux_honoraires": 8.5, "taux_commission": 6.5, "mois_provis
 ALERTE_BONS = 15
 ALERTE_PHARMACIE = 200000
 PLAFONDS_FAMILLE = {"AM/O": 2500000, "CADRES": 5000000}
+# Cotisation annuelle par famille (F CFA) de la convention RAFAS EXAT AGRICULTURE, tableau « COTISATION ANNUELLE PAR COLLEGE » repris par
+# l'avenant n°1 : proposée d'office aux collèges d'une nouvelle convention selon leur entité et leur catégorie (demande du 2026-12-10 :
+# « pour les montants des cotisations la convention donne déjà, certains champs peuvent être renseignés automatiquement »)
+COTISATIONS_CONVENTION = {
+    ("EXAT AGRICULTURE", "CADRES"): 701316, ("EXAT AGRICULTURE", "AM/O"): 224400,
+    ("CLUB SAINT MICHEL", "CADRES"): 701316, ("CLUB SAINT MICHEL", "AM/O"): 303600,
+}
 
 TM = "Ticket modérateur 20 %"
 
@@ -64,6 +73,13 @@ def bareme_type(categorie):
         _ligne(e, "Ambulance ou SAMU", taux=None, plafond=20000, observation="Par évènement"),
         _ligne(e, "Antirétroviraux pris en charge au public", taux=None, observation="Frais réels"),
     ]
+
+
+def cotisation_convention(entite, categorie):
+    """Cotisation annuelle par famille fixée par la convention pour un collège de cette entité et de cette catégorie (entité comparée sans
+    accents ni casse), sinon None."""
+    cle = normaliser(entite)
+    return next((v for (e, c), v in COTISATIONS_CONVENTION.items() if c == categorie and normaliser(e) == cle), None) if cle else None
 
 
 def college_type(categorie, libelle=""):

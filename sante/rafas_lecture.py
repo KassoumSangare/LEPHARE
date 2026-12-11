@@ -61,6 +61,8 @@ COLONNES_EFFECTIF = {
     "DATENAISSANCE": "date_naissance", "CODELIENPARENTE": "lien", "SEXE": "sexe", "DATEEFFET": "date_effet", "DATEENTREE": "date_entree",
     "DATESORTIE": "date_sortie", "MOTIFSORTIE": "motif_sortie", "ETATBENEFICIAIRE": "etat", "ETATBENEFICIAIRE2": "etat2",
     "CODEETATBENEFICIAIRE": "etat3", "ZONECONCENTRATION": "zone",
+    # collège AM/O ou CADRES de la personne, colonne des effectifs travaillés par OREOLE (« Collège (aide) », « Collège_plein »)
+    "COLLEGEAIDE": "categorie_fichier", "COLLEGEPLEIN": "categorie_fichier",
     # en-tête de la convention : n° de police, période de la police
     "NUMEROPOLICE": "numero_police", "DATEEFFETPOLICE": "date_effet_police", "DATEECHEANCE": "date_echeance", "DATEECHEANCEPOLICE": "date_echeance",
 }
@@ -215,6 +217,29 @@ def categorie_depuis_college(libelle, police=""):
     return "CADRES" if "CADRE" in (normaliser(libelle) or normaliser(police)) else "AM/O"
 
 
+def categorie_lue(valeur):
+    """Collège AM/O ou CADRES écrit dans le fichier (« Collège (aide) » : AM/O, AM-O, CADRES...) ; None s'il n'y figure pas."""
+    lettres = re.sub(r"[^A-Z]", "", normaliser(valeur).replace("0", "O"))
+    if lettres.startswith("CADRE"):
+        return "CADRES"
+    if lettres in ("AMO", "AM") or lettres.startswith("AGENT") or "OUVRIER" in lettres:
+        return "AM/O"
+    return None
+
+
+def categorie_ligne(x):
+    """Collège AM/O ou CADRES d'une personne : celui de la colonne du fichier, sinon celui du libellé de son collège ou de sa police."""
+    return categorie_lue(x.get("categorie_fichier")) or categorie_depuis_college(x.get("college"), x.get("police"))
+
+
+def nom_police(police):
+    """Nom de l'entreprise d'une police du gestionnaire : « SOCIETE EXAT AGRICULTURE AM/O » -> EXAT AGRICULTURE ;
+    « CLUB SAINT MICHEL S/C EXAT AGRICULTURE » -> CLUB SAINT MICHEL."""
+    n = re.split(r"\s+S/C\s+", normaliser(police))[0]
+    n = re.sub(r"[\s(-]*(AM/?O|AM-O|CADRES?)\)?$", "", n).strip(" -")
+    return re.sub(r"^SOCIETE\s+", "", n) or "COLLEGE"
+
+
 _MOTS_VIDES = {"COLLEGE", "SOCIETE", "AM/O", "AMO", "AM", "CADRES", "CADRE", "S/C", "SC", "DE", "DU", "LA", "LE", "ET", "80%", "FAMILLE", "FAMILL", "CI"}
 
 
@@ -228,17 +253,18 @@ def _mots_entite(libelle):
     return _mots(" ".join(morceaux[:-1])) if len(morceaux) > 1 else set()
 
 
-def proposer_college(colleges, police, libelle):
+def proposer_college(colleges, police, libelle, categorie=None):
     """Collège de la convention d'un collège du gestionnaire : d'abord la même entité (société du groupe nommée dans le collège du
-    gestionnaire, à défaut dans sa police), puis la même catégorie (AM/O ou CADRES), puis le plus de mots en commun (à égalité, le premier).
-    Les dépenses d'une entité ne passent ainsi jamais chez une autre faute de collège de sa catégorie. colleges : [{code, libelle, categorie}]."""
+    gestionnaire, à défaut dans sa police), puis la même catégorie (AM/O ou CADRES : celle du fichier si elle y figure, sinon lue dans le
+    libellé), puis le plus de mots en commun (à égalité, le premier). Les dépenses d'une entité ne passent ainsi jamais chez une autre faute de
+    collège de sa catégorie. colleges : [{code, libelle, categorie}]."""
     if not colleges:
         return None
     # Collège de la convention repris tel quel du fichier du gestionnaire (même libellé) : le sien
     meme = next((c["code"] for c in colleges if normaliser(c["libelle"]) == normaliser(libelle)), None) if str(libelle or "").strip() else None
     if meme:
         return meme
-    categorie = categorie_depuis_college(libelle, police)
+    categorie = categorie or categorie_depuis_college(libelle, police)
     mots_college, mots_police = _mots(libelle), _mots(police)
     mots = mots_college | mots_police
 
@@ -352,7 +378,7 @@ def _effectif_propre(d):
         "idpolice": d.get("idpolice"), "police": (d.get("police") or "")[:150], "code_college": d.get("code_college"),
         "college": (d.get("college") or "")[:150], "date_effet": d.get("date_effet"), "date_entree": d.get("date_entree"),
         "date_sortie": d.get("date_sortie"), "motif_sortie": (d.get("motif_sortie") or "")[:120], "etat": etat[:40],
-        "code_garant": garant, "zone": d.get("zone") or "",
+        "code_garant": garant, "zone": d.get("zone") or "", "categorie_fichier": categorie_lue(d.get("categorie_fichier")) or "",
         "garant_libelle": d.get("garant") if d.get("garant") and d.get("garant") != garant else "",
         "numero_police": d.get("numero_police"), "date_effet_police": d.get("date_effet_police"), "date_echeance": d.get("date_echeance"),
     }

@@ -36,6 +36,18 @@ export const seuilFonds = (fonds) => {
   return seuils.length === 1 && fonds.ParEntite.length > 1 ? `${francs(seuils[0])} par entité` : francs(fonds?.Seuil);
 };
 
+/* Entité d'un collège, règle du serveur (sante/rafas.py entite_de) : celle de sa police pour un collège repris du fichier du gestionnaire,
+   sinon la partie du libellé avant le dernier « - » (« EXAT AGRICULTURE - CADRES »), sinon le souscripteur */
+const majuscules = (t) => String(t || '').normalize('NFD').replace(/[\u0300-\u036f]/g, '').toUpperCase().trim();
+export const entiteCollege = (c, souscripteur = '') => {
+  if (c.entite) return c.entite;
+  const n = majuscules(c.libelle);
+  if (/^(COLLEGE|EMPLOYES)\b/.test(n) || n.includes('%')) return String(souscripteur || '').trim();
+  const morceaux = String(c.libelle || '').trim().split(/\s+-\s+/);
+  return morceaux.length > 1 ? morceaux.slice(0, -1).join(' - ').trim() : String(souscripteur || '').trim();
+};
+export const memeNom = (a, b) => majuscules(a) === majuscules(b);
+
 /* Sommaire d'un long écran : puces qui mènent aux sections (id des cartes) et suivent la section lue */
 export const Sommaire = ({ sections }) => {
   const [actif, setActif] = useState(sections[0]?.id);
@@ -199,6 +211,44 @@ export const Tableau = ({ colonnes, lignes, pied, vide = 'Aucune ligne.', onLign
   );
 };
 
+/* Effectif d'un fichier par entreprise et par collège AM/O ou CADRES (règle du 2026-12-10 : « EXAT et CLUB SAINT sont des entreprises, le
+   collège est AM/O et CADRES »), filtrable par entreprise et par collège : lignes = Repartition de la lecture du fichier. */
+export const RepartitionEffectif = ({ lignes = [] }) => {
+  const [entreprise, setEntreprise] = useState('');
+  const [college, setCollege] = useState('');
+  if (!lignes.length) return null;
+  const entreprises = [...new Set(lignes.map((l) => l.Entreprise))];
+  const colleges = [...new Set(lignes.map((l) => l.College))];
+  const gardees = lignes.filter((l) => (!entreprise || l.Entreprise === entreprise) && (!college || l.College === college));
+  const somme = (cle) => gardees.reduce((s, l) => s + (Number(l[cle]) || 0), 0);
+  const pied = { Entreprise: 'Total', College: '', Familles: somme('Familles'), A: somme('A'), C: somme('C'), E: somme('E'), Personnes: somme('Personnes') };
+  return (
+    <div className="rafas-repartition-effectif">
+      {(entreprises.length > 1 || colleges.length > 1) && (
+        <div className="rafas-filtres-liste">
+          {entreprises.length > 1 && (
+            <select className="form-control" value={entreprise} onChange={(e) => setEntreprise(e.target.value)} aria-label="Entreprise">
+              <option value="">Toutes les entreprises</option>
+              {entreprises.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          )}
+          {colleges.length > 1 && (
+            <select className="form-control" value={college} onChange={(e) => setCollege(e.target.value)} aria-label="Collège">
+              <option value="">Tous les collèges</option>
+              {colleges.map((x) => <option key={x} value={x}>{x}</option>)}
+            </select>
+          )}
+        </div>
+      )}
+      <Tableau compact cle={(l) => `${l.Entreprise}-${l.College}`} vide="Personne pour ce choix." pied={gardees.length > 1 ? pied : null} lignes={gardees} colonnes={[
+        { cle: 'Entreprise', libelle: 'Entreprise' }, { cle: 'College', libelle: 'Collège' }, { cle: 'Familles', libelle: 'Familles', nombre: true },
+        { cle: 'A', libelle: 'Assurés', nombre: true }, { cle: 'C', libelle: 'Conjoints', nombre: true }, { cle: 'E', libelle: 'Enfants', nombre: true },
+        { cle: 'Personnes', libelle: 'Personnes', nombre: true },
+      ]} />
+    </div>
+  );
+};
+
 export const Tiroir = ({ ouvert, onFermer, titre, sousTitre, icone: Icone = Info, children, large }) => {
   const id = useId();
   const fermer = useRef(null);
@@ -335,9 +385,11 @@ export const EditeurColleges = ({ colleges, onChange, modeles, familiesReelles, 
             <Champ libelle="Familles" aide={aide}>
               <input className="form-control rafas-nombre" inputMode="numeric" value={c.familles} onChange={(e) => modifier(i, 'familles', nombre(e.target.value))} />
             </Champ>
-            <Champ libelle="Cotisation par famille (F)" requis aide={aSaisir ? 'Convention ou dernier avenant' : undefined}>
+            <Champ libelle="Cotisation par famille (F)" requis
+              aide={aSaisir ? 'Convention ou dernier avenant' : { convention: 'Cotisation de la convention', precedente: 'Convention précédente' }[c.cotisation_source]}>
               <ChampMontant className={aSaisir ? 'rafas-a-saisir' : ''} valeur={c.cotisation}
-                autoFocus={exigerCotisation && i === colleges.findIndex((x) => !Number(x.cotisation))} onChange={(v) => modifier(i, 'cotisation', v)} />
+                autoFocus={exigerCotisation && i === colleges.findIndex((x) => !Number(x.cotisation))}
+                onChange={(v) => onChange(colleges.map((x, j) => (j === i ? { ...x, cotisation: v, cotisation_source: '' } : x)))} />
             </Champ>
             <Champ libelle="Plafond annuel (F)">
               <ChampMontant valeur={c.plafond_famille} vide={null} onChange={(v) => modifier(i, 'plafond_famille', v)} />

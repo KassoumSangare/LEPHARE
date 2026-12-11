@@ -4,7 +4,9 @@ qu'avec son droit (« Bloc … » du groupe Cockpit opérationnel d'Administrati
 
 GET /api/cockpit/
 """
+import logging
 import math
+import time
 from datetime import date, timedelta
 
 from django.db import connection
@@ -21,6 +23,10 @@ from .blocs_tableaux import blocs_cockpit, chiffre_affaires_selon_blocs
 from .contrats_renouvelables import sql_se_renouvelle
 from .reste_encaissement import sql_reste
 from .views_reprise import AUTHENTIFICATION
+
+logger = logging.getLogger(__name__)
+# Fonds RAFAS en alerte pour la cloche : recalculés au plus toutes les 2 minutes (la cloche se relit à chaque changement d'écran)
+_RAFAS_CLOCHE = {"instant": None, "valeur": []}
 
 # Échéances suivies : contrats échus depuis moins de … jours (non renouvelés) et à échoir d'ici …
 ECHUS_DEPUIS_JOURS = 30
@@ -451,6 +457,9 @@ def alertes(request):
     échus depuis N jours au plus (un devis expiré reste confirmable, avec ses dates : relancer le client avant).
     N = « devis.alerte_echeance_jours » (Administration > Le cabinet, 30 par défaut). Les saisies jamais enregistrées
     (sans numéro) et les devis à prime nulle sont écartés. Les chèques à déposer restent lus par /api/chequesalertes/.
+
+    Fonds RAFAS (rafas.view) : entités dont la provision disponible est sous le seuil d'alerte (15 000 000 F), avec l'appel de
+    fonds conseillé (sante/rafas.py alertes_cloche).
     """
     jour = timezone.localdate()
     resultat = {"Jour": jour.isoformat()}
@@ -478,4 +487,14 @@ def alertes(request):
             "AEcheance": [d for d in devis if d["Jours"] >= 0],
             "Echus": sorted((d for d in devis if d["Jours"] < 0), key=lambda d: d["Jours"], reverse=True),
         }
+    if a_le_droit(request.user, "rafas.view"):
+        # Une panne de ce calcul ne prive pas la cloche des devis
+        try:
+            if _RAFAS_CLOCHE["instant"] is None or time.monotonic() - _RAFAS_CLOCHE["instant"] > 120:
+                from sante.rafas import alertes_cloche
+                _RAFAS_CLOCHE.update(valeur=alertes_cloche(jour), instant=time.monotonic())
+            resultat["Rafas"] = _RAFAS_CLOCHE["valeur"]
+        except Exception:
+            logger.exception("Alertes RAFAS de la cloche")
+            resultat["Rafas"] = []
     return Response(resultat)

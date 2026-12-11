@@ -73,7 +73,7 @@ const EditeurExercice = ({ exercice, convention, onFermer, onEnregistre, familie
         <Champ libelle="Date d'échéance" requis><input type="date" className="form-control" value={e.date_echeance || ''} onChange={champ('date_echeance')} /></Champ>
         <Champ libelle="Date de signature"><input type="date" className="form-control" value={e.date_signature || ''} onChange={champ('date_signature')} /></Champ>
         <Champ libelle="Honoraires du gestionnaire (%)"><input className="form-control rafas-nombre" value={e.taux_honoraires ?? ''} onChange={champ('taux_honoraires', nombre)} /></Champ>
-        <Champ libelle="Commission du cabinet (%)"><input className="form-control rafas-nombre" value={e.taux_commission ?? ''} onChange={champ('taux_commission', nombre)} /></Champ>
+        <Champ libelle="Commission de courtage (%)"><input className="form-control rafas-nombre" value={e.taux_commission ?? ''} onChange={champ('taux_commission', nombre)} /></Champ>
         <Champ libelle="Seuil d'alerte du fonds (F)" requis><ChampMontant valeur={e.seuil_alerte_montant} onChange={(v) => setE({ ...e, seuil_alerte_montant: v })} /></Champ>
         <Champ libelle="Montant d'un appel de fonds (F)" requis><ChampMontant valeur={e.montant_appel} onChange={(v) => setE({ ...e, montant_appel: v })} /></Champ>
       </div>

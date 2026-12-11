@@ -9,7 +9,9 @@ import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { Jauge } from '../sante/consommations/graphiques';
-import { Badge, Carte, Entete, Tuile, Vide, dateFr, entier, francsCourts, libelleRang, pct, periode } from './rafasCommun';
+import {
+  Badge, Carte, Entete, MONTANT_APPEL_FONDS, SEUIL_ALERTE_FONDS, Tuile, Vide, dateFr, entier, francs, francsCourts, libelleRang, pct, periode,
+} from './rafasCommun';
 import AssistantConvention from './AssistantConvention';
 
 /* =========================================================================
@@ -108,9 +110,9 @@ const RafasAccueilPage = () => {
       {decouverte && (
         <ol className="rafas-parcours">
           {[
-            { icone: ShieldCheck, titre: 'Convention et collèges', texte: 'Période, cotisation par famille de chaque collège, barème, honoraires du gestionnaire et commission du cabinet.' },
-            { icone: HandCoins, titre: 'Fonds du régime', texte: "Appels de fonds au souscripteur, versements, dépenses remboursées et solde ; facture de commission." },
-            { icone: FileSpreadsheet, titre: 'Fichiers du gestionnaire', texte: "Effectifs et relevés de prestations : analyse de la période, contrôles des incohérences, rapport Word." },
+            { icone: Users, titre: 'Effectif assuré et collèges', texte: "Liste de l'effectif du gestionnaire : collèges et familles ; cotisation par famille reprise de la convention." },
+            { icone: HandCoins, titre: 'Premier versement', texte: 'Honoraires du gestionnaire et commission de courtage prélevés dessus ; le reste forme le fonds des sinistres.' },
+            { icone: FileSpreadsheet, titre: 'Sinistres et appels de fonds', texte: `Les relevés du gestionnaire débitent le fonds ; sous ${francs(SEUIL_ALERTE_FONDS)}, alerte et appel de fonds de ${francs(MONTANT_APPEL_FONDS)}.` },
           ].map((x, i) => (
             <li key={x.titre} className="rafas-parcours-etape">
               <span className="rafas-parcours-icone" aria-hidden="true"><x.icone size={18} /></span>

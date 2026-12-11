@@ -185,7 +185,8 @@ export const Colonnes = ({ points, format = francs, hauteur = 230, titreBulle = 
   const ep = Math.max(6, Math.min(24, bande * 0.56));
   const y = (v) => M.haut + H - (Math.max(0, Number(v) || 0) / haut) * H;
   const cx = (i) => M.gauche + bande * i + bande / 2;
-  const sauter = bande < 38 ? 2 : 1;
+  // Un mois sur deux (ou sur trois) quand les libellés « Févr. 26 » ne tiennent plus côte à côte
+  const sauter = bande < 28 ? 3 : bande < 54 ? 2 : 1;
   const iMax = points.reduce((m, p, i) => ((Number(p.valeur) || 0) > (Number(points[m]?.valeur) || 0) ? i : m), 0);
   const p = actif === null ? null : points[actif];
   return (
@@ -334,12 +335,16 @@ export const Courbes = ({ etiquettes, series, format = francs, hauteur = 260, li
           </g>
         ))}
         {etiquettes.map((e, i) => (i % sauter === 0 ? <text key={e.cle} x={x(i)} y={hauteur - 8} textAnchor="middle" className="cs-graduation">{e.libelleCourt || e.libelle}</text> : null))}
-        {series.map((s) => (
-          <g key={s.cle}>
-            {s.aire && <path d={`${trace(s.valeurs)}V${y(0)}H${x(s.valeurs.findIndex((v) => !vide(v)))}Z`} className="cs-aire" style={{ '--cs-serie': s.couleur }} />}
-            <path d={trace(s.valeurs)} className={`cs-ligne ${s.style || 'plein'}`} style={{ '--cs-serie': s.couleur }} />
-          </g>
-        ))}
+        {series.map((s) => {
+          // Série sans aucune valeur (mois pas encore relevés) : ni aire ni ligne, un tracé vide n'est pas un chemin SVG valide
+          const d = trace(s.valeurs);
+          return d ? (
+            <g key={s.cle}>
+              {s.aire && <path d={`${d}V${y(0)}H${x(s.valeurs.findIndex((v) => !vide(v)))}Z`} className="cs-aire" style={{ '--cs-serie': s.couleur }} />}
+              <path d={d} className={`cs-ligne ${s.style || 'plein'}`} style={{ '--cs-serie': s.couleur }} />
+            </g>
+          ) : null;
+        })}
         {Object.entries(marques).map(([i, m]) => series.filter((s) => s.cle === m.serie && !vide(s.valeurs[i])).map((s) => (
           <circle key={`m-${s.cle}-${i}`} cx={x(Number(i))} cy={y(s.valeurs[i])} r={4.5} className="cs-point creux" style={{ '--cs-serie': s.couleur }} />
         )))}
@@ -376,6 +381,7 @@ export const BarresClassees = ({ lignes, format = francs, colonnes = [], onChois
   const Ligne = onChoisir ? 'button' : 'div';
   // Colonnes communes à toutes les lignes : libellé, barre, puis annexes de largeur fixe (alignées d'une ligne à l'autre)
   const grille = `minmax(9.5rem, 1.2fr) minmax(8rem, 1.6fr)${' 6.4rem'.repeat(colonnes.length)}`;
+  if (!lignes.length) return <p className="cs-vide">Aucune ligne.</p>;
   return (
     <div className={`cs-barres${onChoisir ? ' cliquables' : ''}`} style={{ '--cs-barres-grille': grille }}>
       {colonnes.length > 0 && (
@@ -541,8 +547,8 @@ export const CourbeConcentration = ({ points, repere, hauteur = 240, libelleX = 
         ))}
         <text x={largeur - M.droite} y={hauteur - 1} textAnchor="end" className="cs-graduation">{`part des ${libelleX}, des plus gros aux plus petits`}</text>
         <line x1={x(0)} y1={y(0)} x2={x(1)} y2={y(1)} className="cs-diagonale" />
-        <path d={`${trace}V${y(0)}H${x(0)}Z`} className="cs-aire" style={{ '--cs-serie': 'var(--cs-viz-1)' }} />
-        <path d={trace} className="cs-ligne plein" style={{ '--cs-serie': 'var(--cs-viz-1)' }} />
+        {trace && <path d={`${trace}V${y(0)}H${x(0)}Z`} className="cs-aire" style={{ '--cs-serie': 'var(--cs-viz-1)' }} />}
+        {trace && <path d={trace} className="cs-ligne plein" style={{ '--cs-serie': 'var(--cs-viz-1)' }} />}
         {repere && (
           <g>
             <line x1={x(repere.PartFoyers)} x2={x(repere.PartFoyers)} y1={y(repere.PartDepenses)} y2={y(0)} className="cs-reticule" />
