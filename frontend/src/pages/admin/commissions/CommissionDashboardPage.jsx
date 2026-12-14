@@ -1,4 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { saisirTexte } from '../../../utils/dialogue';
 import {
   Ban, Banknote, CalendarDays, CheckCircle2, ChevronDown, ChevronRight, ClipboardList, Coins, FileSpreadsheet, FileText, Hourglass,
@@ -19,6 +20,7 @@ import { imprimerCourrierReclamation, imprimerEtatRecapitulatifCommissions, impr
 import { documentsCompagnie } from '../../../utils/parametrage';
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { useActualisationAuto } from '../../../utils/useActualisationAuto';
+import { arrondi, envoyerAvecConfirmation, montantFr } from './chequesOutils';
 
 // Commissions du cabinet (son chiffre d'affaires, pas les émissions). Après le reversement de la
 // prime entière à la compagnie, les quittances reversées sont cochées dans un bordereau
@@ -333,8 +335,6 @@ const MODES_REGLEMENT = [
   { code: 'ESP', libelle: 'Espèces', reference: 'N° du reçu', facultatif: true, montant: 'Montant reçu' },
   { code: 'PYM', libelle: 'Paiement mobile', reference: "N° du reçu de l'opérateur", indication: 'Orange Money, MTN, Moov, Wave…', montant: 'Montant reçu' },
 ];
-const arrondi = (n) => Math.round((Number(n) || 0) * 100) / 100;
-const montantFr = (n) => arrondi(n).toLocaleString('fr-FR', { maximumFractionDigits: 2 });
 const BOUTON_GROUPE = {
   display: 'inline-flex', alignItems: 'center', gap: '0.3rem', background: 'none', border: 0, padding: 0, font: 'inherit',
   fontWeight: 700, color: 'inherit', cursor: 'pointer',
@@ -343,6 +343,9 @@ const BOUTON_GROUPE = {
 // Demande du 2026-12-10 : un même chèque ne s'encaisse qu'une fois ; quand il règle plusieurs affaires (quittances de ce bordereau
 // ou d'autres bordereaux de la compagnie), la somme des affaires cochées est égale à son montant. Le serveur le contrôle aussi
 // (views_finance.imputer_reglement) et refuse un chèque (n° et banque) ou une référence déjà encaissés.
+// Demande du 2026-12-14 : un chèque préenregistré (ChequesCommissionPage.jsx) se choisit dans la liste et se débite de la somme
+// des affaires cochées, au plus son solde ; ni n°, ni banque, ni montant à ressaisir.
+const AUTRE_CHEQUE = 'AUTRE';
 const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const { success, error: toastError } = useToast();
   const [saisie, setSaisie] = useState({});
@@ -350,13 +353,19 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const [parts, setParts] = useState(new Map());
   const [ouverts, setOuverts] = useState(new Set());
   const [envoi, setEnvoi] = useState(false);
+  const [cheques, setCheques] = useState([]);
   useEffect(() => {
     if (!reclamation) return undefined;
     let annule = false;
-    setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '' });
+    setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '', IdCheque: '' });
     setLignes(null);
     setParts(new Map());
     setOuverts(new Set([reclamation.IdReclamation]));
+    setCheques([]);
+    // Chèques préenregistrés de la compagnie avec un solde
+    financeApi.chequesCommission({ compagnie: reclamation.IdCompagnie, disponibles: 1 })
+      .then((r) => { if (!annule) setCheques(r.Cheques || []); })
+      .catch((err) => { if (!annule) toastError(`Chèques préenregistrés indisponibles : ${messageErreurApi(err)}`); });
     // Quittances réclamées de la compagnie restant dues : ce bordereau, cochées en entier, et les autres bordereaux
     financeApi.commissions({ compagnie: reclamation.IdCompagnie, statut: 'RECLAMEES' })
       .then((r) => {
@@ -374,10 +383,29 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   }, [reclamation]); // eslint-disable-line react-hooks/exhaustive-deps
   const champ = (cle) => (e) => setSaisie((s) => ({ ...s, [cle]: e.target.value }));
   const mode = MODES_REGLEMENT.find((m) => m.code === saisie.Mode) || MODES_REGLEMENT[0];
-  // Espèces, paiement mobile : la banque choisie avant le changement de mode est retirée
+  // Chèque préenregistré débité, choisi dans la liste ; « Autre chèque » : saisie du n°, de la banque et du montant
+  const listeCheques = mode.code === 'CHQ' && cheques.length > 0;
+  const chequeDebite = (listeCheques && cheques.find((c) => String(c.IdCheque) === saisie.IdCheque)) || null;
+  const saisieDirecte = !listeCheques || saisie.IdCheque === AUTRE_CHEQUE;
+  // Chèque choisi : montants cochés ramenés à son solde, dans l'ordre
+  const choisirCheque = (id) => {
+    setSaisie((s) => ({ ...s, IdCheque: id }));
+    const choisi = cheques.find((c) => String(c.IdCheque) === id);
+    if (!choisi) return;
+    setParts((p) => {
+      let disponible = choisi.Solde;
+      return new Map([...p].flatMap(([cle, part]) => {
+        const retenu = arrondi(Math.min(Number(part) || 0, disponible));
+        disponible = arrondi(disponible - retenu);
+        return retenu > 0 ? [[cle, retenu]] : [];
+      }));
+    });
+  };
+  // Espèces, paiement mobile : la banque choisie avant le changement de mode est retirée ; chèque : le seul de la compagnie d'office
   const choisirMode = (e) => {
     const suivant = MODES_REGLEMENT.find((m) => m.code === e.target.value);
     setSaisie((s) => ({ ...s, Mode: suivant.code, IdBanque: suivant.banque ? s.IdBanque : '' }));
+    if (suivant.code === 'CHQ' && cheques.length === 1 && !saisie.IdCheque) choisirCheque(String(cheques[0].IdCheque));
   };
 
   // Bordereaux de la compagnie : celui d'où l'encaissement est ouvert d'abord
@@ -394,12 +422,13 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const rang = (g) => (g.IdReclamation === courant ? 0 : 1);
   groupes.sort((a, b) => rang(a) - rang(b) || a.IdReclamation - b.IdReclamation);
   const ordre = groupes.flatMap((g) => g.Lignes);
-  const montant = arrondi(saisie.Montant);
+  // Montant à répartir : celui du règlement saisi, ou le solde du chèque préenregistré
+  const montant = arrondi(chequeDebite ? chequeDebite.Solde : saisieDirecte ? saisie.Montant : 0);
   const total = arrondi([...parts.values()].reduce((s, v) => s + (Number(v) || 0), 0));
   const ecart = arrondi(montant - total);
   const partInvalide = (l) => parts.has(l.IdDetailReversement) && (!(Number(parts.get(l.IdDetailReversement)) > 0) || arrondi(parts.get(l.IdDetailReversement)) > arrondi(l.Reste));
   const invalides = ordre.filter(partInvalide).length;
-  const pret = montant > 0 && parts.size > 0 && ecart === 0 && !invalides;
+  const pret = montant > 0 && parts.size > 0 && (chequeDebite ? ecart >= 0 : ecart === 0) && !invalides;
 
   const cocher = (l) => setParts((p) => {
     const suivant = new Map(p);
@@ -439,12 +468,17 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
     if (!pret) return;
     setEnvoi(true);
     try {
-      const resultat = await financeApi.encaisserCommission(reclamation.IdReclamation, {
-        ...saisie,
-        Affaires: ordre.filter((l) => parts.has(l.IdDetailReversement))
-          .map((l) => ({ IdDetailReversement: l.IdDetailReversement, Montant: arrondi(parts.get(l.IdDetailReversement)) })),
-      });
-      success(`Règlement de ${montantFr(montant)} F enregistré sur ${pluriel(parts.size, 'affaire', 'affaires')} (${resultat.Reference} : ${resultat.LibelleStatut}).`);
+      const Affaires = ordre.filter((l) => parts.has(l.IdDetailReversement))
+        .map((l) => ({ IdDetailReversement: l.IdDetailReversement, Montant: arrondi(parts.get(l.IdDetailReversement)) }));
+      const { IdCheque: _choix, ...reglement } = saisie;
+      const envoyer = (payload) => financeApi.encaisserCommission(reclamation.IdReclamation, payload);
+      const resultat = chequeDebite
+        ? await envoyer({ IdCheque: chequeDebite.IdCheque, DatePaiement: saisie.DatePaiement, Notes: saisie.Notes, Affaires })
+        : await envoyerAvecConfirmation((accord) => envoyer({ ...reglement, Affaires, ...accord }));
+      if (!resultat) return;
+      success(chequeDebite
+        ? `Chèque ${chequeDebite.Numero} débité de ${montantFr(total)} F sur ${pluriel(parts.size, 'affaire', 'affaires')} : solde ${montantFr(ecart)} F.`
+        : `Règlement de ${montantFr(montant)} F enregistré sur ${pluriel(parts.size, 'affaire', 'affaires')} (${resultat.Reference} : ${resultat.LibelleStatut}).`);
       onEnregistre(resultat);
     } catch (err) {
       toastError(`Règlement non enregistré : ${messageErreurApi(err)}`);
@@ -466,9 +500,19 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
           </div>
           <div className="form-group" style={{ margin: 0 }}>
             <label className="form-label" htmlFor="rg-date">Date du règlement</label>
-            <input id="rg-date" type="date" className="form-control" required value={saisie.DatePaiement || ''} onChange={champ('DatePaiement')} />
+            <input id="rg-date" type="date" className="form-control" required min={chequeDebite?.DateReception} value={saisie.DatePaiement || ''} onChange={champ('DatePaiement')} />
           </div>
-          {mode.banque && (
+          {listeCheques && (
+            <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}>
+              <label className="form-label" htmlFor="rg-cheque">Chèque préenregistré</label>
+              <select id="rg-cheque" className="form-control" required value={saisie.IdCheque || ''} onChange={(e) => choisirCheque(e.target.value)}>
+                <option value="">Choisir</option>
+                {cheques.map((c) => <option key={c.IdCheque} value={c.IdCheque}>{c.Numero} - {c.Banque} - reste {montantFr(c.Solde)} F</option>)}
+                <option value={AUTRE_CHEQUE}>Autre chèque</option>
+              </select>
+            </div>
+          )}
+          {saisieDirecte && mode.banque && (
             <div className="form-group" style={{ margin: 0 }}>
               <label className="form-label" htmlFor="rg-banque">Banque{mode.code === 'CHQ' ? ' du chèque' : ''}</label>
               {/* Tout chèque porte sa banque (demande du 2026-10-21) */}
@@ -478,21 +522,25 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
               </select>
             </div>
           )}
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" htmlFor="rg-ref">{mode.reference}</label>
-            <input id="rg-ref" className="form-control" required={!mode.facultatif} maxLength={50} value={saisie.ReferencePaiement || ''}
-              onChange={champ('ReferencePaiement')} placeholder={mode.facultatif ? 'Facultatif' : mode.indication} />
-          </div>
-          <div className="form-group" style={{ margin: 0 }}>
-            <label className="form-label" htmlFor="rg-montant">{mode.montant} (F)</label>
-            <MontantSaisi id="rg-montant" required value={saisie.Montant ?? ''} onChange={(v) => setSaisie((s) => ({ ...s, Montant: v }))} />
-          </div>
+          {saisieDirecte && (
+            <>
+              <div className="form-group" style={{ margin: 0 }}>
+                <label className="form-label" htmlFor="rg-ref">{mode.reference}</label>
+                <input id="rg-ref" className="form-control" required={!mode.facultatif} maxLength={50} value={saisie.ReferencePaiement || ''}
+                  onChange={champ('ReferencePaiement')} placeholder={mode.facultatif ? 'Facultatif' : mode.indication} />
+              </div>
+              <div className="form-group" style={{ margin: 0 }}>
+                <label className="form-label" htmlFor="rg-montant">{mode.montant} (F)</label>
+                <MontantSaisi id="rg-montant" required value={saisie.Montant ?? ''} onChange={(v) => setSaisie((s) => ({ ...s, Montant: v }))} />
+              </div>
+            </>
+          )}
 
           <div style={{ gridColumn: '1 / -1' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
               <strong>Affaires réglées</strong>
               <button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.6rem' }} onClick={repartir} disabled={!montant || !ordre.length}>
-                Répartir le montant
+                {chequeDebite ? 'Répartir le solde' : 'Répartir le montant'}
               </button>
             </div>
             {lignes === null ? (
@@ -547,9 +595,15 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
               </div>
             )}
             <div role="status" style={{ display: 'flex', gap: '1.1rem', flexWrap: 'wrap', justifyContent: 'flex-end', marginTop: '0.55rem', fontSize: '0.88rem' }}>
-              <span>{mode.montant} : <strong>{montantFr(montant)} F</strong></span>
+              <span>{chequeDebite ? 'Solde du chèque' : mode.montant} : <strong>{montantFr(montant)} F</strong></span>
               <span>Affaires cochées ({parts.size}) : <strong>{montantFr(total)} F</strong></span>
-              <span style={{ fontWeight: 700, color: ecart === 0 ? 'var(--accent-emerald)' : 'var(--accent-amber)' }}>Écart : {montantFr(ecart)} F</span>
+              {chequeDebite ? (
+                <span style={{ fontWeight: 700, color: ecart >= 0 ? 'var(--accent-emerald)' : 'var(--accent-rose)' }}>
+                  {ecart >= 0 ? `Solde après débit : ${montantFr(ecart)} F` : `Solde dépassé de ${montantFr(-ecart)} F`}
+                </span>
+              ) : (
+                <span style={{ fontWeight: 700, color: ecart === 0 ? 'var(--accent-emerald)' : 'var(--accent-amber)' }}>Écart : {montantFr(ecart)} F</span>
+              )}
               {invalides > 0 && <span style={{ fontWeight: 700, color: 'var(--accent-rose)' }}>{pluriel(invalides, 'montant supérieur', 'montants supérieurs')} au reste dû</span>}
             </div>
           </div>
@@ -561,7 +615,7 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
           <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
             <button type="button" className="btn btn-secondary" onClick={onClose}>Annuler</button>
             <button type="submit" className="btn btn-primary" disabled={envoi || !pret} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-              {envoi ? <Loader2 size={15} className="spin" /> : <CheckCircle2 size={15} />} Enregistrer le règlement
+              {envoi ? <Loader2 size={15} className="spin" /> : <CheckCircle2 size={15} />} {chequeDebite ? 'Débiter le chèque' : 'Enregistrer le règlement'}
             </button>
           </div>
         </form>
@@ -642,6 +696,7 @@ const ReclamationModal = ({ reclamation, onClose, onRegler, onAnnuler }) => (
 
 // ------------------------------------------------------------------ page
 export const CommissionDashboardPage = () => {
+  const navigate = useNavigate();
   const { success, error: toastError } = useToast();
   const [onglet, setOnglet] = useState('etat');
   const [compagnies, setCompagnies] = useState([]);
@@ -846,6 +901,7 @@ export const CommissionDashboardPage = () => {
           </p>
         </div>
         <div className="cockpit-raccourcis">
+          <button type="button" className="btn btn-secondary" onClick={() => navigate('/admin/cheques-commissions')}><Banknote size={16} /><span>Chèques</span></button>
           <button type="button" className="btn btn-secondary" onClick={() => actualiser()} aria-busy={chargement} title="Relire les chiffres">
             <RefreshCw size={16} className={chargement ? 'spin' : undefined} /><span>Actualiser</span>
           </button>
@@ -1047,7 +1103,7 @@ export const CommissionDashboardPage = () => {
 
       <ReclamationModal reclamation={detail} onClose={() => setDetail(null)} onRegler={(r) => { setDetail(null); setARegler(r); }} onAnnuler={annuler} />
       <ReglementModal reclamation={aRegler} banques={banques} onClose={() => setARegler(null)}
-        onEnregistre={(r) => { setARegler(null); setDetail(r); chargerEtat(); chargerReclamations(); if (onglet === 'recapitulatif') chargerRecap(); }} />
+        onEnregistre={(r) => { setARegler(null); setDetail(r); actualiser(); }} />
     </div>
   );
 };

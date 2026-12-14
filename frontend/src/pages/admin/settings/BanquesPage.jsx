@@ -15,6 +15,7 @@ const UTILISATIONS = [
   ['Cheques', 'chèque', 'chèques'],
   ['Reversements', 'reversement', 'reversements'],
   ['PaiementsCommission', 'paiement de commissions', 'paiements de commissions'],
+  ['ChequesCommission', 'chèque de commission', 'chèques de commission'],
 ];
 
 // Texte comparé sans accents ni ponctuation, mots séparés par une espace

@@ -1388,6 +1388,11 @@ export const consommationsApi = {
   analyse: async (params) => (await apiClient.get('/consommations/analyse/', { params: sansVide(params), timeout: 120000 })).data,
   // MINENE Santé : détail des sinistres du gestionnaire (TP / RD, affections), familles et formules de LE PHARE (sante/consommations_minene.py)
   minene: async (params) => (await apiClient.get('/consommations/minene/', { params: sansVide(params), timeout: 120000 })).data,
+  // Assurés des relevés MINENE reconnus dans les contrats (sante/consommations_identification.py) ; décision gardée pour les imports suivants
+  // (IdAffilie vide : absente du contrat), retirée par le matricule de la personne
+  rattachements: async (params) => (await apiClient.get('/consommations/minene/rattachements/', { params: sansVide(params), timeout: 120000 })).data,
+  confirmerRattachement: async (donnees) => (await apiClient.post('/consommations/minene/rattachements/', donnees)).data,
+  retirerRattachement: async (matricule) => (await apiClient.delete(`/consommations/minene/rattachements/${matricule}/`)).data,
   lier: async (entreprise, police) => (await apiClient.post('/consommations/entreprises/lien/', { Entreprise: entreprise, Police: police })).data,
   // Effectif complété par les souscriptions Oreole Santé de LE PHARE : aperçu sans écriture, puis ajout
   souscriptions: async (programme) => (await apiClient.get('/consommations/souscriptions/', { params: sansVide({ programme }), timeout: 120000 })).data,
@@ -2241,8 +2246,25 @@ export const financeApi = {
   // POST { IdCompagnie, PeriodeDebut, PeriodeFin, DetailsReversement: [id], Notes }
   emettreReclamation: async (payload) => (await apiClient.post('/finance/commissions/reclamations/', payload)).data,
   annulerReclamation: async (id, motif) => (await apiClient.post(`/finance/commissions/reclamations/${id}/annuler/`, { Motif: motif })).data,
-  // POST { DatePaiement, Mode: CHQ|VIR, IdBanque, ReferencePaiement, Montant, Notes }
+  // POST { DatePaiement, Mode: CHQ|VIR|ESP|PYM, IdBanque, ReferencePaiement, Montant, Notes, Affaires: [{ IdDetailReversement, Montant }] }
+  // ou, par un chèque préenregistré : { IdCheque, DatePaiement, Notes, Affaires }
   encaisserCommission: async (id, payload) => (await apiClient.post(`/finance/commissions/reclamations/${id}/paiements/`, payload)).data,
+  // Chèques de commission préenregistrés, débités au fur et à mesure (production/cheques_commission.py)
+  // GET ?compagnie&disponibles=1 (solde restant) : { Cheques }
+  chequesCommission: async (params) => (await apiClient.get('/finance/commissions/cheques/', { params })).data,
+  chequeCommission: async (id) => (await apiClient.get(`/finance/commissions/cheques/${id}/`)).data,
+  // { IdCompagnie, IdBanque, Numero, Montant, DateCheque, DateReception, Notes, Confirme }
+  preenregistrerCheque: async (payload) => (await apiClient.post('/finance/commissions/cheques/', payload)).data,
+  corrigerChequeCommission: async (id, payload) => (await apiClient.patch(`/finance/commissions/cheques/${id}/`, payload)).data,
+  // { DatePaiement, Notes, Affaires: [{ IdDetailReversement, Montant }] }
+  debiterCheque: async (id, payload) => (await apiClient.post(`/finance/commissions/cheques/${id}/debits/`, payload)).data,
+  // Motif saisi dans l'écran, envoyé d'emblée (en-tête X-Motif de la garde)
+  annulerChequeCommission: async (id, motif) => (await apiClient.post(`/finance/commissions/cheques/${id}/annuler/`, { Motif: motif }, {
+    headers: { 'X-Motif': encodeURIComponent(motif) }, motifEnvoye: true,
+  })).data,
+  annulerDebitCheque: async (id, idPaiement, motif) => (await apiClient.post(`/finance/commissions/cheques/${id}/debits/${idPaiement}/annuler/`, { Motif: motif }, {
+    headers: { 'X-Motif': encodeURIComponent(motif) }, motifEnvoye: true,
+  })).data,
 
   // Bordereaux et courriers au modèle d'OREOLE (production/views_bordereaux.py)
   // GET /api/finance/bordereaux/a-transmettre/?compagnie : primes encaissées à transmettre, ordre du règlement
@@ -2438,7 +2460,7 @@ export const settingsApi = {
   // PATCH / DELETE /api/banque/{id}/ : administration ; « NEANT » protégée, banque déjà utilisée non supprimable
   updateBanque: async (id, data) => (await apiClient.patch(`/banque/${id}/`, data)).data,
   deleteBanque: (id) => apiClient.delete(`/banque/${id}/`),
-  // GET /api/banque/utilisations/ : { idbanque: { Encaissements, Cheques, Reversements, PaiementsCommission } }
+  // GET /api/banque/utilisations/ : { idbanque: { Encaissements, Cheques, Reversements, PaiementsCommission, ChequesCommission } }
   getUtilisationsBanques: async () => (await apiClient.get('/banque/utilisations/')).data,
   // GET /api/modeencaissement/ (27 modes en BDD)
   getModesEncaissement: async () => extractData(await apiClient.get('/modeencaissement/')),

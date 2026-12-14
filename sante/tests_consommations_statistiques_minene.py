@@ -12,7 +12,8 @@ from openpyxl import Workbook
 
 from .consommations_statistiques_minene import (
     CLAUSE_DEFAUT, ENTREPRISE, PARTICULIER, REGLES_DEFAUT, _feuille, appliquer, arrete_par_defaut, construire, entree_famille, lire_clause,
-    formule_clause, meme_personne, mois_suivant, nom_fichier, non_rattachees, releves_apres, repartir, seuil_majoration, taux_de,
+    formule_clause, identites_famille, meme_personne, mois_suivant, nom_fichier, non_rattachees, releves_apres, repartir, repartir_emissions,
+    seuil_majoration, taux_de,
     taux_provisoire, tranche_clause,
 )
 from .excel_resultats import Resultats
@@ -224,13 +225,53 @@ class PrimeDesFamilles(SimpleTestCase):
         self.assertEqual([(l["Prime"], l["Majoration"]) for l in e["Lignes"]], [(D(728741), D(0)), (D(349148), D(0)), (D(728741), D(0))])
         self.assertLess(kone["SP"], D("0.71"))
         self.assertEqual((kone["TauxCommercial"], kone["Montant"], kone["PrimeSuivante"], kone["PrimeSanteSuivante"]),
-                         (D("-0.1"), D("-72874.10"), D("655866.90"), D(721296)))
+                         (D("-0.1"), D(-72874), D(655867), D(721296)))
         self.assertEqual(e["Polices"][0]["PrimeNette"], D(8067088))
+        # L'écart entre la prime émise et les familles est signalé avec la police : surprime ou tarif absent du contrat
+        self.assertEqual((e["Polices"][0]["PrimeFamilles"], e["Polices"][0]["EcartEmission"]), (D(1806630), D(6260458)))
 
     def test_renouvellement_garde_l_ajustement_de_l_annee_precedente(self):
         etats, _sans_etat = societe_de_petrole()
         e = appliquer(etats[0], TRANCHES)
         self.assertEqual([l["Prime"] for l in e["Lignes"][:4]], [D(491393), D(658808), D(491393), D(491393)])
+
+
+class PrimesDesAvenants(SimpleTestCase):
+    """Société de Pétrole et Dérivés (2026-12-14) : renouvellement de quatre familles FAMILLE à -10 % (4 x 489 200,40 F), puis avenant de
+    176 185 F pour la seule famille passée en FAMILLE PLUS. Comme le classeur d'OREOLE, les trois autres restent à 489 200 F."""
+
+    def familles(self, *formules):
+        return [{"IdAdherent": i, "PrimeBase": PRIMES[f], "Pathologie": D(0), "SurprimeAge": D(0), "PrimeCalculee": PRIMES[f],
+                 "_identites": {(f"PERSONNE {i}", dt.date(1980, 1, i))}} for i, f in enumerate(formules, 1)]
+
+    def emission(self, prime, *formules, debut=1):
+        return {"PrimeNette": D(str(prime)), "Familles": [{"Identites": {(f"PERSONNE {i}", dt.date(1980, 1, i))}, "PrimeBase": PRIMES[f]}
+                                                          for i, f in enumerate(formules, debut)]}
+
+    def test_changement_de_formule(self):
+        familles = self.familles("FAMILLE", "FAMILLE", "FAMILLE", "FAMILLE PLUS")
+        self.assertTrue(repartir_emissions(familles, [self.emission("1956801.6", *["FAMILLE"] * 4),
+                                                      self.emission(176185, "FAMILLE", "FAMILLE", "FAMILLE", "FAMILLE PLUS")]))
+        self.assertEqual([f["Prime"] for f in familles], [D(489200), D(489200), D(489200), D(665387)])
+        # Rien ne se perd : la somme reste la prime nette émise, 2 132 986,60 F
+        self.assertEqual(sum(f["Prime"] for f in familles), D(2132987))
+
+    def test_famille_incorporee_par_un_avenant_qui_ne_porte_qu_elle(self):
+        familles = self.familles("FAMILLE", "FAMILLE", "SOLO")
+        self.assertTrue(repartir_emissions(familles, [self.emission(1087112, "FAMILLE", "FAMILLE"), self.emission(349148, "SOLO", debut=3)]))
+        self.assertEqual([f["Prime"] for f in familles], [D(543556), D(543556), D(349148)])
+
+    def test_repartition_d_ensemble_sinon(self):
+        # Sans avenant, ou famille renouvelée qui n'est plus au contrat : répartition d'ensemble de la prime émise (repartir)
+        familles = self.familles("FAMILLE", "FAMILLE")
+        self.assertFalse(repartir_emissions(familles, [self.emission(1087112, "FAMILLE", "FAMILLE")]))
+        self.assertFalse(repartir_emissions(familles, [self.emission(1630668, *["FAMILLE"] * 3), self.emission(-543556, "FAMILLE", "FAMILLE")]))
+        self.assertFalse(any("Prime" in f for f in familles))
+
+    def test_meme_famille_d_un_devis_a_l_autre(self):
+        # L'identifiant de l'adhérent change à chaque devis : le nom et la date de naissance retrouvent la famille
+        avant, apres = personne(1, 637, 1, "A", "KONÉ", "Ali"), personne(2, 1290, 9, "A", "KONE", "ALI")
+        self.assertEqual(identites_famille([avant]), identites_famille([apres]))
 
 
 class Rattachement(SimpleTestCase):
@@ -267,6 +308,17 @@ class Rattachement(SimpleTestCase):
         appliquer(e, TRANCHES)
         self.assertEqual(e["Lignes"][3]["Observations"], ["Absente du contrat"])
         self.assertEqual(e["Totaux"]["Depenses"], D(559039))
+
+    def test_famille_reconnue_avant_le_matricule_du_contrat(self):
+        # Matricule de la famille 1 posé par erreur sur la famille 2, et nom du relevé sans rapport : la reconnaissance des assurés l'emporte
+        souscripteur = "ENTREPRISE ESSAI"
+        polices = [police("P9", "AFN", dt.date(2026, 1, 1), 1087112, 1200000, 60000, client=souscripteur, idclient=6000)]
+        familles = {60000: [personne(60000, 71, 1, "A", "KONE", "ALI"), personne(60000, 72, 2, "A", "TRAORE", "ISSA", matricule="6000000101")]}
+        prestations = [prestation(60000001, 100000, souscripteur=souscripteur, assure="FOFANA AWA"),
+                       prestation(60000002, 40000, souscripteur=souscripteur, assure="TRAORE ISSA")]
+        etats, sans_etat = construire(polices, familles, {}, prestations, ARRETE, {60000001: 71})
+        self.assertEqual(sans_etat, [])
+        self.assertEqual([(l["Nom"], l["Code"], l["Depenses"]) for l in etats[0]["Lignes"]], [("KONE", 60000001, D(100000)), ("TRAORE", 60000002, D(40000))])
 
 
 class Etat(SimpleTestCase):
@@ -305,7 +357,7 @@ class Etat(SimpleTestCase):
         yeboua = e["Lignes"][1]
         self.assertEqual(round(yeboua["SP"], 4), D("1.0904"))
         self.assertEqual((yeboua["Montant"], yeboua["PrimeSuivante"], yeboua["PrimeSanteSuivante"], yeboua["TotalSuivant"]),
-                         (D("230582.80"), D("889390.80"), D(973502), D(1023502)))
+                         (D(230583), D(889391), D(973502), D(1023502)))
         self.assertEqual([l["Observations"] for l in e["Lignes"]],
                          [[], [], [], [], ["Soins antérieurs à l'entrée dans la police : 99 999 F, hors S/P"]])
         self.assertEqual((e["Totaux"]["IA"], e["Totaux"]["RC"], e["Totaux"]["Alertes"], e["Totaux"]["Anterieures"]), (D(125000), D(125000), 0, D(99999)))
@@ -366,7 +418,7 @@ class Export(SimpleTestCase):
         # Formule de la clause sur le S/P de la famille (L), taux commercial à 0 % sans saisie (M), majoration sur la prime HT au taux de L
         self.assertEqual([ws[f"{c}5"].value for c in "BCDEFGHIJKMNOP"],
                          ["YEBOUA IBRAGO AMAN ELODIE", 2, "FAMILLE PLUS", 728741, -69933, "=E5+F5", "=ROUND((ROUND(G5,0)+12000)*1.08,0)", "=G5/12*9",
-                          538752, "=IF(I5>0,J5/I5,0)", 0, "=G5*L5", "=G5+N5", "=ROUND((ROUND(O5,0)+12000)*1.08,0)"])
+                          538752, "=IF(I5>0,J5/I5,0)", 0, "=ROUND(G5*L5,0)", "=G5+N5", "=ROUND((ROUND(O5,0)+12000)*1.08,0)"])
         self.assertEqual([ws[f"L{r}"].value for r in range(4, 9)], [formule_clause(f"K{r}", TRANCHES) for r in range(4, 9)])
         self.assertEqual((ws["L5"].number_format, ws["M5"].number_format, ws["N5"].number_format), ("0%", "0%", "#,##0"))
         self.assertEqual(ws["I8"].value, "=G8/12*9")
@@ -383,8 +435,8 @@ class Export(SimpleTestCase):
         e = appliquer(etats[0], TRANCHES, {etats[0]["Lignes"][1]["Cle"]: "0.15"})
         ws = Workbook().worksheets[0]
         _feuille(ws, e, ARRETE, TRANCHES)
-        self.assertEqual([ws[f"{c}5"].value for c in "MN"], [0.15, "=G5*M5"])
-        self.assertEqual([ws[f"{c}4"].value for c in "MN"], [0, "=G4*L4"])
+        self.assertEqual([ws[f"{c}5"].value for c in "MN"], [0.15, "=ROUND(G5*M5,0)"])
+        self.assertEqual([ws[f"{c}4"].value for c in "MN"], [0, "=ROUND(G4*L4,0)"])
 
     def test_feuille_particulier(self):
         etats, _sans_etat = particulier()
@@ -396,7 +448,7 @@ class Export(SimpleTestCase):
         # Au-delà de 115 % : RESILIATION, aucune majoration (taux commercial à 0 %)
         self.assertEqual([ws[f"{c}4"].value for c in "BCDEFGHIJKLMNOP"],
                          ["KOUASSI ALAIN", 3, "FAMILLE", 543556, 865341, "=E4+F4", "=ROUND((ROUND(G4,0)+12000)*1.08,0)", "=G4/12*9", 1530000,
-                          "=IF(I4>0,J4/I4,0)", formule_clause("K4", TRANCHES), 0, "=G4*M4", "=G4+N4", "=ROUND((ROUND(O4,0)+12000)*1.08,0)"])
+                          "=IF(I4>0,J4/I4,0)", formule_clause("K4", TRANCHES), 0, "=ROUND(G4*M4,0)", "=G4+N4", "=ROUND((ROUND(O4,0)+12000)*1.08,0)"])
         self.assertEqual([ws[f"{c}5"].value for c in "AGP"], ["TOTAL", "=SUM(G4:G4)", "=SUM(P4:P4)"])
 
     def test_primes_lisibles_sans_recalcul(self):
@@ -413,7 +465,7 @@ class Export(SimpleTestCase):
         self.assertEqual(formules_sans_resultat(formules, valeurs), [])
         v = valeurs["SPD"]
         # H : prime TTC santé de l'année, (658 808 + 12 000) x 1,08 ; N = 658 808 x 35 %
-        self.assertEqual([v[f"{c}5"].value for c in "GHINOP"], [658808, 724473, 494106, 230582.8, 889390.8, 973502])
+        self.assertEqual([v[f"{c}5"].value for c in "GHINOP"], [658808, 724473, 494106, 230583, 889391, 973502])
         # Résultats de la formule de la clause : taux de la tranche de chaque famille
         self.assertEqual([v[f"L{r}"].value for r in range(4, 9)], [-0.1, 0.35, -0.1, 0.15, -0.1])
         self.assertAlmostEqual(v["K5"].value, float(e["Lignes"][1]["SP"]))

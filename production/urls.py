@@ -23,7 +23,7 @@ from .views_devis_voyage import (
     ligne_tarif_voyage_vue,
     lire_devis_voyage,
 )
-from . import apporteurs, decaissements, views_bordereaux, views_cockpit, views_conventions, views_finance, views_reprise
+from . import apporteurs, cheques_commission, decaissements, views_bordereaux, views_cockpit, views_conventions, views_finance, views_reprise
 from . import caisse_guichet, corrections, corrections_encaissement, registre_avenants, ristournes
 from . import views_suivi_commercial, views_tableau_de_bord
 from . import views_transport_hors_guce as transport_hors_guce
@@ -389,6 +389,13 @@ urlpatterns = [
     # État récapitulatif des commissions payées et en attente de paiement (écran, impression, Excel 4 feuilles)
     path("finance/commissions/recapitulatif/", views_finance.etat_recapitulatif_commissions, name="finance_commissions_recapitulatif"),
     path("finance/commissions/recapitulatif/excel/", views_bordereaux.recapitulatif_commissions_excel, name="finance_commissions_recapitulatif_excel"),
+    # Préencaissement des chèques de commission : chèque enregistré une fois, débité au fur et à mesure
+    path("finance/commissions/cheques/", cheques_commission.cheques, name="finance_cheques_commission"),
+    path("finance/commissions/cheques/<int:id_cheque>/", cheques_commission.cheque, name="finance_cheque_commission"),
+    path("finance/commissions/cheques/<int:id_cheque>/annuler/", cheques_commission.annuler_cheque, name="finance_annuler_cheque_commission"),
+    path("finance/commissions/cheques/<int:id_cheque>/debits/", cheques_commission.debiter, name="finance_debiter_cheque_commission"),
+    path("finance/commissions/cheques/<int:id_cheque>/debits/<int:id_paiement>/annuler/", cheques_commission.annuler_debit,
+         name="finance_annuler_debit_commission"),
     path("finance/commissions/reclamations/", views_finance.reclamations, name="finance_reclamations"),
     path("finance/commissions/reclamations/<int:id_reclamation>/", views_finance.reclamation, name="finance_reclamation"),
     path("finance/commissions/reclamations/<int:id_reclamation>/annuler/", views_finance.annuler_reclamation, name="finance_annuler_reclamation"),

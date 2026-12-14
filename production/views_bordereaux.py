@@ -980,9 +980,11 @@ def tableau_reversement(id_compagnie, du, au):
         for c in _lignes(
             """
             SELECT dp.detail_reversement_id, dp.montant_commission_paye, pc.id, pc.mode_paiement, pc.reference_paiement,
-                   pc.date_paiement, pc.montant_total, NULLIF(TRIM(bq.libelle), '') AS banque
+                   pc.date_paiement, pc.montant_total, NULLIF(TRIM(bq.libelle), '') AS banque,
+                   pc.cheque_commission_id, ch.montant AS montantcheque, COALESCE(ch.date_cheque, ch.date_reception) AS datecheque
             FROM std_detail_paiement_commission dp
             JOIN std_paiement_commission pc ON pc.id = dp.paiement_id
+            LEFT JOIN std_cheque_commission ch ON ch.id = pc.cheque_commission_id
             LEFT JOIN stdbanque bq ON bq.idbanque = pc.idbanque
             WHERE dp.detail_reversement_id = ANY(%s) AND NOT dp.est_annule
             """,
@@ -1030,7 +1032,10 @@ def tableau_reversement(id_compagnie, du, au):
                 instrument = f"Paiement mobile N°{reference}"
             else:
                 instrument = f"{'CHQ' if c['mode_paiement'] == 'CHQ' else 'VIR'} {banque}N°{reference}"
-            cheques_commission[c["id"]] = f"{instrument} du {_jma(c['date_paiement'])} de FCFA {_f(c['montant_total'])}"
+            # Chèque préenregistré, débité en plusieurs fois : cité une seule fois, à sa date et à son montant
+            cle, jour, montant = ((("cheque", c["cheque_commission_id"]), c["datecheque"], c["montantcheque"]) if c["cheque_commission_id"]
+                                  else (c["id"], c["date_paiement"], c["montant_total"]))
+            cheques_commission[cle] = f"{instrument} du {_jma(jour)} de FCFA {_f(montant)}"
         ttc = part_compagnie(q["primettc"] or ZERO, q["partcompagnie"])
         reste = reste_a_encaisser(ttc, reverse)
         observations = []

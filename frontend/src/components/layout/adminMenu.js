@@ -95,6 +95,7 @@ export const ADMIN_MENU = [
     items: [
       { to: '/admin/remittances', droit: 'reversements.view', label: 'Reversements aux compagnies', icon: Building2, description: 'Primes encaissées reversées entières aux compagnies (Code CIMA : commission non déduite), bordereaux et paiements.' },
       { to: '/admin/commissions', droit: 'commissions.view', label: 'Commissions du cabinet', icon: Coins, description: 'Réclamation des commissions sur les primes reversées, encaissement par chèque, virement, espèces ou paiement mobile, états payées / non payées.' },
+      { to: '/admin/cheques-commissions', droit: 'commissions.view', label: 'Préencaissement des chèques', icon: Banknote, description: "Chèques de commission des compagnies, enregistrés une seule fois puis débités au fur et à mesure des commissions réglées : montant, débits et solde de chaque chèque." },
       { to: '/admin/apporteurs', droit: 'apporteurs.view', label: "Apporteurs d'affaires", icon: Handshake, description: 'Fiches des apporteurs, rattachement aux affaires avec un taux par affaire, commissions à payer, payées et annulées, règlements.' },
       { to: '/admin/approvals', droit: 'approbations.view', label: 'Demandes à valider', icon: CheckCheck, description: "Remises commerciales, annulations de quittances et autres dérogations qui attendent votre accord." },
     ],

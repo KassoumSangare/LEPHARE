@@ -3738,6 +3738,178 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
   .cm-reglements button:hover:not(:disabled) { transform: none; }
 }
 
+/* Préencaissement des chèques de commission (pages/admin/commissions/ChequesCommissionPage.jsx) : chèques en cartes, saisie sur
+   un chèque dessiné, commissions à cocher */
+.chq { max-width: 1180px; width: 100%; margin: 0 auto; padding-bottom: 2rem; }
+.chq-vue { display: flex; flex-direction: column; gap: 1.25rem; animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+.chq h1 { margin: 0; font-size: 1.6rem; font-weight: 800; letter-spacing: -0.02em; text-wrap: balance; }
+.chq h2 { margin: 0; font-size: 1.05rem; font-weight: 700; }
+.chq .btn.chq-principal {
+  display: inline-flex; align-items: center; justify-content: center; gap: 0.55rem; min-height: 46px; padding: 0.6rem 1.35rem; border-radius: 13px;
+  font-size: 0.95rem; font-weight: 700;
+}
+.chq-lien {
+  display: inline-flex; align-items: center; gap: 0.35rem; align-self: flex-start; padding: 0.35rem 0.5rem; margin: 0 -0.5rem; border: 0; border-radius: 8px;
+  background: none; font: inherit; font-size: 0.86rem; font-weight: 600; color: var(--primary-500); cursor: pointer;
+  transition: background var(--transition-fast);
+}
+.chq-lien:hover { background: color-mix(in srgb, currentColor 10%, transparent); }
+.chq-lien.danger { color: var(--accent-rose); }
+.chq-lien.droite { margin-left: auto; }
+.chq-lien:focus-visible, .chq-carte:focus-visible, .chq-deplier:focus-visible, .chq button.montant:focus-visible, .chq summary:focus-visible {
+  outline: 2px solid var(--border-focus); outline-offset: 2px;
+}
+
+/* Accueil */
+.chq-accueil { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding-top: 0.5rem; }
+.chq-accueil p { margin: 0.3rem 0 0; color: var(--text-secondary); font-size: 0.95rem; }
+.chq-accueil p strong { color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.chq-outils { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.chq-outils .cockpit-segments button { display: inline-flex; align-items: center; gap: 0.4rem; }
+.chq-recherche { position: relative; display: block; flex: 1 1 240px; max-width: 420px; margin: 0; }
+.chq-recherche svg { position: absolute; left: 0.8rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+.chq-recherche .form-control { padding-left: 2.3rem; min-height: 42px; border-radius: 12px; }
+.chq-grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); gap: 1.1rem; }
+
+/* Chèque dessiné */
+.chq-carte {
+  --chq-teinte: var(--primary-500);
+  position: relative; display: flex; flex-direction: column; gap: 1rem; width: 100%; padding: 1.2rem 1.25rem 1.1rem; overflow: hidden; text-align: left;
+  font: inherit; color: var(--text-primary); border-radius: 18px; border: 1px solid color-mix(in srgb, var(--chq-teinte) 26%, var(--cockpit-ligne));
+  background:
+    repeating-linear-gradient(115deg, color-mix(in srgb, var(--chq-teinte) 5%, transparent) 0 1px, transparent 1px 11px),
+    linear-gradient(135deg, color-mix(in srgb, var(--chq-teinte) 13%, var(--cockpit-carte)), var(--cockpit-carte) 70%);
+  box-shadow: var(--shadow-sm);
+}
+button.chq-carte { cursor: pointer; transition: transform var(--transition-normal), box-shadow var(--transition-normal), border-color var(--transition-normal); }
+button.chq-carte:hover { transform: translateY(-3px); box-shadow: var(--shadow-lg); border-color: color-mix(in srgb, var(--chq-teinte) 60%, transparent); }
+.chq-carte.epuise { --chq-teinte: var(--accent-emerald); }
+.chq-carte.annule { --chq-teinte: var(--text-muted); }
+.chq-carte.annule .chq-carte-solde strong { text-decoration: line-through; color: var(--text-muted); }
+.chq-carte-tete, .chq-carte-pied { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; }
+.chq-banque { font-weight: 800; font-size: 0.95rem; overflow-wrap: anywhere; }
+.chq-numero { flex: none; max-width: 60%; font-family: var(--font-mono); font-size: 0.8rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.chq-carte-solde { display: flex; flex-direction: column; gap: 0.1rem; }
+.chq-libelle { font-size: 0.8rem; color: var(--text-secondary); }
+.chq-carte-solde strong { font-size: 1.7rem; font-weight: 800; letter-spacing: -0.02em; line-height: 1.15; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chq-barre { display: flex; height: 8px; border-radius: 99px; overflow: hidden; background: color-mix(in srgb, var(--text-muted) 22%, transparent); }
+.chq-barre span { transition: width var(--mouvement-lent) var(--courbe-entree); }
+.chq-barre .utilise { background: var(--chq-teinte); }
+.chq-barre .en-cours { background: color-mix(in srgb, var(--accent-emerald) 85%, transparent); }
+.chq-carte-pied { font-size: 0.8rem; color: var(--text-secondary); }
+.chq-carte-pied span:last-child { flex: none; font-variant-numeric: tabular-nums; }
+.chq-ouvrir { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.88rem; font-weight: 700; color: var(--chq-teinte); }
+.chq-ouvrir svg { transition: transform var(--transition-normal); }
+button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
+.chq-carte.grande { padding: 1.5rem 1.5rem 1.35rem; gap: 1.25rem; box-shadow: var(--shadow-md); }
+.chq-carte.grande .chq-carte-solde strong { font-size: clamp(1.7rem, 3vw, 2.2rem); }
+.chq-attente { min-height: 190px; animation: chq-attente 1.2s ease-in-out infinite alternate; }
+@keyframes chq-attente { from { opacity: 0.45; } to { opacity: 0.85; } }
+
+/* Saisie sur un chèque dessiné */
+.chq-saisie { display: flex; flex-direction: column; gap: 1.1rem; width: 100%; max-width: 760px; margin: 0 auto; }
+.chq-papier {
+  display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 1.4rem 1.5rem; padding: 1.75rem; border-radius: 20px;
+  border: 1px solid color-mix(in srgb, var(--primary-500) 30%, var(--cockpit-ligne)); box-shadow: var(--shadow-md);
+  background:
+    repeating-linear-gradient(115deg, color-mix(in srgb, var(--primary-500) 5%, transparent) 0 1px, transparent 1px 11px),
+    linear-gradient(135deg, color-mix(in srgb, var(--primary-500) 12%, var(--cockpit-carte)), var(--cockpit-carte) 70%);
+}
+.chq-papier label, .chq-plus label { display: block; margin-bottom: 0.4rem; font-size: 0.82rem; font-weight: 600; color: var(--text-secondary); }
+.chq-papier .form-control { min-height: 46px; border-radius: 11px; font-size: 0.95rem; }
+.chq-montant .form-control { font-size: 1.25rem; font-weight: 800; }
+.chq-no .form-control { font-family: var(--font-mono); font-weight: 700; }
+.chq-saisie .chq-principal { align-self: flex-end; }
+.chq-plus > summary {
+  display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.35rem 0.5rem; margin-left: -0.5rem; border-radius: 8px; list-style: none; cursor: pointer;
+  font-size: 0.86rem; font-weight: 600; color: var(--text-secondary);
+}
+.chq summary::-webkit-details-marker { display: none; }
+.chq summary svg { flex: none; transition: transform var(--transition-normal); }
+.chq details[open] > summary > svg:last-child, .chq-plus[open] > summary > svg { transform: rotate(180deg); }
+.chq-plus > div { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 0.9rem 1rem; padding-top: 0.75rem; }
+.chq-plus .large { grid-column: 1 / -1; }
+
+/* Chèque et commissions à cocher */
+.chq-fiche { display: grid; grid-template-columns: minmax(290px, 370px) minmax(0, 1fr); gap: 1.5rem; align-items: start; }
+.chq-fiche aside { position: sticky; top: calc(var(--navbar-height) + 1rem); display: flex; flex-direction: column; gap: 0.75rem; }
+.chq-contenu { display: flex; flex-direction: column; gap: 1.25rem; min-width: 0; }
+.chq-infos { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.82rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.chq-gestion { display: flex; gap: 1.2rem; flex-wrap: wrap; }
+.chq-panneau {
+  display: flex; flex-direction: column; gap: 0.9rem; padding: 1.35rem; border-radius: 18px; border: 1px solid var(--cockpit-ligne); background: var(--cockpit-carte);
+  box-shadow: var(--shadow-sm);
+}
+.chq-panneau-tete { display: flex; align-items: center; gap: 1.2rem; }
+.chq-panneau-tete h2 { margin-right: auto; }
+.chq-panneau-tete .chq-lien { align-self: center; }
+.chq-groupes { display: flex; flex-direction: column; gap: 0.7rem; }
+.chq-groupe { border: 1px solid var(--cockpit-ligne); border-radius: 14px; overflow: hidden; transition: border-color var(--transition-normal); }
+.chq-groupe.choisi { border-color: color-mix(in srgb, var(--primary-500) 55%, transparent); }
+.chq-groupe-tete { display: flex; align-items: stretch; background: color-mix(in srgb, var(--text-muted) 6%, transparent); }
+.chq-groupe.choisi .chq-groupe-tete { background: color-mix(in srgb, var(--primary-500) 10%, transparent); }
+.chq-groupe label { flex: 1; min-width: 0; display: flex; align-items: center; gap: 0.85rem; margin: 0; padding: 0.85rem 0.25rem 0.85rem 1rem; cursor: pointer; }
+.chq-groupe input[type='checkbox'] { flex: none; width: 20px; height: 20px; margin: 0; accent-color: var(--primary-600); cursor: inherit; }
+.chq .texte { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; }
+.chq .texte strong { font-size: 0.92rem; overflow-wrap: anywhere; }
+.chq .texte > span { font-size: 0.78rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.chq .montant { flex: none; text-align: right; font-weight: 700; font-size: 0.95rem; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chq-deplier {
+  flex: none; width: 46px; display: grid; place-items: center; border: 0; background: none; color: var(--text-secondary); cursor: pointer; border-radius: 10px;
+}
+.chq-deplier svg { transition: transform var(--transition-normal); }
+.chq-deplier.ouvert svg { transform: rotate(180deg); }
+.chq-groupe ul, .chq-historique ul { list-style: none; margin: 0; padding: 0; }
+.chq-groupe li { display: flex; align-items: center; gap: 0.5rem; padding-right: 1rem; border-top: 1px solid var(--cockpit-ligne); transition: background var(--transition-fast); }
+.chq-groupe li label { padding: 0.75rem 0 0.75rem 1rem; }
+.chq-groupe li.choisi { background: color-mix(in srgb, var(--primary-500) 5%, transparent); }
+.chq-groupe li.bloque { opacity: 0.5; }
+.chq-groupe li.bloque label { cursor: not-allowed; }
+.chq-groupe button.montant {
+  display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.35rem 0.6rem; margin-right: -0.6rem; border: 1px solid transparent; border-radius: 9px; background: none;
+  font: inherit; font-weight: 700; font-size: 0.95rem; color: var(--primary-500); cursor: pointer; text-align: right;
+}
+.chq-groupe button.montant:hover { border-color: var(--border-medium); background: var(--cockpit-carte); }
+.chq-groupe .montant small { display: block; font-size: 0.74rem; font-weight: 500; color: var(--text-secondary); }
+.chq-edition.form-control { flex: none; width: 150px; min-height: 40px; font-weight: 700; }
+.chq-barre-action {
+  position: sticky; bottom: 0; margin: 0 -1.35rem -1.35rem; padding: 1rem 1.35rem; border-radius: 0 0 18px 18px; border-top: 1px solid var(--cockpit-ligne);
+  background: var(--cockpit-carte); z-index: 2;
+}
+.chq-barre-action .chq-principal { width: 100%; font-variant-numeric: tabular-nums; }
+
+/* Débits déjà faits */
+.chq-historique { gap: 0; }
+.chq-historique h2 { display: flex; align-items: center; gap: 0.5rem; margin-bottom: 0.5rem; }
+.chq-historique details { border-top: 1px solid var(--cockpit-ligne); }
+.chq-historique summary { display: flex; align-items: center; gap: 0.85rem; padding: 0.8rem 0; list-style: none; cursor: pointer; }
+.chq-historique details.annule summary .montant { text-decoration: line-through; color: var(--text-muted); }
+.chq-historique li { display: flex; align-items: center; gap: 0.85rem; padding: 0.45rem 1.85rem 0.45rem 0.9rem; border-left: 2px solid var(--cockpit-ligne); }
+.chq-historique-pied { display: flex; align-items: center; justify-content: space-between; gap: 1rem; flex-wrap: wrap; padding: 0.5rem 0 0.8rem; font-size: 0.78rem; color: var(--text-secondary); }
+.chq-historique-pied .chq-lien { margin-right: 0; }
+
+/* États vides et chargement */
+.chq-vide { align-items: center; justify-content: center; text-align: center; gap: 1rem; padding: 3rem 1.5rem; }
+.chq-groupes .chq-vide { display: flex; padding: 1.5rem; color: var(--text-secondary); }
+.chq-vide-icone { display: grid; place-items: center; width: 68px; height: 68px; border-radius: 22px; color: var(--primary-500); background: color-mix(in srgb, var(--primary-500) 13%, transparent); }
+.chq-vide.reussi .chq-vide-icone { color: var(--accent-emerald); background: color-mix(in srgb, var(--accent-emerald) 15%, transparent); }
+.chq-chargement { display: flex; flex-direction: row; align-items: center; justify-content: center; gap: 0.6rem; padding: 3rem 1rem; color: var(--text-secondary); }
+
+@media (max-width: 900px) {
+  .chq-fiche { grid-template-columns: minmax(0, 1fr); }
+  .chq-fiche aside { position: static; }
+}
+@media (max-width: 620px) {
+  .chq-papier { grid-template-columns: minmax(0, 1fr); padding: 1.2rem; gap: 1rem; }
+  .chq-accueil .chq-principal, .chq-saisie .chq-principal { width: 100%; }
+  .chq-panneau { padding: 1rem; }
+  .chq-barre-action { margin: 0 -1rem -1rem; padding: 0.85rem 1rem; }
+}
+@media (prefers-reduced-motion: reduce) {
+  button.chq-carte:hover { transform: none; }
+  .chq-attente { animation: none; }
+}
+
 /* Graphique mensuel (components/common/GraphiqueMensuel.jsx) : palette validée en sombre et en clair
    (production de l'exercice / de l'an dernier : deux pas d'un même bleu ; encaissements : orange) */
 .graphique-mensuel {
@@ -4430,6 +4602,154 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .cs-depenses-cellule { display: flex; align-items: center; justify-content: flex-end; gap: 0.6rem; }
 .cs-depenses-cellule > span { display: flex; flex-direction: column; align-items: flex-end; }
 .cs-cellule-jauge { min-width: 190px; }
+
+/* ---- MINENE : assurés d'un relevé reconnus dans les contrats, avant l'import */
+.rec-panneau { display: flex; flex-direction: column; gap: 1.1rem; padding: 1.25rem; min-width: 0; }
+.rec-panneau h2 { margin: 0; font-size: 1.08rem; font-weight: 800; color: var(--text-primary); }
+.rec-fichier-cache { position: absolute; width: 1px; height: 1px; opacity: 0; pointer-events: none; }
+.rec-depot {
+  display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 0.35rem; width: 100%; min-height: 170px; padding: 1.5rem 1rem;
+  border-radius: 16px; border: 2px dashed color-mix(in srgb, var(--primary-500) 45%, transparent); background: color-mix(in srgb, var(--primary-500) 5%, transparent);
+  color: var(--text-secondary); font: inherit; font-size: 0.88rem; cursor: pointer; transition: background-color var(--mouvement-normal), border-color var(--mouvement-normal), transform var(--mouvement-normal);
+}
+.rec-depot strong { font-size: 1.05rem; color: var(--text-primary); }
+.rec-depot svg { color: var(--primary-500); margin-bottom: 0.25rem; }
+.rec-depot:hover:not(:disabled), .rec-depot.survol { background: color-mix(in srgb, var(--primary-500) 11%, transparent); border-color: var(--primary-500); }
+.rec-depot.survol { transform: scale(1.01); }
+.rec-depot:disabled { cursor: progress; }
+.rec-depot:focus-visible, .rec-lien:focus-visible, .rec-famille-tete:focus-visible, .rec-panneau-tete:focus-visible, .rec-choix button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.rec-fichier { display: flex; align-items: center; gap: 0.85rem; flex-wrap: wrap; padding: 0.8rem 1rem; border-radius: 13px; background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); }
+.rec-fichier > svg { color: var(--primary-500); flex: none; }
+.rec-fichier > div { flex: 1 1 260px; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; }
+.rec-fichier strong { color: var(--text-primary); overflow-wrap: anywhere; }
+.rec-fichier span { font-size: 0.82rem; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.rec-lien {
+  display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.35rem 0.5rem; border: 0; border-radius: 8px; background: none; width: fit-content;
+  font: inherit; font-size: 0.83rem; font-weight: 600; color: var(--primary-500); text-decoration: none; cursor: pointer; white-space: nowrap;
+}
+.rec-lien:hover:not(:disabled) { background: color-mix(in srgb, var(--primary-500) 11%, transparent); }
+.rec-lien:disabled { opacity: 0.5; cursor: not-allowed; }
+.rec-bouton { display: inline-flex; align-items: center; justify-content: center; gap: 0.45rem; min-height: 42px; border-radius: 11px; }
+.rec-alerte, .cs-st-ecart { display: flex; align-items: center; gap: 0.45rem; margin: 0; font-size: 0.83rem; font-weight: 600; color: var(--text-primary); }
+.rec-alerte svg, .cs-st-ecart svg, .cs-st-averifier > svg { color: var(--cs-statut-attention); flex: none; }
+.cs-st-averifier {
+  display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; padding: 0.6rem 0.95rem; border-radius: 13px; font-size: 0.88rem; font-weight: 600; color: var(--text-primary);
+  background: color-mix(in srgb, var(--cs-statut-attention) 11%, transparent); border: 1px solid color-mix(in srgb, var(--cs-statut-attention) 38%, transparent);
+  animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards;
+}
+.cs-st-averifier .btn { margin-left: auto; }
+
+.rec { display: flex; flex-direction: column; gap: 1.5rem; min-width: 0; transition: opacity var(--mouvement-normal); animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+.rec.occupe { opacity: 0.6; }
+.rec ul { margin: 0; padding: 0; list-style: none; }
+.rec .bon > svg, .rec-panneau-tete .bon svg, .rec-pied .bon svg { color: var(--cs-statut-bon); }
+.rec .attente > svg, .rec .ecart > svg, .rec-panneau-tete .attente svg, .rec-pied .attente svg { color: var(--cs-statut-attention); }
+.rec-bilan { display: grid; grid-template-columns: minmax(230px, 1fr) minmax(0, 1.4fr); gap: 1.5rem; align-items: center; }
+.rec-bilan-principal { display: flex; flex-direction: column; gap: 0.25rem; }
+.rec-bilan-principal strong { font-size: 2.5rem; font-weight: 800; line-height: 1.05; letter-spacing: -0.03em; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.rec-bilan-principal small { font-size: 1.25rem; font-weight: 700; color: var(--text-muted); letter-spacing: 0; }
+.rec-bilan-principal > span { font-size: 0.92rem; color: var(--text-secondary); }
+.rec-barre { display: flex; gap: 2px; height: 8px; margin-top: 0.45rem; border-radius: 99px; overflow: hidden; background: color-mix(in srgb, var(--text-muted) 22%, transparent); }
+.rec-barre span { transition: width var(--mouvement-lent) var(--courbe-entree); }
+.rec-barre .bon { background: var(--cs-statut-bon); }
+.rec-barre .attente { background: var(--cs-statut-attention); }
+.rec-barre .absente { background: var(--cs-attenue); }
+.rec-bilan-liste { display: flex; flex-direction: column; gap: 0.5rem; }
+.rec-bilan-liste li { display: flex; align-items: center; gap: 0.55rem; font-size: 0.92rem; color: var(--text-primary); font-variant-numeric: tabular-nums; }
+.rec-bilan-liste svg { flex: none; }
+.rec-bloc { display: flex; flex-direction: column; gap: 0.8rem; min-width: 0; }
+.rec-bloc h3 { margin: 0; font-size: 0.98rem; font-weight: 800; color: var(--text-primary); }
+.rec-bloc-tete { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; }
+.rec-table { font-size: 0.83rem; }
+
+.rec-cartes { display: flex; flex-direction: column; gap: 0.9rem; }
+.rec-carte {
+  display: grid; grid-template-columns: minmax(0, 0.8fr) minmax(0, 1.2fr); border-radius: 16px; overflow: hidden; background: var(--bg-surface);
+  border: 1px solid color-mix(in srgb, var(--cs-statut-attention) 45%, var(--border-subtle)); animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards;
+}
+.rec-cote { display: flex; flex-direction: column; gap: 0.2rem; padding: 1rem 1.1rem; min-width: 0; font-size: 0.86rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.rec-cote:first-child { background: color-mix(in srgb, var(--cs-statut-attention) 8%, transparent); }
+.rec-cote.contrat { gap: 0.75rem; }
+.rec-etiquette { font-size: 0.76rem; font-weight: 700; color: var(--text-muted); }
+.rec-nom { font-size: 1rem; font-weight: 800; color: var(--text-primary); }
+.rec-chiffres { font-variant-numeric: tabular-nums; }
+.rec-proposition { display: flex; align-items: center; justify-content: space-between; gap: 0.9rem; flex-wrap: wrap; }
+.rec-proposition + .rec-proposition { padding-top: 0.75rem; border-top: 1px solid var(--border-subtle); }
+.rec-proposition > div { display: flex; flex-direction: column; gap: 0.15rem; flex: 1 1 210px; min-width: 0; }
+.rec-bon { color: var(--text-secondary); }
+.rec-different { font-weight: 700; color: var(--accent-rose); }
+.rec-aucune { margin: 0; color: var(--text-primary); }
+.rec-actions { display: flex; gap: 0.35rem 0.75rem; flex-wrap: wrap; margin-left: -0.5rem; }
+.rec-actions.larges { gap: 0.6rem; margin-left: 0; }
+
+.rec-choix { display: flex; flex-direction: column; gap: 0.5rem; animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+.rec-recherche { position: relative; display: block; margin: 0; }
+.rec-recherche svg { position: absolute; left: 0.75rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+.rec-recherche .form-control { padding-left: 2.2rem; min-height: 40px; border-radius: 10px; }
+.rec-choix ul { max-height: 260px; overflow: auto; border: 1px solid var(--border-subtle); border-radius: 11px; }
+.rec-choix li + li { border-top: 1px solid var(--border-subtle); }
+.rec-choix li button { display: flex; flex-direction: column; gap: 0.1rem; width: 100%; padding: 0.55rem 0.8rem; border: 0; background: none; font: inherit; font-size: 0.8rem; color: var(--text-secondary); text-align: left; cursor: pointer; }
+.rec-choix li button strong { font-size: 0.88rem; color: var(--text-primary); }
+.rec-choix li button:hover:not(:disabled) { background: color-mix(in srgb, var(--primary-500) 10%, transparent); }
+.rec-choix li button:disabled { opacity: 0.55; cursor: not-allowed; }
+.rec-choix button:focus-visible { outline-offset: -2px; }
+.rec-vide { padding: 0.8rem; font-size: 0.84rem; color: var(--text-muted); }
+.rec-muet { margin: 0; font-size: 0.78rem; color: var(--text-muted); }
+
+.rec-entreprise { display: flex; flex-direction: column; gap: 0.45rem; }
+.rec-entreprise h4 { display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem; flex-wrap: wrap; margin: 0; font-size: 0.88rem; font-weight: 700; color: var(--text-primary); }
+.rec-entreprise h4 span { font-size: 0.8rem; font-weight: 500; color: var(--text-secondary); font-variant-numeric: tabular-nums; }
+.rec-entreprise > ul { border: 1px solid var(--border-subtle); border-radius: 13px; overflow: hidden; background: var(--bg-surface); }
+.rec-famille + .rec-famille { border-top: 1px solid var(--border-subtle); }
+.rec-famille-tete, .rec-panneau-tete { display: flex; align-items: center; width: 100%; border: 0; background: none; font: inherit; color: var(--text-primary); text-align: left; cursor: pointer; }
+.rec-famille-tete { gap: 0.8rem; padding: 0.7rem 0.95rem; transition: background-color var(--mouvement-rapide); }
+.rec-famille-tete:hover { background: var(--bg-surface-hover); }
+.rec-famille-tete:focus-visible { outline-offset: -2px; }
+.rec-panneau-tete { gap: 0.9rem; padding: 0; border-radius: 8px; flex-wrap: wrap; }
+.rec-panneau-tete h2 { flex: 1 1 auto; }
+.rec-panneau-tete > span { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.88rem; font-weight: 600; }
+.rec-pastille { flex: none; display: grid; place-items: center; width: 24px; height: 24px; border-radius: 50%; background: color-mix(in srgb, var(--cs-statut-attention) 18%, transparent); }
+.rec-pastille svg { color: var(--cs-statut-attention); }
+.rec-pastille.bon { background: color-mix(in srgb, var(--cs-statut-bon) 18%, transparent); }
+.rec .rec-pastille.bon > svg { color: var(--cs-statut-bon); }
+.rec-identite { flex: 1 1 200px; min-width: 0; display: flex; flex-direction: column; gap: 0.1rem; }
+.rec-identite strong { font-size: 0.9rem; color: var(--text-primary); overflow-wrap: anywhere; }
+.rec-identite span { font-size: 0.8rem; color: var(--text-secondary); }
+.rec-famille-etat { font-size: 0.82rem; color: var(--text-secondary); white-space: nowrap; }
+.rec-famille-tete .rec-chiffres { min-width: 6.5rem; text-align: right; font-size: 0.88rem; font-weight: 700; white-space: nowrap; }
+.rec-fleche { flex: none; color: var(--text-muted); transition: transform var(--mouvement-normal); }
+[aria-expanded="true"] > .rec-fleche { transform: rotate(180deg); }
+.rec-famille-corps { display: flex; flex-direction: column; gap: 0.6rem; padding: 0.2rem 0.95rem 0.95rem 3.5rem; animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+.rec-famille-corps > .rec-lien { margin-left: -0.5rem; }
+.rec-personne { display: flex; flex-direction: column; gap: 0.4rem; padding: 0.55rem 0; }
+.rec-personne + .rec-personne { border-top: 1px dashed var(--border-subtle); }
+.rec-personne-ligne { display: flex; align-items: center; gap: 0.4rem 0.9rem; flex-wrap: wrap; font-size: 0.82rem; color: var(--text-secondary); }
+.rec-mode { padding: 0.14rem 0.6rem; border-radius: 99px; font-size: 0.76rem; font-weight: 600; color: var(--text-primary); white-space: nowrap; background: color-mix(in srgb, var(--cs-statut-bon) 14%, transparent); }
+.rec-mode.attente { background: color-mix(in srgb, var(--cs-statut-attention) 20%, transparent); }
+.rec-mode.absente { background: color-mix(in srgb, var(--cs-attenue) 22%, transparent); }
+.rec-ecarts { display: flex; flex-direction: column; gap: 0.2rem; }
+.rec-ecarts li { padding: 0.28rem 0.65rem; border-radius: 8px; font-size: 0.8rem; color: var(--text-primary); background: color-mix(in srgb, var(--cs-statut-attention) 12%, transparent); overflow-wrap: anywhere; }
+
+.rec-pied {
+  position: sticky; bottom: 0.75rem; z-index: 5; display: flex; align-items: center; gap: 0.75rem 1.1rem; flex-wrap: wrap; padding: 0.75rem 1rem;
+  border-radius: 14px; background: var(--bg-surface); border: 1px solid var(--border-medium); box-shadow: var(--shadow-lg);
+}
+.rec-pied > span { display: inline-flex; align-items: center; gap: 0.5rem; font-size: 0.9rem; font-weight: 600; color: var(--text-primary); }
+@media (max-width: 760px) {
+  .rec-panneau { padding: 1rem; }
+  .rec-bilan, .rec-carte { grid-template-columns: minmax(0, 1fr); }
+  .rec-famille-tete { flex-wrap: wrap; gap: 0.35rem 0.7rem; }
+  .rec-famille-tete .rec-identite { flex-basis: calc(100% - 4.5rem); }
+  .rec-famille-tete .rec-fleche { order: 1; }
+  .rec-famille-tete .rec-famille-etat, .rec-famille-tete .rec-chiffres { order: 2; }
+  .rec-famille-tete .rec-famille-etat { flex: 1 1 auto; padding-left: 2.2rem; }
+  .rec-famille-corps { padding-left: 0.95rem; }
+  .rec-proposition .rec-bouton, .rec-pied .rec-bouton, .rec-actions .rec-bouton { width: 100%; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .rec, .rec-carte, .rec-choix, .rec-famille-corps, .cs-st-averifier { animation: none; }
+  .rec-depot, .rec-barre span, .rec-fleche { transition: none; }
+}
 
 /* ---- fiche d'une entreprise (panneau latéral) */
 .cs-tiroir-fond {

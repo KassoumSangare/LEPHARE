@@ -1,6 +1,6 @@
 from django.urls import include, path
 
-from . import consommations, consommations_analyse, consommations_minene, consommations_pilotage, consommations_rapport, consommations_souscriptions, consommations_statistiques, consommations_statistiques_minene, oreole, rafas, rafas_rapport
+from . import consommations, consommations_analyse, consommations_identification, consommations_minene, consommations_pilotage, consommations_rapport, consommations_souscriptions, consommations_statistiques, consommations_statistiques_minene, oreole, rafas, rafas_rapport
 
 # from django_api_admin.sites import site
 
@@ -183,6 +183,9 @@ urlpatterns = [
     # (sante/consommations_statistiques_minene.py)
     path(r"consommations/minene/statistiques/", consommations_statistiques_minene.vue_statistiques, name="consommations-minene-statistiques"),
     path(r"consommations/minene/statistiques/export/", consommations_statistiques_minene.vue_export, name="consommations-minene-statistiques-export"),
+    # MINENE Santé : assurés du gestionnaire reconnus dans les contrats, vérifiés à la main au besoin (sante/consommations_identification.py)
+    path(r"consommations/minene/rattachements/", consommations_identification.vue_rattachements, name="consommations-minene-rattachements"),
+    path(r"consommations/minene/rattachements/<int:matricule>/", consommations_identification.vue_rattachement, name="consommations-minene-rattachement"),
     path(r"consommations/entreprises/lien/", consommations_pilotage.vue_lien, name="consommations-lien"),
     # Effectif complété par les souscriptions Oreole Santé de LE PHARE : aperçu (GET), ajout (POST) (sante/consommations_souscriptions.py)
     path(r"consommations/souscriptions/", consommations_souscriptions.vue_souscriptions, name="consommations-souscriptions"),

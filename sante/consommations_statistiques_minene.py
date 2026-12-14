@@ -18,8 +18,10 @@ Règles des conditions particulières :
   prime suivante était majorée) : une prime ne s'écarte de la prime de base de la formule que par les surprimes de la CP (âge, affection
   chronique) et par la clause d'ajustement. Affaire nouvelle : prime de l'état des cotisations (barème et surprimes), aucune clause n'a
   encore joué ; l'écart avec la prime émise n'est pas reporté sur les familles (police 069Y : 8 067 088 F émis pour 5 265 150 F au
-  barème, soit 53 % de « majoration » sans fondement). Renouvellement, reprise, transfert : prime nette émise de la police répartie sur
-  ses familles, qui porte l'ajustement de l'exercice précédent (classeur OREOLE de la Société de Pétrole et Dérivés) ;
+  barème, soit 53 % de « majoration » sans fondement) : cet écart est affiché avec la police (EcartEmission). Renouvellement, reprise,
+  transfert : prime nette émise de la police répartie sur ses familles, qui porte l'ajustement de l'exercice précédent ; la prime d'un
+  avenant va aux seules familles qu'il change (2026-12-14, classeur OREOLE de la Société de Pétrole et Dérivés : 489 200 F pour chaque
+  famille renouvelée à -10 %, l'avenant pour la famille passée en FAMILLE PLUS ; auparavant étalé sur toutes) ;
 - taux d'ajustement provisoire de chaque famille : tranche de la clause (réglage sante.minene.clause_ajustement) pour le S/P de LA
   FAMILLE arrondi à l'unité (2026-12-11 : « S/P appliqué pour la famille pas pour toute la police vu que chaque famille a une
   consommation différente » ; auparavant le S/P du contrat) ; sous la première tranche, aucun ajustement ; tranche sans taux (au-delà de
@@ -38,7 +40,8 @@ Sources :
 - dépenses : lephare_sante_prestation du garant OREOLEMINENE, clôture du relevé du 1er janvier N à l'arrêté, soins depuis l'entrée de
   la famille dans la police (entree_famille ; soins d'avant cette entrée : hors S/P, rendus dans les observations et le rapprochement
   avec les relevés) ;
-  rattachées par la famille du gestionnaire (matricule sans ses deux derniers chiffres), sinon par le nom du souscripteur du relevé, la
+  rattachées par la reconnaissance des assurés (2026-12-14, sante.consommations_identification : rattachement vérifié, matricule, date de
+  naissance et nom), sinon par la famille du gestionnaire (matricule sans ses deux derniers chiffres), sinon par le nom du souscripteur, la
   famille d'une police sans matricule étant retrouvée par le nom de l'assuré principal (orthographe près) ; famille du gestionnaire
   absente du contrat : ligne sans prime ; le reste est rendu à part (dépenses sans contrat MINENE en vigueur) ;
 - nature : personne physique (stdqualite.typepersonne 1) = particulier, personne morale = entreprise, sinon particulier si la police n'a
@@ -53,7 +56,6 @@ import io
 import re
 from collections import Counter, defaultdict
 from decimal import ROUND_HALF_UP, Decimal
-from difflib import SequenceMatcher
 
 from django.db import DatabaseError, connection
 from django.http import HttpResponse
@@ -71,6 +73,7 @@ from production.periode_contrat import periode_contrat
 from production.renouvellement import AUTHENTIFICATION, _lignes
 
 from .consommations import ErreurConsommation, _reponse, lire_date, normaliser
+from .consommations_identification import familles_reconnues, meme_personne
 from .consommations_minene import GARANT_MINENE, cle_nom, famille_du_matricule
 from .consommations_statistiques import (
     MONTANT, POURCENT, PARTICULIER as NATURE_PARTICULIER, _decimal, _ecrire, _ecrire_formule, _fusionner, _json, _mise_en_page, _nom_feuille,
@@ -238,36 +241,6 @@ def arrete_par_defaut(derniere_cloture, aujourdhui=None):
 
 
 # ------------------------------------------------------------------ rattachement des dépenses
-def _mot_proche(a, b):
-    """Même mot à l'orthographe près (« PHILIPPE » / « PILIPE », « HERMANN » / « HERMAN ») ou initiale (« F. » / « FABRICE »)."""
-    if a == b:
-        return True
-    if len(a) == 1 or len(b) == 1:
-        return a[0] == b[0]
-    return min(len(a), len(b)) >= 4 and SequenceMatcher(None, a, b).ratio() >= 0.8
-
-
-def meme_personne(nom_releve, nom_lephare):
-    """Même assuré : chaque mot du nom le plus court (au moins deux mots de plus d'une lettre) retrouve un mot distinct de l'autre, à
-    l'identique d'abord, puis à l'orthographe près ou par son initiale (« GORI JEAN PHILIPPE F. » = « GORI JEAN PILIPE FABRICE »)."""
-    a, b = cle_nom(nom_releve).split(), cle_nom(nom_lephare).split()
-    petit, grand = (a, b) if len(a) <= len(b) else (b, a)
-    if sum(1 for m in petit if len(m) > 1) < 2:
-        return False
-    restants, a_rapprocher = list(grand), []
-    for mot in petit:
-        if mot in restants:
-            restants.remove(mot)
-        else:
-            a_rapprocher.append(mot)
-    for mot in sorted(a_rapprocher, key=len, reverse=True):
-        trouve = next((x for x in restants if _mot_proche(mot, x)), None)
-        if trouve is None:
-            return False
-        restants.remove(trouve)
-    return True
-
-
 def _cles_nom(nom):
     return {cle_nom(nom), cle_nom(nom, False)} - {""}
 
@@ -290,8 +263,9 @@ def _compter(f, p, montant):
         c["Pharmacie"] += montant
 
 
-def rattacher(etats, prestations):
-    """Codes du gestionnaire des familles sans matricule (nom de l'assuré principal dans les relevés du souscripteur), puis dépenses de
+def rattacher(etats, prestations, identites=None):
+    """identites : familles du gestionnaire reconnues par leurs membres ({code: IdAdherent}, consommations_identification), avant tout le
+    reste. Codes du gestionnaire des familles sans matricule (nom de l'assuré principal dans les relevés du souscripteur), puis dépenses de
     chaque prestation dans son état : par la famille du gestionnaire, sinon par le nom du souscripteur du relevé (famille retrouvée par le
     nom de l'assuré ; seule famille d'un état dont le code est inconnu ; sinon ligne de la famille du gestionnaire absente du contrat).
     Soins antérieurs à l'entrée de la famille dans la police (entree_famille) : hors S/P, cumulés dans Anterieures de la famille (de
@@ -304,12 +278,20 @@ def rattacher(etats, prestations):
     def etat_du_nom(p):
         return next((par_nom[c] for c in _cles_nom(p["souscripteur"]) | _cles_nom(p["police"]) if c in par_nom), None)
 
+    # Familles reconnues par leurs membres : leur code l'emporte sur un matricule mal saisi au contrat
+    par_adherent = {f["IdAdherent"]: (e, f) for e in etats for f in e["Familles"]}
+    reconnues = {code: par_adherent[adherent] for code, adherent in (identites or {}).items() if adherent in par_adherent}
+    for _e, f in par_adherent.values():
+        if f["Code"] in reconnues and reconnues[f["Code"]][1] is not f:
+            f["Code"] = None
+    for code, (_e, f) in sorted(reconnues.items(), key=lambda kv: kv[0]):
+        f["Code"] = code
     # Familles du gestionnaire nommées dans les relevés du souscripteur : code des familles que LE PHARE n'a pas
     noms_releve = defaultdict(Counter)
     for p in prestations:
         if p["matricule_assure"] and p["assure"]:
             noms_releve[p["matricule_assure"]][p["assure"]] += 1
-    connus = {f["Code"] for e in etats for f in e["Familles"] if f["Code"]}
+    connus = {f["Code"] for e in etats for f in e["Familles"] if f["Code"]} | set(reconnues)
     for e in etats:
         codes_etat = {p["matricule_assure"] for p in prestations if p["matricule_assure"] and etat_du_nom(p) is e} - connus
         for f in e["Familles"]:
@@ -320,7 +302,7 @@ def rattacher(etats, prestations):
                 f["Code"] = trouve[0]
                 connus.add(trouve[0])
                 codes_etat.discard(trouve[0])
-    par_code = {f["Code"]: (e, f) for e in etats for f in e["Familles"] if f["Code"]}
+    par_code = {**{f["Code"]: (e, f) for e in etats for f in e["Familles"] if f["Code"]}, **reconnues}
     # Matricule de l'assuré principal chez le gestionnaire
     for p in prestations:
         cible = par_code.get(p["matricule_assure"])
@@ -393,6 +375,60 @@ def repartir(familles, prime_emise):
         max(familles, key=lambda f: (f["Prime"], -f["IdAdherent"]))["Prime"] += ecart
 
 
+def repartir_emissions(familles, emissions):
+    """Renouvellement (reprise, transfert) suivi d'avenants : la prime du renouvellement va aux familles qu'il portait, à la formule
+    qu'elles avaient ; celle de chaque avenant aux familles qu'il change (entrée, autre formule), au prorata de la hausse de leur prime de
+    base, à défaut à toutes. emissions : [{PrimeNette, Familles: [{Identites, PrimeBase}]}], le renouvellement d'abord. Renvoie faux,
+    sans rien changer, si une famille d'une émission n'est plus au contrat (répartition d'ensemble : repartir)."""
+    if len(emissions or []) < 2 or not familles:
+        return False
+    bases = []
+    for emission in emissions:
+        bases_emission = {}
+        for x in emission["Familles"]:
+            memes = [f for f in familles if f["_identites"] & x["Identites"]]
+            if not memes:
+                return False
+            f = max(memes, key=lambda f: len(f["_identites"] & x["Identites"]))
+            bases_emission[f["IdAdherent"]] = Decimal(x["PrimeBase"] or 0)
+        bases.append(bases_emission)
+    if not bases[0]:
+        return False
+    parts = dict.fromkeys((f["IdAdherent"] for f in familles), ZERO)
+
+    def ajouter(montant, poids):
+        total = sum(poids.values(), ZERO)
+        for cle, p in poids.items():
+            parts[cle] += montant * p / total if total else montant / len(poids)
+
+    surprimes = {f["IdAdherent"]: f["Pathologie"] + f["SurprimeAge"] for f in familles}
+    ajouter(Decimal(str(emissions[0]["PrimeNette"] or 0)), {cle: base + surprimes[cle] for cle, base in bases[0].items()})
+    precedentes = bases[0]
+    for emission, actuelles in zip(emissions[1:], bases[1:]):
+        prime = Decimal(str(emission["PrimeNette"] or 0))
+        # Un avenant ne porte parfois que la famille concernée : seules ses hausses comptent, les familles qu'il ne cite pas sont gardées
+        changes = {cle: base - precedentes.get(cle, ZERO) for cle, base in actuelles.items() if base != precedentes.get(cle, ZERO)}
+        signe = 1 if prime >= 0 else -1
+        concernees = {cle: abs(v) for cle, v in changes.items() if v * signe > 0}
+        precedentes = {**precedentes, **actuelles}
+        if prime:
+            ajouter(prime, concernees or {cle: precedentes.get(cle, ZERO) for cle in parts})
+    total = _arrondi(sum(parts.values(), ZERO))
+    if total <= 0 or min(parts.values()) < 0:
+        return False
+    for f in familles:
+        f["Prime"] = _arrondi(parts[f["IdAdherent"]])
+    ecart = total - sum(f["Prime"] for f in familles)
+    if ecart:
+        max(familles, key=lambda f: (f["Prime"], -f["IdAdherent"]))["Prime"] += ecart
+    return True
+
+
+def identites_famille(membres):
+    """Personnes d'une famille, reconnaissables d'un avenant ou d'un renouvellement à l'autre : nom et date de naissance."""
+    return {(cle_nom(f"{m['nom']} {m['prenoms']}"), m["naissance"]) for m in membres}
+
+
 def debut_exercice(arrete):
     """Premier jour de l'exercice civil de l'arrêté : début de la période du S/P de la clause d'ajustement."""
     return dt.date(arrete.year, 1, 1)
@@ -417,10 +453,11 @@ def _beneficiaires(f):
     return sorted(f.pop("_beneficiaires").values(), key=lambda c: (-c["Bons"], c["Nom"]))
 
 
-def construire(polices, familles, tarifs, prestations, arrete):
+def construire(polices, familles, tarifs, prestations, arrete, identites=None):
     """États par souscripteur, une ligne par famille. polices : lignes de SQL_POLICES complétées (periode, composition, choix, taxe,
     forfaits IA et RC) ; familles : {iddevis de composition: personnes} ; tarifs : {idadherent: {Base, Pathologie, Age, Nette}} de l'état
-    des cotisations, à défaut prime de base de la formule. Renvoie (états, prestations sans état)."""
+    des cotisations, à défaut prime de base de la formule ; identites : familles du gestionnaire reconnues (rattacher). Renvoie (états,
+    prestations sans état)."""
     etats, exercice = {}, debut_exercice(arrete)
     for pol in polices:
         cle = f"C{pol['idclient']}" if pol["idclient"] else f"P{pol['police']}"
@@ -453,13 +490,21 @@ def construire(polices, familles, tarifs, prestations, arrete):
                 "IA": pol["unitaire_ia"] if pol["choix"]["IA"] else ZERO, "RC": pol["unitaire_rc"] if pol["choix"]["RC"] else ZERO,
                 "Plafond": Decimal(principal["plafond"]) if principal.get("plafond") else None,
                 "Mois": mois_couverts(exercice, arrete), "Depenses": ZERO, "Prestations": 0, "Anterieures": ZERO, "HorsContrat": False,
-                "_beneficiaires": {},
+                "_beneficiaires": {}, "_identites": identites_famille(membres),
             })
-        repartir(familles_police, prime_de_reference(pol))
+        reference = prime_de_reference(pol)
+        if not (reference > 0 and repartir_emissions(familles_police, pol.get("emissions"))):
+            repartir(familles_police, reference)
+        for f in familles_police:
+            f.pop("_identites")
+        # Affaire nouvelle émise à une autre prime que l'état des cotisations : surprime ou tarif absent du contrat, à corriger
+        ecart_emission = Decimal(str(totaux["PrimeNette"] or 0)) - sum((f["Prime"] for f in familles_police), ZERO)
         e["Familles"].extend(familles_police)
         e["Polices"].append({"Police": pol["police"], "Acte": pol["codeavenant"], "Effet": pol["effet"], "Echeance": pol["echeance"],
                              "Mouvements": [m["Avenant"] for m in (periode or {}).get("Mouvements", [])], "Familles": len(familles_police),
                              "PrimeNette": Decimal(str(totaux["PrimeNette"] or 0)), "PrimeTtc": Decimal(str(totaux["PrimeTtc"] or 0)),
+                             "PrimeFamilles": sum((f["Prime"] for f in familles_police), ZERO),
+                             "EcartEmission": _arrondi(ecart_emission) if abs(ecart_emission) > max(1, len(familles_police)) else ZERO,
                              "IA": pol["choix"]["IA"], "RC": pol["choix"]["RC"]})
         debut_police = max(exercice, pol["effet"]) if pol["effet"] else exercice
         e["Debut"] = min(filter(None, [e["Debut"], debut_police, *(f["Debut"] for f in familles_police)]))
@@ -470,7 +515,7 @@ def construire(polices, familles, tarifs, prestations, arrete):
         # Famille absente du contrat : soins antérieurs à l'effet si toutes les polices du souscripteur sont des affaires nouvelles
         entrees = e.pop("_entrees")
         e["Entree"] = min(entrees) if entrees and all(entrees) else None
-    sans_etat = rattacher(liste, prestations)
+    sans_etat = rattacher(liste, prestations, identites)
     for e in liste:
         e["Nature"] = nature_minene(e)
         e["Familles"].sort(key=lambda f: (f["Code"] is None, f["Code"] or 0, normaliser(f"{f['Nom']} {f['Prenoms']}")))
@@ -537,9 +582,10 @@ def appliquer(etat, tranches, taux=None, regles=None):
         saisi = _taux_saisi(taux[l["Cle"]]) if l["Cle"] in taux else None
         # Chaque famille a sa consommation : son ajustement suit son propre S/P, pas celui de la police
         retenu = taux_tranche(tranche) if saisi is None else saisi
-        sante = _arrondi((_arrondi(l["Prime"] * (UN + retenu)) + l["Accessoire"]) * (UN + l["TauxTaxe"] / CENT))
-        # Majoration ou réduction sur la prime HT de l'année (prime de base + ajustement ou surprime), jamais sur la prime de base
-        montant = (l["Prime"] * retenu).quantize(CENTIME, ROUND_HALF_UP)
+        # Majoration ou réduction sur la prime HT de l'année (prime de base + ajustement ou surprime), jamais sur la prime de base, au franc
+        # comme les classeurs d'OREOLE (-103 912, et non -103 912,20)
+        montant = _arrondi(l["Prime"] * retenu)
+        sante = _arrondi((_arrondi(l["Prime"] + montant) + l["Accessoire"]) * (UN + l["TauxTaxe"] / CENT))
         l.update({"PrimeTtcSante": _arrondi((_arrondi(l["Prime"]) + l["Accessoire"]) * (UN + l["TauxTaxe"] / CENT)),
                   "SP": sp, "Tranche": tranche, "TauxClause": taux_tranche(tranche), "TauxSaisi": saisi, "TauxCommercial": retenu, "Montant": montant,
                   "PrimeSuivante": l["Prime"] + montant, "PrimeSanteSuivante": sante, "TotalSuivant": sante + l["IA"] + l["RC"],
@@ -599,6 +645,7 @@ SQL_PERSONNES = """
 
 SQL_PRESTATIONS = """
     SELECT p.numero_prest, p.date_cloture, p.date_soins_retenue, p.mt_rembourse, p.matricule_beneficiaire, p.matricule_assure, p.npol,
+           p.date_naissance, COALESCE(to_jsonb(p) ->> 'sexe', '') AS sexe, p.college,
            TRIM(COALESCE(p.souscripteur, '')) AS souscripteur, TRIM(COALESCE(p.police, '')) AS police, UPPER(TRIM(COALESCE(p.statut, ''))) AS statut,
            TRIM(COALESCE(p.assure, '')) AS assure, TRIM(COALESCE(p.beneficiaire, '')) AS beneficiaire, TRIM(COALESCE(p.famille, '')) AS famille
     FROM lephare_sante_prestation p
@@ -637,6 +684,21 @@ def _arrete(cursor, params):
     return arrete_par_defaut((cursor.fetchone() or [None])[0])
 
 
+def _emissions(cursor, pol, arrete):
+    """Primes nettes du renouvellement et de ses avenants, chacune avec les familles de son devis (repartir_emissions) ; vide pour une
+    affaire nouvelle ou sans avenant."""
+    contrats = (pol["periode"] or {}).get("Contrats") or []
+    if pol["codeavenant"] == "AFN" or len(contrats) < 2:
+        return []
+    emis = {c["idcontrat"]: c for c in _lignes(cursor, "SELECT idcontrat, iddevis, primenette FROM stdcontrat WHERE idcontrat = ANY(%s)", [contrats])}
+    groupes = defaultdict(lambda: defaultdict(list))
+    for p in _lignes(cursor, SQL_PERSONNES, {"devis": [c["iddevis"] for c in emis.values()], "arrete": arrete}):
+        groupes[p["iddevis"]][p["idadherent"]].append(p)
+    return [{"PrimeNette": emis[i]["primenette"],
+             "Familles": [{"Identites": identites_famille(membres), "PrimeBase": membres[0]["primebase"]} for membres in groupes[emis[i]["iddevis"]].values()]}
+            for i in contrats if i in emis]
+
+
 def _charger(cursor, arrete):
     polices, vues = [], set()
     for pol in _lignes(cursor, SQL_POLICES, {"arrete": arrete}):
@@ -648,6 +710,7 @@ def _charger(cursor, arrete):
         pol["choix"] = lire_choix(cursor, pol["iddevis"])
         cursor.execute("SELECT fn_get_taux_taxe(%s, %s, %s, %s)", [pol["idcompagnie"], ID_PRODUIT_SANTE, pol["idoffre"], pol["echeance"] + dt.timedelta(days=1)])
         pol["taux_taxe"] = Decimal((cursor.fetchone() or [0])[0] or 0)
+        pol["emissions"] = _emissions(cursor, pol, arrete)
         polices.append(pol)
     familles, accessoires = defaultdict(list), {}
     if polices:
@@ -686,18 +749,19 @@ def calculer(params):
     with connection.cursor() as cursor:
         arrete = _arrete(cursor, params)
         polices, familles, prestations, debut = _charger(cursor, arrete)
-    etats, sans_etat = construire(polices, familles, _tarifs(polices), prestations, arrete)
-    return arrete, debut, etats, non_rattachees(sans_etat), releves_par_mois(prestations)
+        identites, a_verifier = familles_reconnues(cursor, prestations, arrete)
+    etats, sans_etat = construire(polices, familles, _tarifs(polices), prestations, arrete, identites)
+    return arrete, debut, etats, non_rattachees(sans_etat), releves_par_mois(prestations), a_verifier
 
 
 def statistiques(params):
-    arrete, debut, etats, sans_contrat, releves = calculer(params)
+    arrete, debut, etats, sans_contrat, releves, a_verifier = calculer(params)
     tranches, regles = clause_en_vigueur(), regles_en_vigueur()
     for e in etats:
         appliquer(e, tranches, regles=regles)
     return _json({"Arrete": arrete, "Du": debut, "Releves": releves, "RelevesApres": releves_apres(arrete), "Clause": tranches, "Regles": regles,
                   "Natures": [{"Code": n, "Libelle": NATURES[n]} for n in ORDRE_NATURES], "Etats": etats, "NonRattachees": sans_contrat,
-                  "Rapprochement": rapprochement(releves, etats, sans_contrat)})
+                  "Rapprochement": rapprochement(releves, etats, sans_contrat), "PersonnesAVerifier": a_verifier})
 
 
 def seuil_majoration(tranches):
@@ -716,7 +780,8 @@ def sinistralite(arrete=None):
             cursor.execute("SELECT MAX(date_cloture) FROM lephare_sante_prestation WHERE garant = %s", [GARANT_MINENE])
             arrete = (cursor.fetchone() or [None])[0] or dt.date.today()
         polices, familles, prestations, _debut = _charger(cursor, arrete)
-    etats, _sans_etat = construire(polices, familles, _tarifs(polices), prestations, arrete)
+        identites, _a_verifier = familles_reconnues(cursor, prestations, arrete)
+    etats, _sans_etat = construire(polices, familles, _tarifs(polices), prestations, arrete, identites)
     tranches, regles = clause_en_vigueur(), regles_en_vigueur()
     for e in etats:
         appliquer(e, tranches, regles=regles)
@@ -739,7 +804,7 @@ def _resultats_ligne(l):
     prime = _decimal(l["Prime"])
     periode = prime / DOUZE * _decimal(l["Mois"])
     sp = _decimal(l["Depenses"]) / periode if periode > 0 else ZERO
-    montant = prime * _decimal(l["TauxCommercial"])
+    montant = _arrondi(prime * _decimal(l["TauxCommercial"]))
     suivante = prime + montant
     taxe = UN + _decimal(l["TauxTaxe"]) / CENT
     return {"prime": prime, "ttc_an": _arrondi((_arrondi(prime) + _decimal(l["Accessoire"])) * taxe), "periode": periode, "sp": sp,
@@ -754,7 +819,7 @@ def _formule_ttc(colonne, r, l):
 # Modèle de sortie retenu (2026-12-11, après le SOAC du même jour) : classeur d'OREOLE « STATISTIQUES MINENE SANTE AU 31-10-2026 SOCIETE DE
 # PETROLE ET DERIVES », colonnes A à P, une ligne par famille puis le total. Prime HT de l'année = prime de base + ajustement ou surprime ;
 # L = formule de la clause sur le S/P de la famille (formule_clause) ; M = taux à titre commercial saisi (0 % sans saisie, comme le
-# modèle) ; N = majoration ou réduction sur la prime HT (règle de l'utilisateur du 2026-12-11), au taux de L, ou de M s'il est saisi ; O et
+# modèle) ; N = majoration ou réduction sur la prime HT (règle de l'utilisateur du 2026-12-11), au franc, au taux de L, ou de M s'il est saisi ; O et
 # P = primes HT et TTC santé de l'exercice suivant. Ni bloc de période, ni IA, RC, total MINENE, ni observations (restés à l'écran). Même
 # feuille pour un particulier (titre « / » au lieu de « P/C »).
 HAUTEUR_ENTETE, HAUTEUR_LIGNE, HAUTEUR_TOTAL = 107.25, 51, 55.5
@@ -796,7 +861,7 @@ def _ligne_famille(ws, r, n, l, tranches, resultats):
     _ecrire_formule(resultats, ws, r, 11, f"=IF(I{r}>0,J{r}/I{r},0)", x["sp"], POURCENT)
     _ecrire_formule(resultats, ws, r, 12, formule_clause(f"K{r}", tranches), provisoire, _taux_format(None if isinstance(provisoire, str) else provisoire))
     _ecrire(ws, r, 13, commercial, _taux_format(commercial))
-    _ecrire_formule(resultats, ws, r, 14, f"=G{r}*{retenu}{r}", x["montant"], MONTANT)
+    _ecrire_formule(resultats, ws, r, 14, f"=ROUND(G{r}*{retenu}{r},0)", x["montant"], MONTANT)
     _ecrire_formule(resultats, ws, r, 15, f"=G{r}+N{r}", x["suivante"], MONTANT, fond="assure")
     _ecrire_formule(resultats, ws, r, 16, _formule_ttc("O", r, l), x["ttc"], MONTANT, fond="assure")
     return {5: l["PrimeBase"], 6: l["Majoration"], 7: x["prime"], 8: x["ttc_an"], 9: x["periode"], 14: x["montant"], 15: x["suivante"],
@@ -855,7 +920,7 @@ def nom_fichier(arrete, etats):
 def exporter(donnees):
     """Classeur des états choisis : Cles (sinon tous ceux de la Nature, sinon tous), une feuille par souscripteur ; Taux : taux à titre
     commercial saisis par clé de famille."""
-    arrete, _debut, etats, _sans_contrat, _releves = calculer(donnees)
+    arrete, _debut, etats, _sans_contrat, _releves, _a_verifier = calculer(donnees)
     nature = str(donnees.get("Nature") or "").upper()
     cles = {str(c) for c in (donnees.get("Cles") or [])}
     taux = donnees.get("Taux") or {}

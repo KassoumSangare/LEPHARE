@@ -377,6 +377,8 @@ REGLES = [
     R("POST", r"consommations/import/analyse/?$", "consommations.import", lecture=True),
     R("POST", r"consommations/import/?$", "consommations.import", objet="releve_sante"),
     R("DELETE", r"consommations/import/(?P<idreleve>\d+)/?$", "consommations.import", objet="releve_sante", cles=("idreleve",)),
+    R("POST", r"consommations/minene/rattachements/?$", "consommations.import", objet="rattachement_sante"),
+    R("DELETE", r"consommations/minene/rattachements/(?P<matricule>\d+)/?$", "consommations.import", objet="rattachement_sante", cles=("matricule",)),
     R("POST", r"consommations/entreprises/lien/?$", "consommations.import", objet="lien_entreprise_police"),
     R("POST", r"consommations/souscriptions/?$", "consommations.import", objet="effectif_sante"),
     R("POST", r"consommations/fraude/(?P<matricule>\d+)/instruction/?$", "consommations.fraude", objet="suspicion_fraude", cles=("matricule",)),
@@ -544,6 +546,14 @@ REGLES = [
     R("POST", r"(finance/commissions/reclamations/(?P<id_reclamation>\d+)/paiements/|commissions/paiements-commission/\d+/valider/|"
               r"commissions/(paiements-batch|paiements-commission)/$)",
       "commissions.validate", objet="commission", cles=("id_reclamation",)),
+    # Chèques de commission préenregistrés (production/cheques_commission.py) : enregistrer, corriger ou débiter un chèque =
+    # encaisser une commission ; annuler le chèque ou l'un de ses débits = annuler une commission (motif obligatoire)
+    R("POST", r"finance/commissions/cheques/(?P<id_cheque>\d+)/(debits/\d+/)?annuler/$", "commissions.cancel",
+      objet="cheque_commission", cles=("id_cheque",)),
+    R("POST", r"finance/commissions/cheques/((?P<id_cheque>\d+)/debits/)?$", "commissions.validate",
+      objet="cheque_commission", cles=("id_cheque",)),
+    R("PATCH", r"finance/commissions/cheques/(?P<id_cheque>\d+)/$", "commissions.validate",
+      objet="cheque_commission", cles=("id_cheque",)),
     R("POST", r"(finance/commissions/reclamations/$|commissions/)", "commissions.create", objet="commission"),
     R("PUT,PATCH,DELETE", r"commissions/", "commissions.validate", objet="commission", cles=("pk",)),
     R("GET", r"(commissions/|finance/commissions)", "commissions.view"),

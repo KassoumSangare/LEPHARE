@@ -13,6 +13,50 @@ from production.models import Contrat, Quittance, Encaissement, DetailEncaisseme
 
 User = get_user_model()
 
+class ChequeCommission(models.Model):
+    """
+    Chèque de commission reçu d'un assureur, préenregistré une seule fois (n°, banque, compagnie, montant) puis débité au fur
+    et à mesure des règlements de commission (PaiementCommission.cheque_commission), jusqu'à épuisement de son solde. Demande du
+    2026-12-14 : éviter les erreurs de saisie et le double encaissement d'un chèque (production/cheques_commission.py).
+    Solde = montant - lignes de règlement non annulées : toujours calculé, jamais stocké.
+    """
+    compagnie = models.ForeignKey(Compagnie, on_delete=models.PROTECT, related_name='cheques_commission')
+    banque = models.ForeignKey(
+        'configuration_api.Banque', on_delete=models.PROTECT, db_column='idbanque', related_name='cheques_commission',
+    )
+    numero = models.CharField(max_length=50)
+    # N° comparé : sans espaces, ponctuation, casse ni zéros de tête (views_finance.cle_reglement)
+    cle_numero = models.CharField(max_length=50, editable=False)
+    montant = models.DecimalField(max_digits=19, decimal_places=4, validators=[MinValueValidator(Decimal('0.01'))])
+    date_cheque = models.DateField(null=True, blank=True)
+    date_reception = models.DateField(default=timezone.localdate, db_index=True)
+    notes = models.TextField(blank=True, default='')
+    annule = models.BooleanField(default=False, db_index=True)
+    motif_annulation = models.TextField(blank=True, default='')
+    annule_le = models.DateTimeField(null=True, blank=True)
+    annule_par = models.ForeignKey(
+        User, on_delete=models.PROTECT, null=True, blank=True, related_name='cheques_commission_annules',
+    )
+    created_by = models.ForeignKey(User, on_delete=models.PROTECT, related_name='cheques_commission_crees')
+    created_at = models.DateTimeField(auto_now_add=True)
+    updated_at = models.DateTimeField(auto_now=True)
+
+    class Meta:
+        db_table = 'std_cheque_commission'
+        ordering = ['-date_reception', '-id']
+        constraints = [
+            # Un même chèque (n° et banque) n'existe qu'une fois, même saisi sur deux postes ; annulé, il peut être ressaisi
+            models.UniqueConstraint(fields=['cle_numero', 'banque'], condition=models.Q(annule=False),
+                                    name='cheque_commission_unique'),
+            models.CheckConstraint(check=models.Q(montant__gt=0), name='cheque_commission_montant_positif'),
+        ]
+        verbose_name = "Chèque de commission"
+        verbose_name_plural = "Chèques de commission"
+
+    def __str__(self):
+        return f"Chèque {self.numero} - {self.compagnie}"
+
+
 class PaiementCommission(models.Model):
     """
     Représente un paiement de commission global reçu de la compagnie d'assurance
@@ -77,6 +121,11 @@ class PaiementCommission(models.Model):
     reclamation = models.ForeignKey(
         'ReclamationCommission', on_delete=models.PROTECT, null=True, blank=True,
         related_name='paiements',
+    )
+    # Chèque préenregistré débité par ce règlement : montant_total = montant débité, pas celui du chèque. Colonne
+    # cheque_commission_id : des bases gardent une ancienne colonne cheque_id (vers stdcheque, chèques de primes), inutilisée
+    cheque_commission = models.ForeignKey(
+        ChequeCommission, on_delete=models.PROTECT, null=True, blank=True, related_name='paiements',
     )
     created_by = models.ForeignKey(
         User,

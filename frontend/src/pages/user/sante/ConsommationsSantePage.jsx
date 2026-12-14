@@ -11,6 +11,7 @@ import { downloadBlob } from '../../../utils/exportUtils';
 import { dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
 import { AnalyseConsommations, BarreFiltres, useAnalyse } from './consommations/AnalyseConsommations';
 import { FILTRES_MINENE, FiltresMinene, MineneConsommations, ONGLETS_MINENE, useMinene } from './consommations/MineneConsommations';
+import { AssuresImportes, ImportMinene } from './consommations/ReconnaissanceAssures';
 import { StatistiquesConsommations } from './consommations/StatistiquesConsommations';
 import { StatistiquesMinene } from './consommations/StatistiquesMinene';
 
@@ -509,7 +510,10 @@ const PanneauSouscriptions = ({ onAjout, programme }) => {
           {apercu.AAjouter.length > 100 && <p style={{ margin: 0, fontSize: '0.78rem', color: 'var(--text-muted)' }}>{`Et ${fcfa(apercu.AAjouter.length - 100)} autres personnes.`}</p>}
           {apercu.SansMatricule.length > 0 && (
             <>
-              <p style={{ margin: 0, fontSize: '0.8rem', color: '#d97706' }}>Sans matricule du gestionnaire, ces personnes ne peuvent pas être rapprochées du relevé : saisissez leur matricule dans le contrat {libelle}.</p>
+              <p style={{ margin: 0, fontSize: '0.8rem', color: '#d97706' }}>
+                {programme === 'minene' ? "Sans matricule du gestionnaire, ces personnes n'entrent pas dans l'effectif. Leurs consommations sont reconnues par leur date de naissance et leur nom."
+                  : `Sans matricule du gestionnaire, ces personnes ne peuvent pas être rapprochées du relevé : saisissez leur matricule dans le contrat ${libelle}.`}
+              </p>
               <div className="table-wrapper"><table className="data-table" style={{ fontSize: '0.8rem' }}>
                 <thead>{entetes}</thead><tbody>{apercu.SansMatricule.map(ligne)}</tbody>
               </table></div>
@@ -526,7 +530,7 @@ const PanneauSouscriptions = ({ onAjout, programme }) => {
   );
 };
 
-const OngletImports = ({ programme, onDonneesChangees }) => {
+const OngletImports = ({ programme, version, onDonneesChangees }) => {
   const minene = programme === 'minene';
   const { success, error: toastError } = useToast();
   const [fichier, setFichier] = useState(null);
@@ -600,24 +604,23 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
   };
   const releves = donnees?.Releves || [];
   return (
-    <>
-      <Panneau titre={minene ? 'Importer le détail des sinistres MINENE' : 'Importer un fichier du gestionnaire'}>
-        {minene ? (
-          <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
-            Détail des sinistres MINENE Santé du gestionnaire (états personnalisés, colonne NPrestations, garant OREOLEMINENE), au format Excel.
-            Une prestation déjà importée n'est jamais réécrite. Un fichier d'Oreole Santé est refusé ici.
-          </p>
-        ) : (
+    <div className="cs-pile">
+      {minene ? (
+        <>
+          <ImportMinene onImporte={() => { recharger(); onDonneesChangees?.(); }} />
+          <AssuresImportes version={version} onChange={onDonneesChangees} />
+        </>
+      ) : (
+      <Panneau titre="Importer un fichier du gestionnaire">
         <p style={{ margin: 0, fontSize: '0.82rem', color: 'var(--text-secondary)' }}>
           Relevé de prestations (colonne NUMERO_PREST), effectif (colonne MATBENEF) ou état des cotisations (fichier ETAT, feuille des données par entreprise),
           au format Excel, toutes feuilles lues. Les relevés sont cumulatifs :
           une prestation déjà importée n'est jamais réécrite et un montant changé est signalé. Une date de soins postérieure à la clôture, jour et mois inversés, est corrigée et la date du relevé conservée.
         </p>
-        )}
         <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
           <Champ id="imp-fichier" libelle="Fichier Excel"><input id="imp-fichier" type="file" accept=".xlsx,.xls" className="form-control" onChange={choisir} /></Champ>
-          {!minene && <Champ id="imp-situation" libelle="Effectif à jour au"><input id="imp-situation" type="date" className="form-control" value={situation} onChange={(e) => setSituation(e.target.value)} /></Champ>}
-          {!minene && <Champ id="imp-exercice" libelle="Exercice de l'état"><input id="imp-exercice" type="number" min="2000" max="2100" className="form-control" style={{ maxWidth: 120 }} placeholder="d'après le nom" value={exercice} onChange={(e) => setExercice(e.target.value)} /></Champ>}
+          <Champ id="imp-situation" libelle="Effectif à jour au"><input id="imp-situation" type="date" className="form-control" value={situation} onChange={(e) => setSituation(e.target.value)} /></Champ>
+          <Champ id="imp-exercice" libelle="Exercice de l'état"><input id="imp-exercice" type="number" min="2000" max="2100" className="form-control" style={{ maxWidth: 120 }} placeholder="d'après le nom" value={exercice} onChange={(e) => setExercice(e.target.value)} /></Champ>
           <button type="button" className="btn btn-secondary" disabled={!fichier || envoi} onClick={analyser} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
             {envoi && !analyse ? <Loader2 size={14} className="spin" /> : <Search size={14} />} Analyser
           </button>
@@ -625,11 +628,11 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
             {envoi ? <Loader2 size={14} className="spin" /> : <Upload size={14} />} Importer
           </button>}
         </div>
-        {!minene && <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-muted)' }}>La date de l'effectif date la sortie des bénéficiaires absents du nouvel effectif ; laissée vide, la date du jour est retenue.
+        <p style={{ margin: 0, fontSize: '0.76rem', color: 'var(--text-muted)' }}>La date de l'effectif date la sortie des bénéficiaires absents du nouvel effectif ; laissée vide, la date du jour est retenue.
           Chaque effectif est gardé à sa date : pour compter les sortants et les nouveaux entrants du rapport, importez aussi l'effectif de l'exercice précédent,
           daté par exemple du 31/12 ; plus ancien que l'effectif courant, il sert de référence sans le modifier. Dans les classeurs d'analyse d'OREOLE (ANALYSE DES SORTANT, base unifiée),
           les lignes de PERIODE « EXERCICE PRECEDENT » et la feuille BASE EFFECTIF PRECEDENT forment cet effectif de référence, daté du 31/12 de l'année précédente.
-          L'exercice d'un état des cotisations se lit dans le nom du fichier (ETAT 2026) ; saisissez-le s'il n'y figure pas.</p>}
+          L'exercice d'un état des cotisations se lit dans le nom du fichier (ETAT 2026) ; saisissez-le s'il n'y figure pas.</p>
         {analyse && (
           <Grille min={170}>
             <Tuile libelle="Prestations lues" valeur={fcfa(analyse.Prestations)} detail={analyse.ClotureDu ? `clôtures du ${dateFr(analyse.ClotureDu)} au ${dateFr(analyse.ClotureAu)}` : ''} />
@@ -656,6 +659,7 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
         )}
         {analyse?.ColonnesManquantes?.length > 0 && <p style={{ margin: 0, color: '#d97706', fontSize: '0.8rem' }}>Feuilles écartées, colonnes absentes : {analyse.ColonnesManquantes.join(' ; ')}</p>}
       </Panneau>
+      )}
       <PanneauSouscriptions programme={programme} onAjout={() => { recharger(); onDonneesChangees?.(); }} />
       <Panneau titre="Fichiers importés">
         <div className="table-wrapper"><table className="data-table" style={{ fontSize: '0.82rem' }}>
@@ -676,7 +680,7 @@ const OngletImports = ({ programme, onDonneesChangees }) => {
           </tbody>
         </table></div>
       </Panneau>
-    </>
+    </div>
   );
 };
 
@@ -847,12 +851,12 @@ export default function ConsommationsSantePage() {
             filtres={filtresMinene} onFiltrer={setFiltresMinene} onChangerOnglet={changer} />
         )}
         {onglet === 'statistiques' && !minene && <StatistiquesConsommations />}
-        {onglet === 'm-statistiques' && minene && <StatistiquesMinene />}
+        {onglet === 'm-statistiques' && minene && <StatistiquesMinene onVerifier={aLeDroit('consommations.import') ? () => changer('imports') : null} />}
         {onglet === 'fiche' && <OngletFiche matriculeInitial={matricule} programme={programme} />}
         {onglet === 'plafonds' && <OngletPlafonds onOuvrir={ouvrirFiche} />}
         {onglet === 'controles' && <OngletControles />}
         {onglet === 'fraude' && aLeDroit('consommations.fraude') && <OngletFraude onOuvrir={ouvrirFiche} programme={programme} />}
-        {onglet === 'imports' && aLeDroit('consommations.import') && <OngletImports programme={programme} onDonneesChangees={donneesChangees} />}
+        {onglet === 'imports' && aLeDroit('consommations.import') && <OngletImports programme={programme} version={versionDonnees} onDonneesChangees={donneesChangees} />}
       </div>
     </div>
   );

@@ -62,6 +62,7 @@ const DecisionalStatesPage = lazy(() => import('./pages/admin/reporting/Decision
 const ApprovalCenterPage = lazy(() => import('./pages/admin/approvals/ApprovalCenterPage'));
 const CompanyRemittancePage = lazy(() => import('./pages/admin/remittances/CompanyRemittancePage'));
 const CommissionDashboardPage = lazy(() => import('./pages/admin/commissions/CommissionDashboardPage'));
+const ChequesCommissionPage = lazy(() => import('./pages/admin/commissions/ChequesCommissionPage'));
 const ApporteursPage = lazy(() => import('./pages/admin/apporteurs/ApporteursPage'));
 const UserManagementPage = lazy(() => import('./pages/admin/users/UserManagementPage'));
 const ProfileManagementPage = lazy(() => import('./pages/admin/users/ProfileManagementPage'));
@@ -273,6 +274,7 @@ function App() {
                 <Route path="/admin/approvals" element={<AdminRoute><ApprovalCenterPage /></AdminRoute>} />
                 <Route path="/admin/remittances" element={<AdminRoute><CompanyRemittancePage /></AdminRoute>} />
                 <Route path="/admin/commissions" element={<AdminRoute><CommissionDashboardPage /></AdminRoute>} />
+                <Route path="/admin/cheques-commissions" element={<AdminRoute><ChequesCommissionPage /></AdminRoute>} />
                 <Route path="/admin/apporteurs" element={<AdminRoute><ApporteursPage /></AdminRoute>} />
                 <Route path="/admin/users" element={<AdminRoute><UserManagementPage /></AdminRoute>} />
                 <Route path="/admin/profiles" element={<AdminRoute><ProfileManagementPage /></AdminRoute>} />

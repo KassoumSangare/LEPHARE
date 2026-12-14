@@ -570,6 +570,11 @@ def importer(contenu, nom_fichier, user, situation=None, exercice=None, programm
         resume, prestations, effectif, cotisations, precedent = analyser(contenu, cursor, nom_fichier, exercice, programme)
         if resume["RienANouveau"]:
             raise ErreurConsommation(message_deja_importe(resume))
+        if programme == MINENE and prestations:
+            # Assurés MINENE : chacun reconnu dans un contrat, désigné ou déclaré absent avant l'enregistrement (demande du 2026-12-14)
+            from .consommations_identification import refuser_si_a_verifier
+
+            refuser_si_a_verifier(cursor, prestations.values())
         avec_situations = _situations_disponibles(cursor)
         if (effectif or precedent) and not avec_situations:
             raise ErreurConsommation("Base de données à mettre à jour avant d'importer un effectif : migration production 0216 (mouvements de l'effectif).")
@@ -1296,8 +1301,16 @@ def _fichier(request):
 def vue_analyse(request):
     def executer():
         contenu, _nom = _fichier(request)
+        programme = programme_demande(request.data)
         with connection.cursor() as cursor:
-            return analyser(contenu, cursor, _nom, request.data.get("exercice") or None, programme_demande(request.data))[0]
+            resume, prestations = analyser(contenu, cursor, _nom, request.data.get("exercice") or None, programme)[:2]
+            if programme == MINENE and prestations:
+                # Personnes du fichier retrouvées dans les contrats, écarts et montants contrôlés avant l'import (demande du 2026-12-14)
+                from .consommations_identification import reconnaitre
+                from .consommations_statistiques import _json
+
+                resume["Reconnaissance"] = _json(reconnaitre(cursor, prestations.values()))
+            return resume
     return _reponse(executer)
 
 

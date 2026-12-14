@@ -1119,11 +1119,12 @@ UTILISATIONS_BANQUE = (
     ("stdcheque", "Cheques", "chèque", "chèques"),
     ("stdreversementcompagnie", "Reversements", "reversement", "reversements"),
     ("std_paiement_commission", "PaiementsCommission", "paiement de commissions", "paiements de commissions"),
+    ("std_cheque_commission", "ChequesCommission", "chèque de commission", "chèques de commission"),
 )
 
 
 def utilisations_banques(ids=None):
-    """{idbanque: {Encaissements, Cheques, Reversements, PaiementsCommission}} : lignes qui désignent chaque banque."""
+    """{idbanque: {Encaissements, Cheques, Reversements, PaiementsCommission, ChequesCommission}} : lignes qui désignent chaque banque."""
     resultat = {}
     with connection.cursor() as cursor:
         for table, cle, _, _ in UTILISATIONS_BANQUE:

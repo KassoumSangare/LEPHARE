@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ChevronLeft, ChevronRight, FileSpreadsheet, Loader2, RotateCcw, Search } from 'lucide-react';
+import { AlertTriangle, ChevronLeft, ChevronRight, FileSpreadsheet, Loader2, RotateCcw, Search } from 'lucide-react';
 import { consommationsApi } from '../../../../api/endpoints';
 import { useToast } from '../../../../context/ToastContext';
 import { downloadBlob } from '../../../../utils/exportUtils';
@@ -46,14 +46,17 @@ const tonTranche = (sp, tranche) => {
   return tranche.Taux <= 0.2 ? 'attention' : tranche.Taux <= 0.35 ? 'serieux' : 'critique';
 };
 
+// Au franc, comme le serveur : une demie s'éloigne de zéro, pour une majoration comme pour une réduction
+const auFranc = (v) => Math.sign(v) * Math.round(Math.abs(v) + 1e-6);
+
 // Lignes et totaux d'un état avec les taux saisis : même calcul que appliquer() côté serveur
 const calculerEtat = (etat, saisies) => {
   const lignes = etat.Lignes.map((l) => {
     if (l.HorsContrat) return { ...l, Taux: null, MontantCalcule: null, Suivante: null, SanteTtc: null, Total: null };
     const saisi = tauxSaisi(saisies, l.Cle);
     const taux = saisi === null ? l.TauxCommercial : saisi;
-    const montant = Math.round(l.Prime * taux * 100) / 100;
-    const sante = Math.round((Math.round(l.Prime * (1 + taux)) + l.Accessoire) * (1 + l.TauxTaxe / 100));
+    const montant = auFranc(l.Prime * taux);
+    const sante = auFranc((auFranc(l.Prime + montant) + l.Accessoire) * (1 + l.TauxTaxe / 100));
     return { ...l, Taux: taux, MontantCalcule: montant, Suivante: l.Prime + montant, SanteTtc: sante, Total: sante + l.IA + l.RC };
   });
   const somme = (cle) => lignes.reduce((s, l) => s + (Number(l[cle]) || 0), 0);
@@ -112,6 +115,9 @@ const TauxCommercial = ({ ligne, saisies, onSaisir }) => {
 const libellePolice = (p) => [p.Police, ACTES[p.Acte] || p.Acte, `du ${dateFr(p.Effet)} au ${dateFr(p.Echeance)}`,
   ...p.Mouvements.map((m) => ACTES[m] || m)].join(' - ');
 
+// Prime émise d'une affaire nouvelle qui n'est pas la somme de ses familles : surprime ou tarif absent du contrat
+const texteEcart = (p) => `Prime émise ${francs(p.PrimeNette)}, familles ${francs(p.PrimeFamilles)} : écart de ${francs(p.EcartEmission)}`;
+
 // ------------------------------------------------------------------ état détaillé d'un souscripteur
 const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExporter, exportEnCours, onRetour }) => {
   const societe = etat.Nature !== 'PARTICULIER';
@@ -129,7 +135,12 @@ const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExp
         <div>
           <button type="button" className="btn btn-ghost cs-filtre-bouton" onClick={onRetour}><ChevronLeft size={15} aria-hidden="true" /> Tous les souscripteurs</button>
           <h2 className="cs-st-titre">{`ETAT DETAILLE DES CONSOMMATIONS AU ${au} ${societe ? 'P/C' : '/'} ${etat.Nom}`}</h2>
-          {etat.Polices.map((p) => <p key={p.Police} style={{ margin: 0 }}>{`${LIBELLE_NATURE[etat.Nature]} - ${libellePolice(p)}`}</p>)}
+          {etat.Polices.map((p) => (
+            <React.Fragment key={p.Police}>
+              <p style={{ margin: 0 }}>{`${LIBELLE_NATURE[etat.Nature]} - ${libellePolice(p)}`}</p>
+              {Number(p.EcartEmission) !== 0 && <p className="cs-st-ecart"><AlertTriangle size={14} aria-hidden="true" /> {texteEcart(p)}</p>}
+            </React.Fragment>
+          ))}
         </div>
         <div className="cs-st-actions">
           {modifie && (
@@ -225,7 +236,7 @@ const EtatMinene = ({ etat, calcul, arrete, saisies, onSaisir, onRetablir, onExp
 };
 
 // ------------------------------------------------------------------ onglet
-export const StatistiquesMinene = () => {
+export const StatistiquesMinene = ({ onVerifier }) => {
   const { success, error: toastError } = useToast();
   const [arrete, setArrete] = useState('');
   const [etat, setEtat] = useState({ donnees: null, chargement: true });
@@ -336,6 +347,14 @@ export const StatistiquesMinene = () => {
       </div>
 
       {chargement && !donnees && <p className="cs-vide"><Loader2 size={14} className="spin" aria-hidden="true" /> Lecture…</p>}
+
+      {donnees?.PersonnesAVerifier > 0 && (
+        <div className="cs-st-averifier">
+          <AlertTriangle size={17} aria-hidden="true" />
+          <span>{donnees.PersonnesAVerifier > 1 ? `${entier(donnees.PersonnesAVerifier)} personnes des relevés à vérifier` : '1 personne des relevés à vérifier'}</span>
+          {onVerifier && <button type="button" className="btn btn-secondary cs-filtre-bouton" onClick={onVerifier}>Vérifier</button>}
+        </div>
+      )}
 
       {donnees && detail && (
         <div className={chargement ? 'cs-rechargement' : ''}>

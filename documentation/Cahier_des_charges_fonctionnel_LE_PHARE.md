@@ -96,6 +96,8 @@ Les fonctions de caisse permettent de suivre les règlements de primes, d’enre
 
 La gestion des chèques comprend le suivi des chèques reçus, de leurs échéances et des situations d’impayé. L’espace de direction comporte également un suivi des reversements aux compagnies et des commissions.
 
+Les chèques de commission reçus des compagnies peuvent être préenregistrés (compagnie, banque, numéro, montant), puis débités au fur et à mesure des commissions réglées, jusqu’à épuisement de leur solde. Un même chèque n’est enregistré qu’une fois et un débit ne dépasse jamais le solde ; l’annulation d’un chèque ou d’un débit exige une habilitation et un motif.
+
 Les écrans rappellent une règle importante de gestion : le paiement effectif de la prime conditionne la prise d’effet des garanties et certaines délivrances d’attestations. Les modalités applicables doivent être confirmées avec le cabinet et les compagnies.
 
 ### 4.7 Sinistres
@@ -103,6 +105,8 @@ Les écrans rappellent une règle importante de gestion : le paiement effectif d
 Le module de suivi des sinistres permet de consulter des dossiers, de suivre leur instruction et de conserver des informations et pièces justificatives. Les écrans prévoient aussi des indicateurs de suivi et des actions de gestion selon le dossier.
 
 Le détail du circuit de traitement, les personnes responsables à chaque étape et les échanges avec les compagnies doivent être précisés avec le client.
+
+Les consommations de santé sont suivies à partir des relevés du gestionnaire. Pour MINENE Santé, chaque assuré du relevé est recherché dans les contrats avant l’import, par son matricule, puis par sa date de naissance et son nom ; le nom seul ne suffit jamais. L’aperçu présente les assurés reconnus avec leur entreprise, leur contrat et leur formule, les différences avec le contrat et les remboursements qui ne correspondent pas au taux de la formule. Une personne non reconnue est désignée ou déclarée absente du contrat par l’utilisateur avant l’enregistrement ; cette décision est retenue pour les relevés suivants.
 
 ### 4.8 Documents et archives
 
