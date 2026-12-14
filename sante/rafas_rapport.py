@@ -29,7 +29,7 @@ from production.renouvellement import AUTHENTIFICATION
 from . import consommations_graphiques as graphiques
 from .consommations_rapport import TOTAL, Rapport, _f, _p
 from .rafas import _reponse, charger_analyse, fonds
-from .rafas_lecture import ErreurRafas, libelle_mois
+from .rafas_lecture import ErreurRafas, libelle_mois, normaliser
 
 LIGNES_CONTROLE = 40
 GENRES = {"F": "Femmes", "M": "Hommes", "Total": "Total"}
@@ -72,9 +72,11 @@ class RapportRafas(Rapport):
     def _saut_de_page(self):
         self.doc.add_paragraph().add_run().add_break(WD_BREAK.PAGE)
 
-    def couverture(self, lignes_titre, periode, gestionnaire):
+    def couverture(self, lignes_titre, periode, gestionnaire, entreprise=None):
         for i, texte in enumerate(lignes_titre):
             self._ligne(texte, 24, gras=True, italique=True, couleur=BLEU_COUVERTURE, avant=72 if i == 0 else 0)
+        if entreprise:
+            self._ligne(f"P/C {entreprise.upper()}", 16, gras=True, couleur=BLEU_COUVERTURE, avant=12, apres=2)
         self._ligne(f"Période : {periode}", 13, gras=True, couleur=BLEU_COUVERTURE, avant=18, apres=2)
         self._ligne(f"Gestionnaire : {gestionnaire}", 13, couleur=GRIS_COUVERTURE)
         if os.path.exists(IMAGE_COUVERTURE):
@@ -425,8 +427,19 @@ def _fonds(r, f, numero):
         r.tableau("Appels de fonds", ["Numéro", "Date", "Objet", "Montant", "Versé", "Reste"],
                   [(x["numero"], _d(x["date_appel"]), x["objet"], _f(x["montant"]), _f(x["verse"]), _f(x["reste"])) for x in f["Appels"]],
                   total=(TOTAL, "", "", _f(sum(x["montant"] for x in f["Appels"])), _f(sum(x["verse"] for x in f["Appels"])), _f(sum(x["reste"] for x in f["Appels"]))))
+    g = f.get("Regularisation")
+    if g:
+        libelles = {"GESTIONNAIRE": "Honoraires du gestionnaire", "COURTIER": "Commission du courtier"}
+        r.tableau(f"Régularisation des honoraires : {_f(g['Familles'])} familles couvertes (effectif du {_d(g['Situation'])}), "
+                  f"{_f(g['FamillesConvention'])} dans la convention", ["Poste", "Dû sur les familles couvertes", "Facturé", "Écart"],
+                  [(libelles[x["Beneficiaire"]], _f(x["Du"]), _f(x["Facture"]), _f(x["Ecart"])) for x in g["Lignes"]])
     if f["Alerte"]:
-        conseil = f"appel de fonds conseillé : {_f(f['AppelConseille'])} F" if f["AppelConseille"] else f"{_f(f['EnAttente'])} F appelés restent à verser"
+        if f["AppelConseille"] and f.get("AppelSaisi"):
+            conseil = f"il manque {_f(f['AppelConseille'])} F pour le repasser"
+        elif f["AppelConseille"]:
+            conseil = f"appel de fonds conseillé : {_f(f['AppelConseille'])} F"
+        else:
+            conseil = f"{_f(f['EnAttente'])} F appelés restent à verser"
         r.para(f"Le solde du fonds est sous le seuil d'alerte de {_f(f['Seuil'])} F ; {conseil}.")
 
 
@@ -435,10 +448,14 @@ def produire(idconvention, params):
     if not a["Synthese"]["Actes"] and not a["Synthese"]["Effectif"]:
         raise ErreurRafas("Aucune donnée sur cette période : importez d'abord l'effectif et les relevés du gestionnaire.")
     c = a["Convention"]
+    # Rapport destiné au souscripteur (réponse de l'utilisateur du 2026-12-14 : le rapport de CLUB SAINT MICHEL est destiné à EXAT) :
+    # couverture à son nom, entreprise filtrée en « P/C », fonds de cette entreprise
+    entreprise = str(params.get("entreprise") or "").strip()
+    autre = entreprise if entreprise and normaliser(entreprise) != normaliser(c["souscripteur"]) else None
     r = RapportRafas()
     r.couverture([f"SOCIÉTÉ {c['souscripteur'].upper()}", "RAPPORT D'ANALYSE DES", f"DÉPENSES SANTÉ {a['Periode']['Au'][:4]}"],
                  f"{_mois_long(a['Periode']['Du'])} - {_mois_long(a['Periode']['Au'])}",
-                 c["gestionnaire"] + (f" - polices {c['polices']}" if c.get("polices") else ""))
+                 c["gestionnaire"] + (f" - polices {c['polices']}" if c.get("polices") else ""), autre)
     colleges = [x["Libelle"] for x in a["Colleges"] if not a["Selection"] or x["Code"] in a["Selection"]]
     nb_mois = len(a["Periode"]["Mois"])
     r.para(f"L'analyse du régime autofinancé d'assurance santé porte sur la période de {a['Periode']['Libelle'].lower()}, soit {nb_mois} mois de clôture des relevés du gestionnaire, pour "
@@ -453,10 +470,11 @@ def produire(idconvention, params):
     numero = "V"  # IV : incohérences ; III (comparatif) absent sans relevé de l'année précédente, la numérotation du modèle est gardée
     if a.get("Exercice"):
         try:
-            _fonds(r, fonds(idconvention, {"exercice": a["Exercice"]["idexercice"]}), numero)
+            _fonds(r, fonds(idconvention, {"exercice": a["Exercice"]["idexercice"], "entite": entreprise}), numero)
         except ErreurRafas:
             pass
-    nom = f"RAPPORT RAFAS {c['souscripteur'].upper()} {a['Periode']['Du'][:7]} a {a['Periode']['Au'][:7]}.docx".replace("/", "-")
+    nom = (f"RAPPORT RAFAS {c['souscripteur'].upper()}{f' PC {autre.upper()}' if autre else ''} {a['Periode']['Du'][:7]} a "
+           f"{a['Periode']['Au'][:7]}.docx").replace("/", "-")
     return r.octets(), nom, a
 
 

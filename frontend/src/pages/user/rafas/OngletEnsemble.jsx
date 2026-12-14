@@ -102,7 +102,7 @@ const OngletEnsemble = ({ donnees: a, fonds, onOnglet }) => {
                 <div className="rafas-alerte">
                   <Wallet size={18} aria-hidden="true" />
                   <div>
-                    <strong>{fonds.AppelConseille ? `Appel de fonds conseillé : ${francs(fonds.AppelConseille)}` : `${francs(fonds.EnAttente)} appelés restent à verser`}</strong>
+                    <strong>{fonds.AppelConseille ? `${fonds.AppelSaisi ? 'Appel de fonds à saisir :' : 'Appel de fonds conseillé :'} ${francs(fonds.AppelConseille)}${fonds.AppelSaisi ? ' au moins' : ''}` : `${francs(fonds.EnAttente)} appelés restent à verser`}</strong>
                     {fonds.Seuil !== null && fonds.Seuil !== undefined && <p>{`Seuil d'alerte : ${seuilFonds(fonds)}`}</p>}
                   </div>
                 </div>

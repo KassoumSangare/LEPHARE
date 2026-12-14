@@ -9,7 +9,7 @@ import { imprimerConditions } from '../../../utils/impressionsRafas';
 import Modal from '../../../components/common/Modal';
 import {
   Badge, Carte, Champ, ChampMontant, EditeurBareme, EditeurColleges, MONTANT_APPEL_FONDS, SEUIL_ALERTE_FONDS, budgetColleges, dateFr, entier, francs, libelleRang,
-  montantsFonds, nombre, periode, taux,
+  memeNom, montantsFonds, nombre, periode, taux,
 } from './rafasCommun';
 
 /* Convention : souscripteur, gestionnaire, règles de couverture et de famille ; exercices (convention de base puis avenants de
@@ -35,27 +35,63 @@ const GROUPES = [
 const sansUnite = (libelle) => libelle.replace(/\s*\((%|âge|mois|jours)\)$/, '');
 const valeurChamp = (v, unite) => (v === '' || v === null || v === undefined ? '-' : `${String(v)}${unite || ''}`);
 
-const EditeurExercice = ({ exercice, convention, onFermer, onEnregistre, familiesReelles }) => {
+/* Seuil d'alerte et appel de fonds : ceux de l'exercice, ou ceux de chaque entreprise d'un groupe (2026-12-14 : CLUB SAINT MICHEL, seuil
+   1 500 000 F, appel saisi à chaque fois) ; le seuil de l'exercice suit alors celui du souscripteur */
+const MontantsEntreprises = ({ lignes, onChange }) => {
+  const changer = (i, champ, v) => onChange(lignes.map((x, j) => (j === i ? { ...x, [champ]: v } : x)));
+  return (
+    <div className="table-wrapper" style={{ marginTop: '0.6rem' }}>
+      <table className="data-table" style={{ fontSize: '0.85rem' }}>
+        <thead><tr><th>Entreprise</th><th>Seuil d'alerte du fonds (F)</th><th>Montant d'un appel de fonds (F)</th></tr></thead>
+        <tbody>
+          {lignes.map((x, i) => (
+            <tr key={x.Entite}>
+              <td><strong>{x.Entite}</strong></td>
+              <td style={{ minWidth: 170 }}><ChampMontant valeur={x.Seuil} onChange={(v) => changer(i, 'Seuil', v)} aria-label={`Seuil d'alerte, ${x.Entite}`} /></td>
+              <td style={{ minWidth: 260 }}>
+                <div className="rafas-actions-ligne">
+                  {!x.AppelSaisi && <ChampMontant valeur={x.Appel} onChange={(v) => changer(i, 'Appel', v)} aria-label={`Montant d'un appel, ${x.Entite}`} />}
+                  <label className="cs-filtre en-ligne">
+                    <input type="checkbox" checked={Boolean(x.AppelSaisi)} onChange={(ev) => changer(i, 'AppelSaisi', ev.target.checked)} />
+                    <span>Saisi à chaque appel</span>
+                  </label>
+                </div>
+              </td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+    </div>
+  );
+};
+
+const EditeurExercice = ({ exercice, convention, souscripteur, onFermer, onEnregistre, familiesReelles }) => {
   const { success, error: toastError } = useToast();
   const [e, setE] = useState(null);
   const [envoi, setEnvoi] = useState(false);
   useEffect(() => {
     if (!exercice) { setE(null); return; }
     const m = montantsFonds(exercice);
-    setE({ ...exercice, seuil_alerte_montant: m.seuil, montant_appel: m.appel, colleges: exercice.colleges.map((c) => ({ ...c })) });
+    setE({ ...exercice, seuil_alerte_montant: m.seuil, montant_appel: m.appel, MontantsEntites: (exercice.MontantsEntites || []).map((x) => ({ ...x })),
+      colleges: exercice.colleges.map((c) => ({ ...c })) });
   }, [exercice]);
   if (!e) return null;
   const b = budgetColleges(e.colleges, e.taux_honoraires, e.taux_commission);
+  const parEntreprise = e.MontantsEntites.length > 1;
+  const vide = (v) => v === '' || v === null || v === undefined;
   const enregistrer = async () => {
-    if (e.seuil_alerte_montant === '' || e.montant_appel === '') {
-      toastError("Indiquez le seuil d'alerte et le montant d'un appel de fonds.");
+    if (parEntreprise ? e.MontantsEntites.some((x) => vide(x.Seuil) || (!x.AppelSaisi && vide(x.Appel))) : vide(e.seuil_alerte_montant) || vide(e.montant_appel)) {
+      toastError(parEntreprise ? "Indiquez le seuil d'alerte et l'appel de fonds de chaque entreprise." : "Indiquez le seuil d'alerte et le montant d'un appel de fonds.");
       return;
     }
+    const principale = parEntreprise ? e.MontantsEntites.find((x) => memeNom(x.Entite, souscripteur)) || e.MontantsEntites[0] : null;
     setEnvoi(true);
     try {
       const donnees = { date_effet: e.date_effet, date_echeance: e.date_echeance, date_signature: e.date_signature || null, taux_honoraires: e.taux_honoraires,
-        taux_commission: e.taux_commission, seuil_alerte_montant: e.seuil_alerte_montant, montant_appel: e.montant_appel, observations: e.observations || '',
-        colleges: e.colleges };
+        taux_commission: e.taux_commission, observations: e.observations || '', colleges: e.colleges,
+        seuil_alerte_montant: principale ? principale.Seuil : e.seuil_alerte_montant,
+        montant_appel: principale ? (principale.AppelSaisi ? 0 : principale.Appel) : e.montant_appel,
+        ...(parEntreprise ? { montants_entites: e.MontantsEntites.map((x) => ({ Entite: x.Entite, Seuil: x.Seuil, Appel: x.AppelSaisi ? 0 : x.Appel, AppelSaisi: Boolean(x.AppelSaisi) })) } : {}) };
       const r = e.idexercice ? await rafasApi.modifierExercice(convention, e.idexercice, donnees) : await rafasApi.ajouterExercice(convention, donnees);
       success('Exercice enregistré.');
       onEnregistre(r);
@@ -74,9 +110,10 @@ const EditeurExercice = ({ exercice, convention, onFermer, onEnregistre, familie
         <Champ libelle="Date de signature"><input type="date" className="form-control" value={e.date_signature || ''} onChange={champ('date_signature')} /></Champ>
         <Champ libelle="Honoraires du gestionnaire (%)"><input className="form-control rafas-nombre" value={e.taux_honoraires ?? ''} onChange={champ('taux_honoraires', nombre)} /></Champ>
         <Champ libelle="Commission de courtage (%)"><input className="form-control rafas-nombre" value={e.taux_commission ?? ''} onChange={champ('taux_commission', nombre)} /></Champ>
-        <Champ libelle="Seuil d'alerte du fonds (F)" requis><ChampMontant valeur={e.seuil_alerte_montant} onChange={(v) => setE({ ...e, seuil_alerte_montant: v })} /></Champ>
-        <Champ libelle="Montant d'un appel de fonds (F)" requis><ChampMontant valeur={e.montant_appel} onChange={(v) => setE({ ...e, montant_appel: v })} /></Champ>
+        {!parEntreprise && <Champ libelle="Seuil d'alerte du fonds (F)" requis><ChampMontant valeur={e.seuil_alerte_montant} onChange={(v) => setE({ ...e, seuil_alerte_montant: v })} /></Champ>}
+        {!parEntreprise && <Champ libelle="Montant d'un appel de fonds (F)" requis><ChampMontant valeur={e.montant_appel} onChange={(v) => setE({ ...e, montant_appel: v })} /></Champ>}
       </div>
+      {parEntreprise && <MontantsEntreprises lignes={e.MontantsEntites} onChange={(MontantsEntites) => setE({ ...e, MontantsEntites })} />}
       <h3 className="rafas-sous-titre">Collèges</h3>
       <EditeurColleges colleges={e.colleges} onChange={(colleges) => setE({ ...e, colleges })} familiesReelles={familiesReelles} />
       <div className="rafas-recap-ligne">
@@ -180,7 +217,7 @@ const OngletConvention = ({ id, convention, onModifie }) => {
 
       <Carte titre="Exercices" sousTitre="Convention de base puis avenants de renouvellement : une période de 12 mois, tacitement reconduite."
         actions={peut && <>
-          <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setExercice({ rang: null, date_effet: '', date_echeance: '', taux_honoraires: 8.5, taux_commission: 6.5, seuil_alerte_montant: SEUIL_ALERTE_FONDS, montant_appel: MONTANT_APPEL_FONDS, colleges: convention.Exercices.length ? convention.Exercices[convention.Exercices.length - 1].colleges : [] })}>
+          <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setExercice({ rang: null, date_effet: '', date_echeance: '', taux_honoraires: 8.5, taux_commission: 6.5, seuil_alerte_montant: SEUIL_ALERTE_FONDS, montant_appel: MONTANT_APPEL_FONDS, colleges: convention.Exercices.length ? convention.Exercices[convention.Exercices.length - 1].colleges : [], MontantsEntites: convention.Exercices.length ? convention.Exercices[convention.Exercices.length - 1].MontantsEntites : [] })}>
             <CalendarPlus size={15} /> Exercice antérieur
           </button>
           <button type="button" className="btn btn-primary rafas-bouton" disabled={envoi} onClick={renouveler}><RefreshCw size={15} /> Renouveler</button>
@@ -231,7 +268,7 @@ const OngletConvention = ({ id, convention, onModifie }) => {
         </ol>
       </Carte>
 
-      {exercice && <EditeurExercice exercice={exercice} convention={id} familiesReelles={familles} onFermer={() => setExercice(null)} onEnregistre={(r) => { setExercice(null); onModifie(r); }} />}
+      {exercice && <EditeurExercice exercice={exercice} convention={id} souscripteur={c.souscripteur} familiesReelles={familles} onFermer={() => setExercice(null)} onEnregistre={(r) => { setExercice(null); onModifie(r); }} />}
       <EditeurBareme college={bareme} lecture onFermer={() => setBareme(null)} onChange={() => {}} />
     </div>
   );

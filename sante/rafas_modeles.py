@@ -22,6 +22,10 @@ SEUIL_ALERTE_FONDS = 15000000
 MONTANT_APPEL_FONDS = 40000000
 DEFAUTS_EXERCICE = {"taux_honoraires": 8.5, "taux_commission": 6.5, "mois_provision": 3, "seuil_alerte_mois": 1,
                     "seuil_alerte_montant": SEUIL_ALERTE_FONDS, "montant_appel": MONTANT_APPEL_FONDS}
+# Seuil d'alerte et appel de fonds propres à une entreprise du groupe, à défaut de ceux de l'exercice (réponse de l'utilisateur du
+# 2026-12-14 pour CLUB SAINT MICHEL, 7 familles et 2,5 M de cotisations par an : « met seuil à 1,5M et le montant d'appel sera saisi ») ;
+# appel 0 = montant saisi à chaque appel de fonds. Un exercice peut fixer d'autres valeurs (montants_entites, migration production 0255).
+MONTANTS_ENTITES = {"CLUB SAINT MICHEL": {"seuil": 1500000, "appel": 0}}
 # Quota d'alerte automatique du barème : à partir du 15e bon de prise en charge, à partir de 200 000 F de frais pharmaceutiques
 ALERTE_BONS = 15
 ALERTE_PHARMACIE = 200000

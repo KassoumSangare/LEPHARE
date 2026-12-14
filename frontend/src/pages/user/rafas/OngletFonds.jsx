@@ -52,8 +52,10 @@ const baseConnue = (x) => Boolean(x?.base && x.base.Depenses !== undefined);
 const texteSeuil = (fonds) => {
   const sous = (fonds.ParEntite || []).filter((e) => e.Alerte);
   if (sous.length) return `Sous le seuil d'alerte : ${sous.map((e) => `${e.Entite}, ${francs(e.Solde)} disponibles pour un seuil de ${francs(e.Seuil)}`).join(' ; ')}.`;
-  return `${francs(fonds.Solde)} disponibles, sous le seuil d'alerte de ${seuilFonds(fonds)} ; un appel de fonds est de ${francs(fonds.MontantAppel)}.`;
+  return `${francs(fonds.Solde)} disponibles, sous le seuil d'alerte de ${seuilFonds(fonds)}${fonds.AppelSaisi ? '' : ` ; un appel de fonds est de ${francs(fonds.MontantAppel)}`}.`;
 };
+// Appel conseillé : montant fixé de l'exercice, ou seulement le manque quand le montant se saisit à chaque appel (2026-12-14 : CLUB SAINT MICHEL)
+const texteAppel = (x) => (x.AppelSaisi ? `Appel de fonds à saisir : ${francs(x.AppelConseille)} au moins` : `Appel de fonds conseillé : ${francs(x.AppelConseille)}`);
 // Migration 0249 appliquée : numéro de facture des appels, annulation avec motif, honoraires prélevés ou non sur la provision
 const avecAnnulation = (fonds) => Boolean(fonds && fonds.ProchainesFactures);
 const memeEntite = (a, b) => String(a || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim() === String(b || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toUpperCase().trim();
@@ -74,20 +76,20 @@ const FormulaireAppel = ({ fonds, ouvert, onFermer, onValider }) => {
     setD({ date_appel: aujourdhui(), objet: fonds.Appels.length ? 'Réapprovisionnement du fonds' : 'Provision initiale pour dépenses de santé', date_limite: '',
       factures_stock: '', factures_stock_au: '' });
     // Vue d'ensemble d'un groupe : une ligne par entité, à son appel conseillé ; sinon l'entité affichée ou l'entité unique
-    const sources = fonds.ParEntite || [{ Entite: fonds.Entite || (fonds.Entites || [])[0] || '', AppelConseille: fonds.AppelConseille, EnAttente: fonds.EnAttente, DernierMois: fonds.DernierMois }];
+    const sources = fonds.ParEntite || [{ Entite: fonds.Entite || (fonds.Entites || [])[0] || '', AppelConseille: fonds.AppelConseille, AppelSaisi: fonds.AppelSaisi, EnAttente: fonds.EnAttente, DernierMois: fonds.DernierMois }];
     setLignes(sources.map((e) => {
       const siennes = fonds.Appels.filter((a) => !fonds.ParEntite || a.entite === e.Entite);
       const precedents = siennes.filter(baseConnue);
       const dernier = precedents.length ? precedents[precedents.length - 1].base.DernierMois : null;
       const report = reportEntite(fonds, e.Entite);
-      return { entite: e.Entite, conseille: e.AppelConseille, attente: e.EnAttente, montant: e.AppelConseille || '',
+      return { entite: e.Entite, conseille: e.AppelConseille, saisi: Boolean(e.AppelSaisi), attente: e.EnAttente, montant: e.AppelSaisi ? '' : e.AppelConseille || '',
         actes: libelleSinistres(dernier ? moisSuivant(dernier) : ex.date_effet, e.DernierMois),
         numero_facture: fonds.ProchainesFactures?.[e.Entite] || '', reportMontant: report ? -report.Solde : 0, report: Boolean(report) && !siennes.length };
     }));
   }, [ouvert, fonds, ex.date_effet]);
   const changer = (i, champ, v) => setLignes((ls) => ls.map((l, j) => (j === i ? { ...l, [champ]: v } : l)));
   const total = lignes.reduce((s, l) => s + (Number(l.montant) || 0), 0);
-  const conseil = (l) => (l.conseille ? `Conseillé : ${francs(l.conseille)}` : l.attente ? `${francs(l.attente)} appelés restent à verser` : undefined);
+  const conseil = (l) => (l.conseille ? `${l.saisi ? 'Au moins' : 'Conseillé :'} ${francs(l.conseille)}` : l.attente ? `${francs(l.attente)} appelés restent à verser` : undefined);
   const groupe = lignes.length > 1;
   const factures = avecAnnulation(fonds);
   const caseReport = (l, i) => (l.reportMontant > 0 ? (
@@ -215,38 +217,45 @@ const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
   );
 };
 
-const FormulaireFacture = ({ fonds, beneficiaire, ouvert, onFermer, onValider }) => {
+/* Facture d'honoraires ou de commission ; regularisation : écart de la régularisation de fin d'exercice (familles couvertes), montant et base
+   repris de l'écart, entité imposée */
+const FormulaireFacture = ({ fonds, beneficiaire, regularisation, ouvert, onFermer, onValider }) => {
   const [d, setD] = useState({});
   const ex = fonds.Exercice;
   const taux = Number(beneficiaire === 'COURTIER' ? ex.taux_commission : ex.taux_honoraires);
+  const regul = regularisation || null;
   // Honoraires du gestionnaire prélevés sur la provision par défaut (règle d'origine du module) ; commission du cabinet facturée à part,
   // comme la facture normalisée EXAT 2026 (honoraires et commission réglés par le souscripteur, hors de la provision des sinistres)
   useEffect(() => {
-    if (ouvert) setD({ periode_du: ex.date_effet, periode_au: ex.date_echeance, source: fonds.BudgetReel ? 'effectif' : 'convention', date_emission: aujourdhui(), numero: '', montant: null, entite: fonds.Entite || '',
-      sur_fonds: beneficiaire !== 'COURTIER' });
-  }, [ouvert, ex, fonds.BudgetReel, fonds.Entite, beneficiaire]);
+    if (ouvert) setD({ periode_du: ex.date_effet, periode_au: ex.date_echeance, source: fonds.BudgetReel ? 'effectif' : 'convention', date_emission: aujourdhui(), numero: '', montant: null,
+      entite: regul?.Entite || fonds.Entite || '', sur_fonds: beneficiaire !== 'COURTIER' });
+  }, [ouvert, ex, fonds.BudgetReel, fonds.Entite, beneficiaire, regul]);
   // Groupe à plusieurs entités, vue d'ensemble : la facture porte sur l'entité choisie, base = ses cotisations
-  const choixEntite = plusieursEntites(fonds) && !fonds.Entite;
+  const choixEntite = plusieursEntites(fonds) && !fonds.Entite && !regul;
   const budgets = (choixEntite && (fonds.ParEntite || []).find((e) => e.Entite === d.entite)) || fonds;
   const cotisations = (d.source === 'effectif' ? budgets.BudgetReel : budgets.Budget)?.Cotisations || 0;
-  const base = d.periode_du && d.periode_au ? Math.round((cotisations * joursEntre(d.periode_du, d.periode_au)) / fonds.JoursExercice) : 0;
-  const calcule = Math.round((base * taux) / 100);
+  const base = regul ? Math.round((regul.Ecart * 100) / (taux || 1)) : d.periode_du && d.periode_au ? Math.round((cotisations * joursEntre(d.periode_du, d.periode_au)) / fonds.JoursExercice) : 0;
+  const calcule = regul ? regul.Ecart : Math.round((base * taux) / 100);
   const montant = d.montant === null || d.montant === undefined || d.montant === '' ? calcule : d.montant;
   return (
-    <Modal isOpen={ouvert} onClose={onFermer} title={beneficiaire === 'COURTIER' ? 'Facture de commission de courtage' : 'Honoraires du gestionnaire'}
+    <Modal isOpen={ouvert} onClose={onFermer} title={`${regul ? 'Régularisation : ' : ''}${beneficiaire === 'COURTIER' ? 'facture de commission de courtage' : 'honoraires du gestionnaire'}`.replace(/^./, (x) => x.toUpperCase())}
       subtitle={beneficiaire === 'COURTIER' ? `${tauxFr(taux)} des cotisations : chiffre d'affaires du cabinet, compté au tableau de bord à la date d'émission` : `${tauxFr(taux)} des cotisations`}>
       <div className="rafas-grille-2">
         {choixEntite && <ChoixEntite fonds={fonds} valeur={d.entite} onChange={(v) => setD({ ...d, entite: v, montant: null })} />}
         <Champ libelle="Période du" requis><input type="date" className="form-control" value={d.periode_du || ''} onChange={(e) => setD({ ...d, periode_du: e.target.value, montant: null })} /></Champ>
         <Champ libelle="au" requis><input type="date" className="form-control" value={d.periode_au || ''} onChange={(e) => setD({ ...d, periode_au: e.target.value, montant: null })} /></Champ>
-        <Champ libelle="Familles retenues" aide="La convention calcule les honoraires sur l'ensemble des familles bénéficiant des prestations.">
-          <select className="form-control" value={d.source} onChange={(e) => setD({ ...d, source: e.target.value, montant: null })}>
-            <option value="convention">{`Familles de la convention${budgets === fonds && fonds.BudgetInitial && fonds.BudgetInitial.Cotisations !== fonds.Budget.Cotisations ? ', après incorporations et retraits' : ''} : ${francs(budgets.Budget.Cotisations)} de cotisations`}</option>
-            {budgets.BudgetReel && <option value="effectif">{`Familles de l'effectif du gestionnaire : ${francs(budgets.BudgetReel.Cotisations)}`}</option>}
-          </select>
-        </Champ>
+        {regul ? (
+          <Champ libelle="Familles couvertes"><input className="form-control" value={`${regul.Entite ? `${regul.Entite} : ` : ''}${entier(regul.Familles)} (effectif du ${dateFr(regul.Situation)})`} readOnly /></Champ>
+        ) : (
+          <Champ libelle="Familles retenues" aide="La convention calcule les honoraires sur l'ensemble des familles bénéficiant des prestations.">
+            <select className="form-control" value={d.source} onChange={(e) => setD({ ...d, source: e.target.value, montant: null })}>
+              <option value="convention">{`Familles de la convention${budgets === fonds && fonds.BudgetInitial && fonds.BudgetInitial.Cotisations !== fonds.Budget.Cotisations ? ', après incorporations et retraits' : ''} : ${francs(budgets.Budget.Cotisations)} de cotisations`}</option>
+              {budgets.BudgetReel && <option value="effectif">{`Familles de l'effectif du gestionnaire : ${francs(budgets.BudgetReel.Cotisations)}`}</option>}
+            </select>
+          </Champ>
+        )}
         <Champ libelle="Date d'émission" requis><input type="date" className="form-control" value={d.date_emission || ''} onChange={(e) => setD({ ...d, date_emission: e.target.value })} /></Champ>
-        <Champ libelle="Base : cotisations de la période" aide={`${entier(d.periode_du && d.periode_au ? joursEntre(d.periode_du, d.periode_au) : 0)} jours sur ${entier(fonds.JoursExercice)}`}>
+        <Champ libelle={regul ? 'Base : écart de cotisations' : 'Base : cotisations de la période'} aide={regul ? undefined : `${entier(d.periode_du && d.periode_au ? joursEntre(d.periode_du, d.periode_au) : 0)} jours sur ${entier(fonds.JoursExercice)}`}>
           <input className="form-control rafas-nombre" value={francs(base)} readOnly />
         </Champ>
         <Champ libelle="Montant (F)" aide={`Calculé : ${francs(calcule)} ; modifiable`}>
@@ -266,7 +275,7 @@ const FormulaireFacture = ({ fonds, beneficiaire, ouvert, onFermer, onValider })
         <button type="button" className="btn btn-secondary" onClick={onFermer}>Annuler</button>
         <button type="button" className="btn btn-primary rafas-bouton" disabled={!d.periode_du || !d.periode_au || (choixEntite && !d.entite)}
           onClick={() => onValider({ beneficiaire, periode_du: d.periode_du, periode_au: d.periode_au, base, taux, montant, date_emission: d.date_emission, numero: d.numero, entite: d.entite,
-            sur_fonds: d.sur_fonds })}>
+            sur_fonds: d.sur_fonds, observations: regul ? `Régularisation sur ${entier(regul.Familles)} familles couvertes (effectif du ${dateFr(regul.Situation)})` : '' })}>
           <Check size={15} /> Enregistrer
         </button>
       </div>
@@ -605,7 +614,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
       );
     } },
     { cle: 'AppelConseille', libelle: 'Appel conseillé', nombre: true, rendu: (e) => (
-      <span className="rafas-facture droite"><strong>{e.AppelConseille ? francs(e.AppelConseille) : '-'}</strong>{e.EnAttente > 0 && <span>{`${francsCourts(e.EnAttente)} appelés non versés`}</span>}</span>
+      <span className="rafas-facture droite"><strong>{e.AppelConseille ? francs(e.AppelConseille) : '-'}</strong>{e.AppelSaisi && e.AppelConseille > 0 && <span>au moins, montant à saisir</span>}{e.EnAttente > 0 && <span>{`${francsCourts(e.EnAttente)} appelés non versés`}</span>}</span>
     ) },
   ];
   const sansEntite = fonds.SansEntite ? fonds.SansEntite.Appels + fonds.SansEntite.Versements + fonds.SansEntite.Honoraires : 0;
@@ -618,6 +627,10 @@ const OngletFonds = ({ id, convention, onModifie }) => {
   const finPeriode = historique[historique.length - 1];
   const prelevesTotal = (x) => { const h = x.HonorairesPreleves || x.HonorairesRegles || {}; return (h.GESTIONNAIRE || 0) + (h.COURTIER || 0); };
   const ecarts = fonds.Ecarts || {};
+  // Régularisation des honoraires sur les familles couvertes (réponse du 2026-12-14) : une ligne par entité et par poste
+  const regularisations = (vueEnsemble ? (fonds.ParEntite || []).map((e) => [e.Entite, e.Regularisation]) : [[fonds.Entite || '', fonds.Regularisation]])
+    .filter(([, g]) => g).flatMap(([entite, g]) => g.Lignes.map((l) => ({ ...l, Entite: vueEnsemble ? entite : fonds.Entite || '', Familles: g.Familles,
+      FamillesConvention: g.FamillesConvention, Situation: g.Situation })));
   const alertes = fonds.Alertes || [];
   const report = fonds.ReportANouveau;
   const optionsMois = (fonds.Historique || []).map((m) => <option key={m.Mois} value={m.Mois}>{m.Libelle}</option>);
@@ -704,7 +717,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
             <div className="rafas-alerte">
               <Wallet size={18} aria-hidden="true" />
               <div>
-                <strong>{!fonds.AppelConseille && fonds.EnAttente > 0 ? `${francs(fonds.EnAttente)} appelés restent à verser` : `Appel de fonds conseillé : ${francs(fonds.AppelConseille)}`}</strong>
+                <strong>{!fonds.AppelConseille && fonds.EnAttente > 0 ? `${francs(fonds.EnAttente)} appelés restent à verser` : texteAppel(fonds)}</strong>
                 <p>{texteSeuil(fonds)}</p>
               </div>
               {peut && <button type="button" className="btn btn-primary rafas-bouton" onClick={() => setFenetre({ type: 'appel' })}><HandCoins size={15} /> Préparer l'appel</button>}
@@ -935,6 +948,22 @@ const OngletFonds = ({ id, convention, onModifie }) => {
         )}
       </Carte>
 
+      {regularisations.length > 0 && (
+        <Carte titre="Régularisation des honoraires" sousTitre={`Familles couvertes pendant l'exercice, effectif du gestionnaire du ${dateFr(regularisations[0].Situation)}.`}>
+          <Tableau compact colonnes={[
+            ...(regularisations.some((x) => x.Entite) ? [{ cle: 'Entite', libelle: 'Entité', rendu: (x) => x.Entite || '-' }] : []),
+            { cle: 'Familles', libelle: 'Familles', rendu: (x) => <span className="rafas-facture"><strong>{`${entier(x.Familles)} couvertes`}</strong><span>{`${entier(x.FamillesConvention)} dans la convention`}</span></span> },
+            { cle: 'Beneficiaire', libelle: 'Poste', rendu: (x) => (x.Beneficiaire === 'COURTIER' ? `Commission de courtage, ${tauxFr(x.Taux)}` : `Honoraires du gestionnaire, ${tauxFr(x.Taux)}`) },
+            { cle: 'Du', libelle: 'Dû', nombre: true, rendu: (x) => francs(x.Du) },
+            { cle: 'Facture', libelle: 'Facturé', nombre: true, rendu: (x) => francs(x.Facture) },
+            { cle: 'Ecart', libelle: 'Écart', nombre: true, rendu: (x) => <strong className={x.Ecart < 0 ? 'rafas-negatif' : undefined}>{x.Ecart < 0 ? `${francs(x.Ecart)}, trop facturé` : francs(x.Ecart)}</strong> },
+            { cle: 'actions', libelle: '', rendu: (x) => peut && x.Ecart > 0 && (
+              <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setFenetre({ type: 'facture', beneficiaire: x.Beneficiaire, regularisation: x })}><ReceiptText size={15} /> Facturer l'écart</button>
+            ) },
+          ]} lignes={regularisations} cle={(x) => `${x.Entite}-${x.Beneficiaire}`} />
+        </Carte>
+      )}
+
       <div className="cs-deux rafas-ancre" id="fonds-factures">
         <Carte titre={`Commission de courtage, ${tauxFr(ex.taux_commission)}`} sousTitre="Chiffre d'affaires du cabinet : comptée au tableau de bord de la direction à la date d'émission, perçue à la date de règlement."
           actions={peut && <button type="button" className="btn btn-primary rafas-bouton" onClick={() => setFenetre({ type: 'facture', beneficiaire: 'COURTIER' })}><ReceiptText size={15} /> Facturer</button>}>
@@ -960,7 +989,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
           const preleves = (r.Preleves || []).reduce((t, h) => t + Number(h.Montant || 0), 0);
           success(preleves ? `Versement enregistré ; honoraires de gestion prélevés : ${francs(preleves)}.` : 'Versement enregistré.');
         }} />
-      <FormulaireFacture fonds={fonds} beneficiaire={fenetre?.beneficiaire} ouvert={fenetre?.type === 'facture'} onFermer={() => setFenetre(null)}
+      <FormulaireFacture fonds={fonds} beneficiaire={fenetre?.beneficiaire} regularisation={fenetre?.regularisation} ouvert={fenetre?.type === 'facture'} onFermer={() => setFenetre(null)}
         onValider={(d) => action(() => rafasApi.creerHonoraire(ex.idexercice, d), d.beneficiaire === 'COURTIER' ? 'Facture de commission enregistrée.' : 'Honoraires enregistrés.')} />
       <FormulaireMouvement fonds={fonds} nature={fenetre?.nature} ouvert={fenetre?.type === 'mouvement'} onFermer={() => setFenetre(null)}
         onValider={async (d) => {

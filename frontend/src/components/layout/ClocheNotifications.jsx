@@ -179,7 +179,7 @@ export const ClocheNotifications = ({ alertesCheques = 0, voitCaisse = false, al
                         <span className="cloche-texte">
                           <span className="cloche-titre">{f.Entite && f.Entite !== f.Souscripteur ? `${f.Souscripteur} - ${f.Entite}` : f.Souscripteur}</span>
                           <span className="cloche-message">{`Provision ${francsHt(f.Solde)}, seuil ${francsHt(f.Seuil)}`}</span>
-                          <span className="cloche-heure">{f.AppelConseille > 0 ? `Appel de fonds conseillé : ${francsHt(f.AppelConseille)}` : `${francsHt(f.EnAttente)} appelés restent à verser`}</span>
+                          <span className="cloche-heure">{f.AppelConseille > 0 ? `${f.AppelSaisi ? 'Appel de fonds à saisir, au moins' : 'Appel de fonds conseillé :'} ${francsHt(f.AppelConseille)}` : `${francsHt(f.EnAttente)} appelés restent à verser`}</span>
                         </span>
                       </button>
                     </li>

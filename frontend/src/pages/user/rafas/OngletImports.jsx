@@ -89,7 +89,7 @@ const Depot = ({ id, onModifie, onImporte }) => {
       // jamais refusé (onglet Fonds)
       (r.AlertesFonds || []).forEach((a) => {
         const qui = a.Entite ? `, ${a.Entite}` : '';
-        const appel = a.AppelConseille > 0 ? ` Appel de fonds conseillé : ${francs(a.AppelConseille)}.` : a.EnAttente > 0 ? ` ${francs(a.EnAttente)} appelés restent à verser.` : '';
+        const appel = a.AppelConseille > 0 ? ` ${a.AppelSaisi ? 'Appel de fonds à saisir :' : 'Appel de fonds conseillé :'} ${francs(a.AppelConseille)}${a.AppelSaisi ? ' au moins' : ''}.` : a.EnAttente > 0 ? ` ${francs(a.EnAttente)} appelés restent à verser.` : '';
         warning(a.Niveau === 'depassement'
           ? `Dépassement des fonds reçus${qui} : provision de ${francs(a.Apres)} après cet import${a.Avant !== null && a.Avant !== undefined ? `, ${francs(a.Avant)} avant` : ''}.${appel}`
           : `Provision sous le seuil d'alerte${qui} : ${francs(a.Apres)} disponibles après cet import, seuil de ${francs(a.Seuil)}.${appel}`);

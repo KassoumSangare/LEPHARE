@@ -30,10 +30,13 @@ export const montantsFonds = (e) => ({
   seuil: e?.seuil_alerte_montant ?? SEUIL_ALERTE_FONDS,
   appel: e?.montant_appel ?? MONTANT_APPEL_FONDS,
 });
-/* Seuil d'alerte lisible : un groupe d'entités au même seuil le dit « par entité » plutôt que d'afficher la somme */
+/* Seuil d'alerte lisible : un groupe d'entités au même seuil le dit « par entité », à des seuils différents (2026-12-14 : CLUB SAINT MICHEL
+   à 1 500 000 F) celui de chacune, plutôt que d'afficher la somme */
 export const seuilFonds = (fonds) => {
-  const seuils = [...new Set((fonds?.ParEntite || []).map((e) => e.Seuil))];
-  return seuils.length === 1 && fonds.ParEntite.length > 1 ? `${francs(seuils[0])} par entité` : francs(fonds?.Seuil);
+  const entites = fonds?.ParEntite || [];
+  const seuils = [...new Set(entites.map((e) => e.Seuil))];
+  if (entites.length > 1) return seuils.length === 1 ? `${francs(seuils[0])} par entité` : entites.map((e) => `${francs(e.Seuil)} pour ${e.Entite}`).join(', ');
+  return francs(fonds?.Seuil);
 };
 
 /* Entité d'un collège, règle du serveur (sante/rafas.py entite_de) : celle de sa police pour un collège repris du fichier du gestionnaire,

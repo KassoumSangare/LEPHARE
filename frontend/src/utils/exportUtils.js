@@ -3056,8 +3056,9 @@ export const printFacturePrime = async (quote) => {
 /**
  * Facture Oréole MINENE (demande du 2026-12-03 : « ajoute cette facture à minéné avec le nom facture oréole ») : modèle
  * OREOLE ci-dessus, montants du package MINENE (Santé, IA et RC chef de famille), les mêmes que la Facture MINENE : état
- * des cotisations de la police (familles de la période), forfaits IA et RC par adhérent ; frais de gestion des forfaits
- * IA et RC. Devis ({ iddevis }) ou police Santé ({ idcontrat }).
+ * des cotisations de la police (familles de la période), forfaits IA et RC par adhérent. Frais de gestion ADEC des forfaits
+ * IA et RC (1 500 F par adhérent chacun) compris dans la prime TTC mais pas imprimés (demande du 2026-12-14) : comptés
+ * dans l'accessoire, comme sur les factures IA et RC. Devis ({ iddevis }) ou police Santé ({ idcontrat }).
  */
 export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
   const fenetre = ouvrirApercuImpression();
@@ -3089,9 +3090,9 @@ export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
       : { pn: somme('PrimeNette'), acc: somme('Accessoire'), taxe: ttcSante - somme('PrimeNette') - somme('Accessoire'), frais: 0 };
     // Sans arrondi ici : la facture arrondit chaque colonne au franc, prime nette ajustée pour retomber sur la TTC
     const primeNette = sante.pn + forfaits('PrimeNette');
-    const accessoire = sante.acc + forfaits('Accessoire');
-    const taxe = sante.taxe + forfaits('Taxe');
     const frais = sante.frais + forfaits('FraisGestion');
+    const accessoire = sante.acc + forfaits('Accessoire') + frais;
+    const taxe = sante.taxe + forfaits('Taxe');
     // Avenant de la période (incorporation, modification) : effet de la police, effet de l'acte et « Fait à » à sa date
     const jour = (v) => String(v || '').slice(0, 10);
     const avenant = contrat && jour(etat.DateEffet) && jour(q.DateEffet) && jour(q.DateEffet) !== jour(etat.DateEffet);
@@ -3102,7 +3103,7 @@ export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
       PrimeNetteHorsFga: primeNette,
       Accessoire: accessoire,
       TaxeEnregistrement: taxe,
-      FraisGestion: frais,
+      FraisGestion: 0,
       PrimeTtc: ttc,
       DateExpiration: etat.DateExpiration || q.DateExpiration,
     }, {
@@ -3111,7 +3112,7 @@ export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
       objet: 'ASSURANCE MINENE SANTE - SANTE, IA ET RC CHEF DE FAMILLE',
       effetPolice: etat.DateEffet,
       dateFait: avenant ? q.DateEffet : null,
-      fraisGestion: frais,
+      fraisGestion: 0,
     }), fenetre);
   } catch (err) {
     console.error('Erreur Facture Oréole MINENE :', err);

@@ -11,7 +11,8 @@ from openpyxl import Workbook
 
 from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _date_saisie, _entier, alertes_fonds, annoter_entites, appel_conseille, budget, budget_ajuste, code_college,
                     code_entite_facture, colleges_proposes, cotisations_existantes, entite_college, entite_connue, entite_de, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement,
-                    montants_fonds, mois_entre, nom_police, numero_facture_appel, periode_proposee, repartition_effectif, selection_colleges)
+                    familles_couvertes, lire_montants_entites, montants_fonds, montants_par_entite, mois_entre, nom_police, numero_facture_appel,
+                    periode_proposee, regularisation_honoraires, repartition_effectif, selection_colleges)
 from .rafas_analyse import Contexte, analyser, repartition_personnes, tranche
 from .rafas_lecture import (ErreurRafas, categorie_depuis_college, categorie_lue, lire_classeur, mois_cloture, proposer_college, repartir_sinistres,
                             situation_depuis_nom, zone_depuis_college)
@@ -485,6 +486,71 @@ class SeuilEtAppelDeFonds(SimpleTestCase):
         self.assertEqual(appel_conseille(-250000, 0, 0, 0), 300000)                      # sans montant fixé : le manque arrondi
         self.assertEqual(appel_conseille(10, 0, 0, 40000000), 0)
 
+    def test_seuil_et_appel_par_entreprise(self):
+        # Réponse du 2026-12-14 : CLUB SAINT MICHEL, seuil 1 500 000 F et appel saisi (0) ; les autres entreprises gardent ceux de l'exercice
+        e = {"seuil_alerte_montant": D("15000000"), "montant_appel": D("40000000")}
+        self.assertEqual(montants_fonds(e, "EXAT AGRICULTURE"), (15000000, 40000000))
+        self.assertEqual(montants_fonds(e, "Club Saint-Michel"), (15000000, 40000000))  # autre nom : pas la même entreprise
+        self.assertEqual(montants_fonds(e, "club saint michel"), (1500000, 0))
+        self.assertEqual(montants_fonds(e), (15000000, 40000000))
+        # Valeurs enregistrées sur l'exercice (migration 0255) : prioritaires, jsonb lu en texte compris
+        propre = {**e, "montants_entites": '{"CLUB SAINT MICHEL": {"seuil": 2000000, "appel": 3000000}, "EXAT AGRICULTURE": {"seuil": 10000000, "appel": 0}}'}
+        self.assertEqual(montants_fonds(propre, "CLUB SAINT MICHEL"), (2000000, 3000000))
+        self.assertEqual(montants_fonds(propre, "EXAT AGRICULTURE"), (10000000, 0))
+        self.assertEqual(montants_fonds({**e, "montants_entites": "{}"}, "CLUB SAINT MICHEL"), (1500000, 0))
+        lignes = montants_par_entite(e, ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"])
+        self.assertEqual([(x["Seuil"], x["Appel"], x["AppelSaisi"]) for x in lignes], [(15000000, 40000000, False), (1500000, 0, True)])
+        self.assertEqual(montants_par_entite(e, ["EXAT AGRICULTURE"]), [])
+        # Appel saisi : l'appel conseillé est le manque pour repasser le seuil, arrondi à la centaine de mille
+        self.assertEqual(appel_conseille(1200000, 0, 1500000, 0), 300000)
+        self.assertEqual(appel_conseille(1600000, 0, 1500000, 0), 0)
+
+    def test_montants_par_entreprise_saisis(self):
+        self.assertEqual(lire_montants_entites([{"Entite": "CLUB SAINT MICHEL", "Seuil": "1 500 000", "Appel": 40000000, "AppelSaisi": True},
+                                                {"Entite": "EXAT AGRICULTURE", "Seuil": 15000000, "Appel": "40000000"}]),
+                         {"CLUB SAINT MICHEL": {"seuil": 1500000, "appel": 0}, "EXAT AGRICULTURE": {"seuil": 15000000, "appel": 40000000}})
+        self.assertEqual(lire_montants_entites({"CLUB SAINT MICHEL": {"seuil": 1500000, "appel": 0}}), {"CLUB SAINT MICHEL": {"seuil": 1500000, "appel": 0}})
+        with self.assertRaises(ErreurRafas):
+            lire_montants_entites([{"Entite": "CLUB SAINT MICHEL", "Seuil": "", "Appel": 0}])
+        with self.assertRaises(ErreurRafas):
+            lire_montants_entites([{"Entite": "CLUB SAINT MICHEL", "Seuil": -1, "Appel": 0}])
+
+
+class RegularisationDesHonoraires(SimpleTestCase):
+    """Réponse du 2026-12-14 : honoraires recalculés en fin d'exercice sur les familles réellement couvertes (EXAT AM/O : 1 034 familles dans
+    l'effectif du 31-10-2026 contre 516 dans l'avenant n°1)."""
+
+    def test_familles_couvertes_pendant_l_exercice(self):
+        liens = {"G1": {"college": "EXAT-AMO"}, "G2": {"college": "CSM-AMO"}}
+        debut, fin = dt.date(2026, 2, 1), dt.date(2027, 1, 31)
+        lignes = [
+            {"matricule": 1, "matricule_adherent": 1, "code_college": "G1", "date_entree": dt.date(2020, 1, 1), "date_sortie": None},
+            {"matricule": 2, "matricule_adherent": 1, "code_college": "G1", "date_entree": dt.date(2020, 1, 1), "date_sortie": None},  # même famille
+            {"matricule": 3, "matricule_adherent": 3, "code_college": "G1", "date_entree": dt.date(2026, 6, 1), "date_sortie": None},  # entrée en cours
+            {"matricule": 4, "matricule_adherent": 4, "code_college": "G1", "date_entree": None, "date_sortie": dt.date(2026, 3, 31)},  # sortie en cours
+            {"matricule": 5, "matricule_adherent": 5, "code_college": "G1", "date_entree": None, "date_sortie": dt.date(2026, 1, 31)},  # sortie avant
+            {"matricule": 6, "matricule_adherent": 6, "code_college": "G1", "date_entree": dt.date(2027, 2, 1), "date_sortie": None},  # entrée après
+            {"matricule": 7, "matricule_adherent": None, "code_college": "G2", "date_entree": None, "date_sortie": None},
+            {"matricule": 8, "matricule_adherent": 8, "code_college": "INCONNU", "date_entree": None, "date_sortie": None},
+        ]
+        self.assertEqual(familles_couvertes(lignes, liens, debut, fin), {"EXAT-AMO": 3, "CSM-AMO": 1, "": 1})
+
+    def test_ecart_avec_les_factures(self):
+        colleges = [{"code": "EXAT-AMO", "cotisation": 224400, "familles": 516}, {"code": "CSM-AMO", "cotisation": 303600, "familles": 6}]
+        familles = {"EXAT-AMO": 1034, "CSM-AMO": 6, "": 4}
+        honoraires = [{"beneficiaire": "GESTIONNAIRE", "montant": D("10109700")}, {"beneficiaire": "COURTIER", "montant": D("7700000")}]
+        g = regularisation_honoraires(colleges, D("8.5"), D("6.5"), familles, honoraires)
+        cotisations = 224400 * 1034 + 303600 * 6
+        self.assertEqual((g["Familles"], g["FamillesConvention"], g["Cotisations"]), (1040, 522, cotisations))
+        gestionnaire, courtier = g["Lignes"]
+        self.assertEqual(gestionnaire["Du"], round(cotisations * 0.085))
+        self.assertEqual(gestionnaire["Ecart"], gestionnaire["Du"] - 10109700)
+        self.assertEqual(courtier["Du"], round(cotisations * 0.065))
+        self.assertEqual(courtier["Ecart"], courtier["Du"] - 7700000)
+        # Trop facturé : écart négatif, sans avoir
+        trop = regularisation_honoraires(colleges, D("8.5"), D("6.5"), {"EXAT-AMO": 10}, honoraires)
+        self.assertLess(trop["Lignes"][0]["Ecart"], 0)
+
 
 class RapportWordAuModele(SimpleTestCase):
     """Rapport Word au modèle OREOLE « RAPPORT COMPLET EXAT » : page de garde, sommaire en champ TOC, titres au plan, graphiques."""
@@ -510,6 +576,20 @@ class RapportWordAuModele(SimpleTestCase):
         self.assertLess(x.index("TOC"), x.index("Texte."))
         self.assertEqual(x.count('w:fldCharType="begin"'), 1)
         self.assertEqual(x.count('w:fldCharType="end"'), 1)
+
+    def test_couverture_pour_le_compte_d_une_entreprise(self):
+        # Réponse du 2026-12-14 : le rapport de CLUB SAINT MICHEL est destiné à EXAT (couverture au nom du souscripteur, « P/C » l'entreprise)
+        import zipfile
+        from unittest import mock
+
+        from .rafas_rapport import RapportRafas
+        with mock.patch("sante.rafas_rapport.valeur_parametre", side_effect=lambda cle, defaut=None: defaut):
+            r = RapportRafas()
+            r.couverture(["SOCIÉTÉ EXAT AGRICULTURE", "RAPPORT D'ANALYSE DES", "DÉPENSES SANTÉ 2026"], "Février 2026 - Juin 2026", "GESTIONNAIRE",
+                         "Club Saint Michel")
+            x = zipfile.ZipFile(io.BytesIO(r.octets())).read("word/document.xml").decode("utf-8")
+        self.assertLess(x.index("SOCIÉTÉ EXAT AGRICULTURE"), x.index("P/C CLUB SAINT MICHEL"))
+        self.assertLess(x.index("P/C CLUB SAINT MICHEL"), x.index("Période : Février 2026"))
 
     def test_colonnes_groupees(self):
         from .consommations_graphiques import groupees

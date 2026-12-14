@@ -12,7 +12,10 @@ bénéficiaires, traite et paie les prestations et transmet ses états ; le cour
 - Appels de fonds : la provision que le souscripteur met à la disposition du courtier pour faire face aux dépenses de santé, demandée en début
   d'année puis ajustée selon les dépenses. Solde du fonds = versements reçus - dépenses remboursées (relevés du gestionnaire) - honoraires
   réglés. Seuil d'alerte et montant d'un appel en francs, fixés par l'exercice (règle du 2026-12-09 : 15 000 000 F et 40 000 000 F,
-  migration production 0250) : appel conseillé quand le solde, appels émis et pas encore versés compris, passe sous le seuil.
+  migration production 0250) : appel conseillé quand le solde, appels émis et pas encore versés compris, passe sous le seuil. Une entreprise
+  du groupe peut avoir les siens (2026-12-14 : CLUB SAINT MICHEL, seuil 1 500 000 F, appel saisi à chaque fois ; migration production 0255).
+- Régularisation des honoraires (2026-12-14) : en fin d'exercice, honoraires du gestionnaire et commission recalculés sur les familles
+  réellement couvertes (effectif du gestionnaire), comparés aux factures émises ; l'écart se facture.
 - Entités (demande du 2026-12-07) : sociétés du groupe souscripteur (EXAT AGRICULTURE, CLUB SAINT MICHEL...), lues dans les libellés des
   collèges ; chacune a ses dépenses, ses appels de fonds, ses versements et ses factures, donc sa propre provision, comme les feuilles du
   relevé de compte d'OREOLE. Chaque appel garde la consommation qui l'a fondé (base, arrêtée à la date de l'appel, même saisi après coup :
@@ -48,7 +51,8 @@ from production.renouvellement import AUTHENTIFICATION
 from .rafas_analyse import Contexte, analyser, mois_entre, moins_un_an
 from .rafas_lecture import (CHAMPS_PRESTATION, ErreurRafas, categorie_depuis_college, categorie_ligne, cle_police, fin_de_mois, libelle_mois, lire_classeur,
                             nom_police, normaliser, proposer_college, repartir_sinistres, zone_depuis_college)
-from .rafas_modeles import DEFAUTS_CONVENTION, DEFAUTS_EXERCICE, MONTANT_APPEL_FONDS, PLAFONDS_FAMILLE, SEUIL_ALERTE_FONDS, cotisation_convention, modeles
+from .rafas_modeles import (DEFAUTS_CONVENTION, DEFAUTS_EXERCICE, MONTANT_APPEL_FONDS, MONTANTS_ENTITES, PLAFONDS_FAMILLE, SEUIL_ALERTE_FONDS,
+                            cotisation_convention, modeles)
 
 logger = logging.getLogger(__name__)
 
@@ -253,13 +257,64 @@ def _arrondi_haut(x, pas=100000):
     return int(-(-int(round(x)) // pas) * pas)
 
 
-def montants_fonds(exercice):
+def colonne_montants_entites(cursor):
+    """Migration production 0255 appliquée : seuil d'alerte et appel de fonds propres à une entreprise du groupe, sur l'exercice."""
+    cursor.execute("""SELECT EXISTS (SELECT 1 FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lephare_rafas_exercice'
+                      AND column_name = 'montants_entites')""")
+    return cursor.fetchone()[0]
+
+
+def _montants_saisis(exercice):
+    """Seuils et appels propres aux entreprises enregistrés sur l'exercice (jsonb rendu en texte par le curseur) : {nom normalisé: valeurs}."""
+    brut = exercice.get("montants_entites")
+    if isinstance(brut, str):
+        try:
+            brut = json.loads(brut or "{}")
+        except ValueError:
+            brut = {}
+    return {normaliser(k): {"Entite": k, **v} for k, v in (brut or {}).items() if isinstance(v, dict) and normaliser(k)}
+
+
+def montants_fonds(exercice, entite=None):
     """Seuil d'alerte et montant d'un appel de fonds (règle de l'utilisateur du 2026-12-09 : 15 000 000 F et 40 000 000 F), ceux de
-    l'exercice, à défaut ces valeurs (avant la migration 0250). Les mêmes pour chaque entité d'un groupe, quelle que soit sa taille
-    (consigne du 2026-12-09 : « que ce soit SAINT MICHEL ou EXAT AGRICULTURE, le seuil reste à 15 M et l'appel 40 M »)."""
+    l'exercice, à défaut ces valeurs (avant la migration 0250). Une entreprise du groupe prend d'abord ceux que l'exercice lui fixe
+    (migration 0255), sinon ceux de rafas_modeles.MONTANTS_ENTITES (2026-12-14 : CLUB SAINT MICHEL, seuil 1 500 000 F, appel saisi),
+    sinon ceux de l'exercice. Appel 0 : montant saisi à chaque appel de fonds."""
     seuil = exercice.get("seuil_alerte_montant")
     appel = exercice.get("montant_appel")
-    return (int(seuil) if seuil is not None else SEUIL_ALERTE_FONDS), (int(appel) if appel is not None else MONTANT_APPEL_FONDS)
+    seuil, appel = (int(seuil) if seuil is not None else SEUIL_ALERTE_FONDS), (int(appel) if appel is not None else MONTANT_APPEL_FONDS)
+    if entite:
+        cle = normaliser(entite)
+        propre = _montants_saisis(exercice).get(cle) or next((v for k, v in MONTANTS_ENTITES.items() if normaliser(k) == cle), None)
+        if propre:
+            seuil = int(propre["seuil"]) if propre.get("seuil") is not None else seuil
+            appel = int(propre["appel"]) if propre.get("appel") is not None else appel
+    return seuil, appel
+
+
+def montants_par_entite(exercice, entites):
+    """Seuil et appel de chaque entreprise d'un groupe (écran de l'exercice) ; rien pour une convention à une seule entreprise."""
+    if len(entites) < 2:
+        return []
+    return [{"Entite": e, "Seuil": s, "Appel": a, "AppelSaisi": a == 0} for e in entites for s, a in [montants_fonds(exercice, e)]]
+
+
+def lire_montants_entites(valeur):
+    """Seuils et appels par entreprise envoyés avec l'exercice : {entreprise: {seuil, appel}} ou liste [{Entite, Seuil, Appel, AppelSaisi}] ;
+    appel 0 ou AppelSaisi : montant saisi à chaque appel."""
+    lignes = valeur.items() if isinstance(valeur, dict) else [(x.get("Entite") or x.get("entite"), x) for x in (valeur or []) if isinstance(x, dict)]
+    resultat = {}
+    for nom, x in lignes:
+        nom = str(nom or "").strip()[:150]
+        if not nom or not isinstance(x, dict):
+            continue
+        seuil = _entier(x.get("seuil", x.get("Seuil")), f"Seuil d'alerte de {nom}")
+        saisi = _oui(x.get("AppelSaisi", x.get("appel_saisi", False)))
+        appel = 0 if saisi else _entier(x.get("appel", x.get("Appel")), f"Appel de fonds de {nom}")
+        if seuil is None or appel is None:
+            raise ErreurRafas(f"Indiquez le seuil d'alerte et l'appel de fonds de {nom}.")
+        resultat[nom] = {"seuil": seuil, "appel": appel}
+    return resultat
 
 
 def appel_conseille(solde, en_attente, seuil, montant_appel):
@@ -642,6 +697,8 @@ def _exercices(cursor, idconvention):
     for e in exercices:
         e["colleges"] = par_exercice[e["idexercice"]]
         e["budget"] = budget(e["colleges"], e["taux_honoraires"], e["taux_commission"])
+        if "montants_entites" in e:
+            e["montants_entites"] = {v["Entite"]: {"seuil": v.get("seuil"), "appel": v.get("appel")} for v in _montants_saisis(e).values()}
     return exercices
 
 
@@ -697,6 +754,42 @@ def _familles_reelles(cursor, convention_id, liens, jour=None):
         code = (liens.get(b["code_college"]) or {}).get("college") or ""
         familles[code].add(b["matricule_adherent"] or b["matricule"])
     return {k: len(v) for k, v in familles.items()}, situation
+
+
+def familles_couvertes(lignes, liens, debut, fin):
+    """Familles (adhérents distincts) couvertes au moins un jour de l'exercice [debut, fin], par collège de la convention : entrées au plus
+    tard à l'échéance, pas sorties avant le début. Base de la régularisation des honoraires (« l'ensemble des familles bénéficiant des
+    prestations », convention RAFAS) ; une famille compte une fois, pour l'exercice entier (tarif forfaitaire, sans prorata)."""
+    familles = defaultdict(set)
+    for b in lignes:
+        if (b.get("date_entree") and b["date_entree"] > fin) or (b.get("date_sortie") and b["date_sortie"] < debut):
+            continue
+        code = (liens.get(b["code_college"]) or {}).get("college") or ""
+        familles[code].add(b["matricule_adherent"] or b["matricule"])
+    return {k: len(v) for k, v in familles.items()}
+
+
+def _familles_couvertes(cursor, idconvention, liens, exercice):
+    """Familles couvertes pendant l'exercice d'après l'effectif du gestionnaire le plus proche de son échéance (familles_couvertes)."""
+    situation, _imports = _situation(cursor, idconvention, exercice["date_echeance"])
+    if not situation:
+        return None, None
+    lignes = _lignes(cursor, """SELECT matricule, matricule_adherent, code_college, date_entree, date_sortie FROM lephare_rafas_beneficiaire
+                                WHERE idimport = %s""", [situation["idimport"]])
+    return familles_couvertes(lignes, liens, exercice["date_effet"], exercice["date_echeance"]), situation
+
+
+def regularisation_honoraires(colleges, taux_honoraires, taux_commission, familles, honoraires):
+    """Régularisation des honoraires de gestion (réponse de l'utilisateur du 2026-12-14 : recalculés en fin d'exercice sur les familles
+    réellement couvertes) : honoraires du gestionnaire et commission de courtage dus sur les cotisations de ces familles, face aux factures
+    déjà émises de l'exercice ; écart positif : reste à facturer, négatif : trop facturé (aucun avoir automatique)."""
+    du = budget(colleges, taux_honoraires, taux_commission, familles)
+    lignes = []
+    for beneficiaire, taux, cle in (("GESTIONNAIRE", taux_honoraires, "Honoraires"), ("COURTIER", taux_commission, "Commission")):
+        facture = sum(int(h["montant"]) for h in honoraires if h["beneficiaire"] == beneficiaire)
+        lignes.append({"Beneficiaire": beneficiaire, "Taux": float(taux or 0), "Du": du[cle], "Facture": facture, "Ecart": du[cle] - facture})
+    return {"Familles": sum(familles.get(c["code"], 0) for c in colleges), "FamillesConvention": sum(int(c["familles"] or 0) for c in colleges),
+            "Cotisations": du["Cotisations"], "Lignes": lignes}
 
 
 def _prestations(cursor, idconvention, du, au, champs=None):
@@ -839,11 +932,17 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None, entite=
     preleve = {b: sum(int(h["montant"]) for h in sur_fonds if h["beneficiaire"] == b and h["date_paiement"]) for b in ("GESTIONNAIRE", "COURTIER")}
     du_fonds = {b: sum(int(h["montant"]) for h in sur_fonds if h["beneficiaire"] == b) - preleve[b] for b in ("GESTIONNAIRE", "COURTIER")}
     solde = verse - depenses - preleve["GESTIONNAIRE"] - preleve["COURTIER"]
-    # Seuil d'alerte et montant d'un appel en francs (règle du 2026-12-09), les mêmes pour chaque entité d'un groupe
-    seuil, montant_appel = montants_fonds(complet)
+    # Seuil d'alerte et montant d'un appel en francs (règle du 2026-12-09), ceux de l'entreprise s'ils lui sont propres (2026-12-14)
+    seuil, montant_appel = montants_fonds(complet, entite)
     # Appel conseillé : appels du montant fixé quand le solde, augmenté de ce que les appels déjà émis doivent encore apporter, est sous le seuil
     en_attente = sum(max(0, int(a["montant"]) - int(a["verse"])) for a in appels)
     proposition = appel_conseille(solde, en_attente, seuil, montant_appel)
+    # Régularisation des honoraires sur les familles couvertes pendant l'exercice (effectif du gestionnaire)
+    couvertes, situation_couvertes = _familles_couvertes(cursor, convention["idconvention"], liens, exercice)
+    regularisation = None
+    if couvertes is not None:
+        regularisation = {**regularisation_honoraires(exercice["colleges"], exercice["taux_honoraires"], exercice["taux_commission"], couvertes, honoraires),
+                          "Situation": situation_couvertes["situation"]}
     mois_restants = len([m for m in mois if m > (avec[-1] if avec else dt.date(jour.year, jour.month, 1))])
     cumul, serie = 0, []
     for m in mois:
@@ -887,7 +986,8 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None, entite=
         "Projection": rythme * len(mois) if rythme else None, "TauxEnveloppe": depenses / b_conv["Enveloppe"] if b_conv["Enveloppe"] else None,
         "TauxEnveloppeReel": depenses / b_reel["Enveloppe"] if b_reel and b_reel["Enveloppe"] else None,
         "Versements": verse, "HonorairesRegles": regle, "HonorairesEmis": emis, "HonorairesPreleves": preleve, "Solde": solde, "Seuil": seuil,
-        "MontantAppel": montant_appel, "Alerte": solde < seuil or solde <= 0 < depenses,
+        "MontantAppel": montant_appel, "AppelSaisi": montant_appel == 0, "MontantsEntites": montants_par_entite(complet, entites),
+        "Regularisation": regularisation, "Alerte": solde < seuil or solde <= 0 < depenses,
         "AppelConseille": proposition, "EnAttente": en_attente, "MoisRestants": mois_restants,
         "BesoinEcheance": max(0, int((rythme or 0) * mois_restants + du_fonds["GESTIONNAIRE"] + du_fonds["COURTIER"] - solde)) if rythme else None,
         "Echeance": echeance, "Preavis": preavis, "JoursAvantEcheance": (echeance - jour).days, "JoursAvantPreavis": (preavis - jour).days,
@@ -906,7 +1006,7 @@ def situation_fonds(cursor, convention, exercice, liens=None, jour=None, entite=
         resultat["Alertes"] = [x for e in resultat["ParEntite"] for x in e["Alertes"]]
         # Seuil, alerte et appel conseillé de l'ensemble : ceux des entités, chacune suivie sur sa propre provision
         resultat.update({"Seuil": sum(e["Seuil"] for e in resultat["ParEntite"]), "MontantAppel": sum(e["MontantAppel"] for e in resultat["ParEntite"]),
-                         "Alerte": any(e["Alerte"] for e in resultat["ParEntite"]),
+                         "Alerte": any(e["Alerte"] for e in resultat["ParEntite"]), "AppelSaisi": all(e["AppelSaisi"] for e in resultat["ParEntite"]),
                          "AppelConseille": sum(e["AppelConseille"] for e in resultat["ParEntite"])})
         resultat["DepensesNonRattachees"] = depenses - sum(x["Depenses"] for x in resultat["ParEntite"])
         connues = {normaliser(e) for e in entites}
@@ -922,8 +1022,8 @@ def resume_entite(s):
             "FamillesApresMouvements": sum(c["FamillesApresMouvements"] for c in s["Colleges"]),
             "FamillesReelles": sum(c["FamillesReelles"] or 0 for c in s["Colleges"]) if s["BudgetReel"] else None,
             **{k: s[k] for k in ("Depenses", "MoisAvecDonnees", "DernierMois", "Rythme", "Projection", "TauxEnveloppe", "TauxEnveloppeReel", "Appele",
-                                 "Versements", "HonorairesRegles", "HonorairesEmis", "HonorairesPreleves", "Solde", "Seuil", "MontantAppel", "Alerte",
-                                 "AppelConseille", "EnAttente", "BesoinEcheance", "Ecarts", "TauxConsommationFonds", "Alertes")},
+                                 "Versements", "HonorairesRegles", "HonorairesEmis", "HonorairesPreleves", "Solde", "Seuil", "MontantAppel", "AppelSaisi",
+                                 "Alerte", "AppelConseille", "EnAttente", "BesoinEcheance", "Ecarts", "TauxConsommationFonds", "Alertes", "Regularisation")},
             "NombreAppels": len(s["Appels"])}
 
 
@@ -1000,6 +1100,8 @@ def lire_convention(idconvention):
         client = None
         if c["idclient"]:
             client = _une(cursor, "SELECT idclient, TRIM(CONCAT_WS(' ', nom, prenoms)) AS nom FROM stdclient WHERE idclient = %s", [c["idclient"]])
+        for x in exercices:
+            x["MontantsEntites"] = montants_par_entite(x, liste_entites(x["colleges"], c["souscripteur"]))
         e = exercice_du_jour(exercices, dt.date.today())
         fonds = situation_fonds(cursor, c, e, liens) if e else None
         proposes = modeles_proposes(cursor)
@@ -1107,6 +1209,13 @@ def _ecrire_exercice(cursor, idconvention, donnees, idexercice=None):
     montants = MONTANTS_FONDS if colonnes_montants_fonds(cursor) else ()
     if not montants and any(v.get(k) not in (None, DEFAUTS_EXERCICE[k]) for k in MONTANTS_FONDS):
         raise ErreurRafas("Le seuil d'alerte et l'appel de fonds en francs demandent la migration production 0250 (python manage.py migrate production).")
+    # Seuil et appel propres à une entreprise du groupe (migration 0255) ; avant elle, seules les valeurs par défaut passent
+    par_entite = lire_montants_entites(donnees.get("montants_entites")) if donnees.get("montants_entites") is not None else None
+    if par_entite is not None and not colonne_montants_entites(cursor):
+        sans = {k: x for k, x in v.items() if k in MONTANTS_FONDS and x is not None}
+        if any((x["seuil"], x["appel"]) != montants_fonds(sans, k) for k, x in par_entite.items()):
+            raise ErreurRafas("Un seuil d'alerte propre à une entreprise demande la migration production 0255 (python manage.py migrate production).")
+        par_entite = None
     if idexercice:
         actuel = _une(cursor, "SELECT * FROM lephare_rafas_exercice WHERE idexercice = %s AND idconvention = %s", [idexercice, idconvention])
         if not actuel:
@@ -1119,6 +1228,8 @@ def _ecrire_exercice(cursor, idconvention, donnees, idexercice=None):
                        [actuel["rang"], actuel["date_effet"], actuel["date_echeance"], actuel["taux_honoraires"], actuel["taux_commission"],
                         actuel["mois_provision"], actuel["seuil_alerte_mois"], actuel["date_signature"], actuel["observations"] or "",
                         *[actuel[k] for k in montants], idexercice])
+        if par_entite is not None:
+            cursor.execute("UPDATE lephare_rafas_exercice SET montants_entites = %s::jsonb WHERE idexercice = %s", [json.dumps(par_entite), idexercice])
     else:
         complet = {**DEFAUTS_EXERCICE, **{k: x for k, x in v.items() if x is not None}}
         _verifier_periode(cursor, idconvention, complet.get("date_effet"), complet.get("date_echeance"))
@@ -1131,6 +1242,8 @@ def _ecrire_exercice(cursor, idconvention, donnees, idexercice=None):
                         complet["mois_provision"], complet["seuil_alerte_mois"], complet.get("date_signature"), complet.get("observations") or "",
                         *[complet[k] for k in montants]])
         idexercice = cursor.fetchone()[0]
+        if par_entite is not None:
+            cursor.execute("UPDATE lephare_rafas_exercice SET montants_entites = %s::jsonb WHERE idexercice = %s", [json.dumps(par_entite), idexercice])
     _enregistrer_colleges(cursor, idexercice, colleges, _codes_convention(cursor, idconvention))
     return idexercice
 
@@ -1280,7 +1393,8 @@ def renouveler(idconvention, donnees):
         _ecrire_exercice(cursor, idconvention, {
             "rang": dernier["rang"] + 1, "date_effet": effet, "date_echeance": echeance, "taux_honoraires": dernier["taux_honoraires"],
             "taux_commission": dernier["taux_commission"], "mois_provision": dernier["mois_provision"], "seuil_alerte_mois": dernier["seuil_alerte_mois"],
-            **{k: dernier[k] for k in MONTANTS_FONDS if dernier.get(k) is not None}, "colleges": colleges})
+            **{k: dernier[k] for k in MONTANTS_FONDS if dernier.get(k) is not None}, "colleges": colleges,
+            **({"montants_entites": dernier["montants_entites"]} if dernier.get("montants_entites") else {})})
     return lire_convention(idconvention)
 
 
@@ -1506,21 +1620,21 @@ def importer(idconvention, contenu, nom, choix, user):
         compte["AlertesFonds"] = [{"Exercice": x["Exercice"]["date_effet"], "Echeance": x["Exercice"]["date_echeance"], "Entite": x["Entite"],
                                    "Avant": avant[cle]["Solde"] if cle in avant else None, "Apres": x["Solde"], "Depassement": max(0, -x["Solde"]),
                                    "Niveau": "depassement" if x["Solde"] < 0 else "seuil", "Seuil": x["Seuil"], "AppelConseille": x["AppelConseille"],
-                                   "EnAttente": x["EnAttente"]}
+                                   "AppelSaisi": x["AppelSaisi"], "EnAttente": x["EnAttente"]}
                                   for cle, x in apres.items() if x["Solde"] < x["Seuil"] and (cle not in avant or x["Solde"] < avant[cle]["Solde"])]
     return _json({**compte, "Convention": lire_convention(idconvention)})
 
 
 def _soldes_exercices(cursor, convention, exercices, liens, mois):
     """Provision disponible des exercices qui contiennent l'un des mois : par entité quand le groupe en a plusieurs, sinon de la convention.
-    {(idexercice, entité): {Exercice, Entite, Solde, Seuil, AppelConseille, EnAttente}}."""
+    {(idexercice, entité): {Exercice, Entite, Solde, Seuil, AppelConseille, AppelSaisi, EnAttente}}."""
     soldes = {}
     for x in exercices:
         if not any(dt.date(x["date_effet"].year, x["date_effet"].month, 1) <= m <= x["date_echeance"] for m in mois):
             continue
         s = situation_fonds(cursor, convention, x, liens)
         for e in s.get("ParEntite") or [s]:
-            soldes[(x["idexercice"], e["Entite"] or "")] = {"Exercice": x, "Entite": e["Entite"] or "", **{k: e[k] for k in ("Solde", "Seuil", "AppelConseille", "EnAttente")}}
+            soldes[(x["idexercice"], e["Entite"] or "")] = {"Exercice": x, "Entite": e["Entite"] or "", **{k: e[k] for k in ("Solde", "Seuil", "AppelConseille", "AppelSaisi", "EnAttente")}}
     return soldes
 
 
@@ -1541,7 +1655,8 @@ def alertes_cloche(jour=None):
             for x in s.get("ParEntite") or [s]:
                 if x["Alerte"]:
                     resultat.append({"IdConvention": c["idconvention"], "Souscripteur": c["souscripteur"], "Entite": x["Entite"] or "",
-                                     "Solde": x["Solde"], "Seuil": x["Seuil"], "AppelConseille": x["AppelConseille"], "EnAttente": x["EnAttente"]})
+                                     "Solde": x["Solde"], "Seuil": x["Seuil"], "AppelConseille": x["AppelConseille"], "AppelSaisi": x["AppelSaisi"],
+                                     "EnAttente": x["EnAttente"]})
     return _json(resultat)
 
 
