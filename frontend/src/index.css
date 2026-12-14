@@ -3771,6 +3771,32 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .chq-recherche .form-control { padding-left: 2.3rem; min-height: 42px; border-radius: 12px; }
 .chq-grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 310px), 1fr)); gap: 1.1rem; }
 
+/* Chèque reconnu à la saisie de son n° (fenêtre d'encaissement d'un bordereau, nouveau chèque) */
+.chq-reconnu {
+  --chq-teinte: var(--accent-emerald);
+  grid-column: 1 / -1; display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; padding: 0.8rem 1rem; border-radius: 14px;
+  border: 1px solid color-mix(in srgb, var(--chq-teinte) 45%, transparent); background: color-mix(in srgb, var(--chq-teinte) 10%, transparent);
+  animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards;
+}
+.chq-reconnu.alerte { --chq-teinte: var(--accent-amber); }
+.chq-reconnu > svg { flex: none; color: var(--chq-teinte); }
+.chq-reconnu .texte { flex: 1 1 220px; display: flex; flex-direction: column; gap: 0.1rem; font-size: 0.84rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.chq-reconnu .texte strong { font-size: 0.93rem; color: var(--text-primary); }
+.chq-reconnu .montant { display: flex; flex-direction: column; align-items: flex-end; font-weight: 800; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.chq-reconnu .montant small { font-weight: 500; font-size: 0.76rem; color: var(--text-secondary); }
+.chq-reconnu .chq-lien { align-self: center; margin: 0; }
+.chq-proposes { grid-column: 1 / -1; display: flex; align-items: center; gap: 0.45rem; flex-wrap: wrap; font-size: 0.83rem; color: var(--text-secondary); }
+.chq-proposes button {
+  display: inline-flex; align-items: center; gap: 0.4rem; min-height: 34px; padding: 0.25rem 0.75rem; border-radius: 99px; border: 1px solid var(--border-subtle);
+  background: var(--bg-surface-elevated); font: inherit; color: var(--text-secondary); cursor: pointer;
+  transition: border-color var(--transition-fast), background var(--transition-fast);
+}
+.chq-proposes button:hover { border-color: var(--primary-500); background: color-mix(in srgb, var(--primary-500) 10%, transparent); }
+.chq-proposes button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.chq-proposes button strong { color: var(--text-primary); }
+.chq-proposes button em { font-style: normal; font-weight: 700; color: var(--accent-emerald); font-variant-numeric: tabular-nums; }
+.chq-deja { grid-column: 1 / -1; margin: 0; padding: 0.7rem 1rem; border-radius: 12px; font-size: 0.87rem; color: var(--text-primary); background: color-mix(in srgb, var(--accent-amber) 13%, transparent); }
+
 /* Chèque dessiné */
 .chq-carte {
   --chq-teinte: var(--primary-500);
@@ -5768,3 +5794,16 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   .pieces-auto-carte, .pieces-auto-fichier, .pieces-auto-lus span { animation: none; }
   .pieces-auto-barre span { transition: none; }
 }
+
+/* Assurés retirés d'un devis Individuelle Accidents, remis d'un clic avant l'enregistrement (NewIaQuotePage.jsx) */
+.ia-retires { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; margin-top: 1rem; font-size: 0.84rem; color: var(--text-secondary); }
+.ia-retires strong { color: var(--text-primary); }
+.ia-retires > span {
+  display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.25rem 0.35rem 0.25rem 0.75rem; border-radius: 99px;
+  border: 1px solid color-mix(in srgb, var(--accent-rose) 35%, transparent); background: color-mix(in srgb, var(--accent-rose) 8%, transparent);
+}
+.ia-retires button {
+  display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.2rem 0.6rem; border: 0; border-radius: 99px; background: var(--bg-surface-elevated);
+  font: inherit; font-weight: 600; color: var(--text-primary); cursor: pointer;
+}
+.ia-retires button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }

@@ -9,6 +9,7 @@ fn_saisie_ayant_droit_ia et sp_finalisation_devis.
 
 En modification, une ligne marquée « Recalculer: false » n'est pas renvoyée à
 sp_creation_devis_ia : ses primes, imposées ou non, restent telles quelles.
+« NomModifie: true » corrige le nom de l'assuré de la ligne (production/ia_identite.py).
 
 Catégories à tarif personnalisé (offres « SPECIFIQUE ») : la prime nette et
 l'accessoire saisis pour l'assuré sont passés à la procédure avec la prime TTC,
@@ -29,7 +30,10 @@ from rest_framework.decorators import (
 )
 from rest_framework.response import Response
 
-from .ia_montants_imposes import appliquer as appliquer_montants_ia, oublier_si_change, ttc_par_ligne
+from .ia_identite import client_existant, corriger_nom, rattacher_ligne
+from .ia_montants_imposes import (
+    actualiser as actualiser_montants_ia, appliquer as appliquer_montants_ia, montants_par_ligne, oublier_retires, oublier_si_change, ttc_par_ligne,
+)
 
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 
@@ -166,7 +170,7 @@ def completer_assures_devis_ia(iddevis, lignes):
         # Accessoire + taxe sur accessoire propres à chaque ligne (tarifs CGA et CI-ENERGIES seuls)
         cursor.execute(
             """
-            SELECT d.iddevisdetail, d.idtarif,
+            SELECT d.iddevisdetail, d.idtarif, d.idoffre,
                    CASE WHEN d.idtarif = ANY(%s) THEN
                        (SELECT a.accessoire_compagnie + a.accessoire_intermediaire + a.taxe_sur_accessoire
                         FROM fn_get_accessoire(COALESCE(d.primenette, 0), 2, d.idoffre, %s, %s) AS a)
@@ -176,9 +180,16 @@ def completer_assures_devis_ia(iddevis, lignes):
             """,
             [list(TARIFS_ACCESSOIRE_PAR_ASSURE), id_compagnie, date_effet, iddevis],
         )
-        frais_lignes = {r[0]: (r[1], r[2]) for r in cursor.fetchall()}
+        detail_lignes = cursor.fetchall()
+        frais_lignes = {r[0]: (r[1], r[3]) for r in detail_lignes}
+        offres = {r[0]: r[2] for r in detail_lignes}
         # Montants gardés du fichier ou du contrat renouvelé : la TTC de chaque assuré est exactement la sienne
         ttc_gardees = ttc_par_ligne(cursor, iddevis, lignes)
+        montants_gardes = montants_par_ligne(cursor, iddevis)
+    for ligne in lignes:
+        # Offre propre à la ligne (un fichier peut mêler deux offres) et montants exacts gardés, pour l'écran de modification
+        ligne["id_offre"] = offres.get(ligne.get("id_devis_detail"))
+        ligne["montants_gardes"] = montants_gardes.get(ligne.get("id_devis_detail"))
 
     primes_nettes = [_montant(l.get("prime_nette")) for l in lignes]
     ttc = None
@@ -199,20 +210,6 @@ def completer_assures_devis_ia(iddevis, lignes):
         ligne["prime_ttc"] = float(montant)
         ligne["prime_ttc_au_prorata"] = au_prorata
     return lignes
-
-
-def _client_existant(cursor, nom, prenoms, date_naissance):
-    """Fiche client aux mêmes nom, prénoms et date de naissance (clé unique posée par le déclencheur de stdclient,
-    trg_clients_cle_unique) : reprise plutôt que recréée. Sans cela une personne déjà connue (assuré Santé MINENE
-    incorporé en IA, ancien assuré, fiche archivée) faisait échouer l'enregistrement sur stdclient_cle_unique_key.
-    Les fiches portant une CNI ont une autre clé : une nouvelle fiche reste possible pour elles."""
-    cursor.execute(
-        "SELECT idclient FROM stdclient WHERE cle_unique = 'COMP-' || LOWER(TRIM(%s)) || '|' || LOWER(TRIM(%s)) || '|' || %s::date::text "
-        "ORDER BY idclient LIMIT 1",
-        [nom, prenoms, date_naissance],
-    )
-    ligne = cursor.fetchone()
-    return ligne[0] if ligne else 0
 
 
 def _enregistrer(data):
@@ -264,6 +261,7 @@ def _enregistrer(data):
     numero_police_connexe = str(data.get("NumeroPoliceConnexe") or "")
 
     id_avenant = ID_AVENANT_AFFAIRE_NOUVELLE
+    offres_lignes = {}
     lignes_retirees = set()
     if id_devis:
         devis = Devis.objects.select_for_update().filter(pk=id_devis).first()
@@ -277,11 +275,10 @@ def _enregistrer(data):
             raise ErreurDevisIa("Ce devis n'est pas un devis Individuelle Accidents.")
         id_avenant = devis.avenant_id or ID_AVENANT_AFFAIRE_NOUVELLE
 
-        existantes = set(
-            DevisDetail.objects.filter(iddevis_id=id_devis).values_list(
-                "iddevisdetail", flat=True
-            )
+        offres_lignes = dict(
+            DevisDetail.objects.filter(iddevis_id=id_devis).values_list("iddevisdetail", "idoffre")
         )
+        existantes = set(offres_lignes)
         gardees = {int(a.get("IdDevisDetail") or 0) for a in assures} - {0}
         inconnues = gardees - existantes
         if inconnues:
@@ -289,12 +286,16 @@ def _enregistrer(data):
                 f"Assuré(s) introuvable(s) dans ce devis : lignes {sorted(inconnues)}."
             )
         lignes_retirees = existantes - gardees
+        with connection.cursor() as cursor:
+            actualiser_montants_ia(cursor, id_devis)
         if lignes_retirees:
             DevisDetGarantie.objects.filter(IdDevisDet_id__in=lignes_retirees).delete()
             DevisDetail.objects.filter(iddevisdetail__in=lignes_retirees).delete()
+            with connection.cursor() as cursor:
+                oublier_retires(cursor, id_devis)
 
     lignes_calculees = 0
-    taux_taxe = None
+    taux_taxe = {}
     with connection.cursor() as cursor:
         for rang, assure in enumerate(assures, start=1):
             libelle = f"Assuré n° {rang}"
@@ -308,7 +309,7 @@ def _enregistrer(data):
                 if not nom:
                     raise ErreurDevisIa(f"{libelle} : le nom est obligatoire.")
                 prenoms = str(assure.get("Prenoms") or "").strip().upper()
-                id_assure = _client_existant(cursor, nom, prenoms, date_naissance)
+                id_assure = client_existant(cursor, nom, prenoms, date_naissance)
                 if not id_assure:
                     client = insert_new_assure(
                         {
@@ -324,7 +325,16 @@ def _enregistrer(data):
                     )
                     id_assure = client.IdClient
             libelle = f"{libelle} ({assure.get('Nom') or id_assure})"
-            if incorporation and not int(assure.get("IdDevisDetail") or 0):
+            id_devis_detail = int(assure.get("IdDevisDetail") or 0)
+            autre_fiche = False
+            if id_devis and id_devis_detail:
+                try:
+                    if assure.get("NomModifie"):
+                        id_assure = corriger_nom(cursor, id_devis, id_assure, assure.get("Nom"), assure.get("Prenoms"), date_naissance)
+                    autre_fiche = rattacher_ligne(cursor, id_devis, id_devis_detail, id_assure)
+                except ValueError as erreur:
+                    raise ErreurDevisIa(f"{libelle} : {erreur}")
+            if incorporation and (autre_fiche or not id_devis_detail):
                 try:
                     controler_assure_incorpore(cursor, id_devis, id_assure, str(assure.get("Nom") or id_assure).strip())
                 except ValueError as erreur:
@@ -354,16 +364,19 @@ def _enregistrer(data):
                         ],
                     )
 
-            id_devis_detail = int(assure.get("IdDevisDetail") or 0)
             if id_devis and id_devis_detail and not assure.get("Recalculer", True):
                 continue  # ligne inchangée : primes conservées
+            # Un fichier importé peut mêler deux offres : la ligne garde la sienne tant que celle du devis n'est pas changée
+            offre, offre_ligne = id_offre, int(assure.get("IdOffre") or 0)
+            if offre_ligne and offre_ligne == offres_lignes.get(id_devis_detail):
+                offre = offre_ligne
             # Montant gardé (fichier, renouvellement) : il tombe si les capitaux, l'offre changent ou si une autre prime est saisie
             if id_devis and id_devis_detail:
                 cursor.execute("SELECT TRIM(matricule) FROM stddevisdetail WHERE iddevisdetail = %s", [id_devis_detail])
                 ligne_matricule = cursor.fetchone()
                 if ligne_matricule:
                     oublier_si_change(cursor, id_devis, ligne_matricule[0], _montant(assure.get("CapitalDeces")), _montant(assure.get("CapitalIpp")),
-                                      id_offre, _montant(assure.get("PrimeNette")))
+                                      offre, _montant(assure.get("PrimeNette")))
 
             # Tarif personnalisé : primes de l'assuré saisies (0 = primes du barème)
             prime_nette = _montant(assure.get("PrimeNette"))
@@ -372,9 +385,9 @@ def _enregistrer(data):
                 raise ErreurDevisIa(f"{libelle} : la prime nette et l'accessoire ne peuvent pas être négatifs.")
             prime_ttc = Decimal("0")
             if prime_nette > 0:
-                if taux_taxe is None:
-                    taux_taxe = _taux_taxe(cursor, id_compagnie, id_offre, date_effet)
-                prime_ttc = _prime_ttc_imposee(prime_nette, accessoire, taux_taxe)
+                if offre not in taux_taxe:
+                    taux_taxe[offre] = _taux_taxe(cursor, id_compagnie, offre, date_effet)
+                prime_ttc = _prime_ttc_imposee(prime_nette, accessoire, taux_taxe[offre])
             else:
                 accessoire = Decimal("0")
 
@@ -386,7 +399,7 @@ def _enregistrer(data):
                         ID_INTERMEDIAIRE,
                         id_compagnie,
                         ID_PRODUIT_IA,
-                        id_offre,
+                        offre,
                         id_avenant,
                         id_client,
                         id_assure,

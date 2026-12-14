@@ -13,7 +13,8 @@ import { saisirTexte } from '../../../utils/dialogue';
 import { exportToExcel } from '../../../utils/exportUtils';
 import { aujourdhui, correspondRecherche, dateFr, messageErreurApi } from '../../../utils/financeUtils';
 import { trierParLibelle } from '../../../utils/sortUtils';
-import { arrondi, envoyerAvecConfirmation, montantFr } from './chequesOutils';
+import { ChequeReconnu } from './ChequeReconnu';
+import { arrondi, envoyerAvecConfirmation, montantFr, useChequeReconnu } from './chequesOutils';
 
 // Préencaissement des chèques de commission (demandes du 2026-12-14 : préenregistrer un chèque débité au fur et à mesure, puis
 // « trop compliqué à utiliser, fais un design moderne »). Une seule page, trois vues, sans fenêtre ni onglet :
@@ -131,7 +132,7 @@ const ListeCheques = ({ cheques, onOuvrir, onNouveau }) => {
 };
 
 // ------------------------------------------------------------------ vue 2 : saisie (ou correction) sur un chèque dessiné
-const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregistre }) => {
+const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregistre, onOuvrir }) => {
   const { success, error: toastError } = useToast();
   const [saisie, setSaisie] = useState({
     IdCompagnie: String(cheque?.IdCompagnie || ''), IdBanque: String(cheque?.IdBanque || ''), Numero: cheque?.Numero || '', Montant: cheque?.Montant ?? null,
@@ -141,6 +142,9 @@ const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregist
   const fige = cheque?.Debite > 0; // déjà débité : compagnie, banque et n° ne changent plus
   const poser = (cle, valeur) => setSaisie((s) => ({ ...s, [cle]: valeur }));
   const champ = (cle) => (e) => poser(cle, e.target.value);
+  // Nouveau chèque dont le n° est déjà préenregistré : ouvert pour être débité, plutôt que saisi une seconde fois
+  const reconnu = useChequeReconnu(cheque ? '' : saisie.Numero);
+  const memeCheque = reconnu.cheques.some((c) => String(c.IdBanque) === String(saisie.IdBanque));
 
   const enregistrer = async (e) => {
     e.preventDefault();
@@ -186,6 +190,12 @@ const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregist
           <input id="chq-numero" className="form-control" required maxLength={50} autoComplete="off" disabled={fige} value={saisie.Numero} onChange={champ('Numero')} />
         </div>
       </div>
+      {reconnu.cheques.map((c) => (
+        <ChequeReconnu key={c.IdCheque} cheque={c} ton={termine(c) ? 'alerte' : 'reconnu'} titre={termine(c) ? 'Chèque déjà débité en entier' : 'Chèque déjà préenregistré'}>
+          <button type="button" className="btn btn-secondary" onClick={() => onOuvrir(c.IdCheque)}>{termine(c) ? 'Voir ce chèque' : 'Débiter ce chèque'}</button>
+        </ChequeReconnu>
+      ))}
+      {reconnu.dejaEncaisse && <p className="chq-deja" role="status">{reconnu.dejaEncaisse}</p>}
       <details className="chq-plus" open={Boolean(cheque)}>
         <summary><ChevronDown size={16} aria-hidden="true" /> Dates et observations</summary>
         <div>
@@ -203,7 +213,7 @@ const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregist
           </div>
         </div>
       </details>
-      <button type="submit" className="btn btn-primary chq-principal" disabled={envoi}>
+      <button type="submit" className="btn btn-primary chq-principal" disabled={envoi || memeCheque}>
         {envoi ? <Loader2 size={18} className="spin" /> : <CheckCircle2 size={18} />} {cheque ? 'Enregistrer' : 'Enregistrer le chèque'}
       </button>
     </form>
@@ -535,7 +545,7 @@ export const ChequesCommissionPage = () => {
   if (!vue) contenu = <ListeCheques cheques={cheques} onOuvrir={aller} onNouveau={() => aller('nouveau')} />;
   else if (vue === 'nouveau') {
     contenu = (
-      <SaisieCheque compagnies={compagnies} banques={banques} onRetour={() => aller(null)}
+      <SaisieCheque compagnies={compagnies} banques={banques} onRetour={() => aller(null)} onOuvrir={aller}
         onEnregistre={(c) => { setCheque(c); setParams({ cheque: String(c.IdCheque) }, { replace: true }); }} />
     );
   } else if (!cheque) contenu = <div className="chq-chargement"><Loader2 size={20} className="spin" /> Chargement…</div>;

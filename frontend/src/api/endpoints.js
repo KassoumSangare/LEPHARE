@@ -2250,7 +2250,7 @@ export const financeApi = {
   // ou, par un chèque préenregistré : { IdCheque, DatePaiement, Notes, Affaires }
   encaisserCommission: async (id, payload) => (await apiClient.post(`/finance/commissions/reclamations/${id}/paiements/`, payload)).data,
   // Chèques de commission préenregistrés, débités au fur et à mesure (production/cheques_commission.py)
-  // GET ?compagnie&disponibles=1 (solde restant) : { Cheques }
+  // GET ?compagnie&disponibles=1 (solde restant) : { Cheques } ; GET ?numero= : { Cheques, DejaEncaisse } de ce n° (reconnaissance)
   chequesCommission: async (params) => (await apiClient.get('/finance/commissions/cheques/', { params })).data,
   chequeCommission: async (id) => (await apiClient.get(`/finance/commissions/cheques/${id}/`)).data,
   // { IdCompagnie, IdBanque, Numero, Montant, DateCheque, DateReception, Notes, Confirme }

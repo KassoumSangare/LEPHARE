@@ -122,6 +122,47 @@ def gardes(cursor, id_devis):
             for m, pn, acc, ttc, cd, ci, o, s in cursor.fetchall()}
 
 
+def realigner(montants, lignes, entete):
+    """Prime du devis imposée après coup (correction des primes, TTC saisie) : les montants gardés datent d'avant et ne font plus sa prime.
+    Ils sont refaits sur la prime actuelle : prime nette de chaque ligne, accessoire et TTC au prorata. Sans écart, rendus tels quels.
+    montants : gardes() ; lignes : [(matricule, prime nette)] ; entete : (prime nette, accessoire, TTC hors frais de gestion)."""
+    pn, accessoire, ttc = (_decimal(v) for v in entete)
+    if not montants or not lignes or pn <= 0 or ttc <= 0 or any(m not in montants for m, _pn in lignes):
+        return montants
+    siens = [montants[m] for m, _pn in lignes]
+    # Fichier aux primes en centimes : la TTC du devis a pu être arrondie à 5 F, ses montants exacts restent ceux du fichier
+    tolerance = Decimal("5") if any(m["Source"] == "FICHIER" for m in siens) else Decimal("0.5")
+    ecart = {cle: abs(sum(_decimal(m[cle]) for m in siens) - total) for cle, total in (("PrimeNette", pn), ("Accessoire", accessoire), ("PrimeTtc", ttc))}
+    if ecart["PrimeNette"] < 1 and ecart["Accessoire"] < 1 and ecart["PrimeTtc"] <= tolerance:
+        return montants
+    pns = [_decimal(l[1]) for l in lignes]
+    if abs(sum(pns) - pn) > 1:
+        return montants
+    refaits = dict(montants)
+    for (matricule, _pn), prime, part_accessoire, part_ttc in zip(lignes, pns, repartir(accessoire, pns), repartir(ttc, pns)):
+        refaits[matricule] = {**montants[matricule], "PrimeNette": prime, "Accessoire": part_accessoire, "PrimeTtc": part_ttc}
+    return refaits
+
+
+def gardes_a_jour(cursor, id_devis):
+    """Montants gardés du devis, réalignés sur sa prime actuelle (lecture seule)."""
+    montants = gardes(cursor, id_devis)
+    if not montants:
+        return montants
+    cursor.execute("""SELECT primenette, accessoire, COALESCE(primettc, 0) - COALESCE(accessoiregestionnaire, 0) FROM stddevis WHERE iddevis = %s""", [id_devis])
+    entete = cursor.fetchone()
+    cursor.execute("SELECT TRIM(matricule), COALESCE(primenette, 0) FROM stddevisdetail WHERE iddevis = %s ORDER BY iddevisdetail", [id_devis])
+    return realigner(montants, cursor.fetchall(), entete) if entete else montants
+
+
+def actualiser(cursor, id_devis):
+    """Avant de modifier un devis : montants gardés réalignés sur sa prime actuelle, sinon le moindre recalcul rendait celle d'avant."""
+    anciens, montants = gardes(cursor, id_devis), gardes_a_jour(cursor, id_devis)
+    for matricule, m in montants.items():
+        if m != anciens[matricule]:
+            enregistrer(cursor, id_devis, [{"Matricule": matricule, **m}], m["Source"])
+
+
 def oublier_si_change(cursor, id_devis, matricule, capital_deces, capital_infirmite, id_offre, prime_saisie):
     """Ligne renvoyée au calcul : son montant gardé tombe si les capitaux, l'offre changent ou si une prime est saisie à la main."""
     if not table_presente(cursor):
@@ -138,6 +179,20 @@ def oublier_si_change(cursor, id_devis, matricule, capital_deces, capital_infirm
     if not meme:
         cursor.execute("DELETE FROM lephare_ia_montants_imposes WHERE iddevis = %s AND matricule = %s", [id_devis, matricule])
     return not meme
+
+
+def deplacer(cursor, id_devis, ancien, nouveau):
+    """Assuré d'une ligne passé sur une autre fiche (nom corrigé, production/ia_identite.py) : ses montants gardés le suivent."""
+    if table_presente(cursor):
+        cursor.execute("DELETE FROM lephare_ia_montants_imposes WHERE iddevis = %s AND matricule = %s", [id_devis, nouveau])
+        cursor.execute("UPDATE lephare_ia_montants_imposes SET matricule = %s WHERE iddevis = %s AND matricule = %s", [nouveau, id_devis, ancien])
+
+
+def oublier_retires(cursor, id_devis):
+    """Assurés retirés du devis : leurs montants gardés sont effacés (remis plus tard avec d'autres capitaux, ils les auraient repris)."""
+    if table_presente(cursor):
+        cursor.execute("""DELETE FROM lephare_ia_montants_imposes m WHERE m.iddevis = %s
+                          AND NOT EXISTS (SELECT 1 FROM stddevisdetail d WHERE d.iddevis = m.iddevis AND TRIM(d.matricule) = m.matricule)""", [id_devis])
 
 
 def appliquer(cursor, id_devis):
@@ -246,6 +301,16 @@ def _contributions(cursor, id_devis, id_compagnie, date_effet, gardees):
     return resultat
 
 
+def montants_par_ligne(cursor, id_devis):
+    """Montants gardés par ligne du devis (iddevisdetail) : le récapitulatif de l'écran montre ceux que l'enregistrement laissera."""
+    cursor.execute("SELECT iddevisdetail, TRIM(matricule) FROM stddevisdetail WHERE iddevis = %s AND idoffre <> ALL(%s)",
+                   [id_devis, list(OFFRES_HORS_MONTANTS_GARDES)])
+    lignes = cursor.fetchall()
+    montants = gardes_a_jour(cursor, id_devis)
+    return {iddetail: {"prime_nette": float(montants[m]["PrimeNette"]), "accessoire": float(montants[m]["Accessoire"]),
+                       "prime_ttc": float(montants[m]["PrimeTtc"])} for iddetail, m in lignes if m in montants}
+
+
 def ttc_par_ligne(cursor, id_devis, lignes):
     """TTC de chaque ligne (iddevisdetail -> TTC) quand le devis a des montants gardés et que les parts retombent sur sa TTC, sinon None."""
     montants = gardes(cursor, id_devis)
@@ -273,7 +338,7 @@ def montants_du_contrat(cursor, objets):
         cursor.execute("SELECT iddevis, COALESCE(primenette, 0), COALESCE(accessoire, 0), COALESCE(primettc, 0) FROM stdcontrat WHERE idcontrat = %s",
                        [id_contrat])
         id_devis, pn_contrat, acc_contrat, ttc_contrat = cursor.fetchone()
-        connus = gardes(cursor, id_devis)
+        connus = gardes_a_jour(cursor, id_devis)
         cursor.execute("""SELECT idcontratdetail, TRIM(matricule), COALESCE(primenette, 0), COALESCE(primeannuelle, 0) FROM stdcontratdetail
                           WHERE idcontrat = %s AND NOT (COALESCE(idoffre, 0) = ANY(%s))""", [id_contrat, list(OFFRES_HORS_MONTANTS_GARDES)])
         lignes = cursor.fetchall()

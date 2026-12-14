@@ -6,6 +6,8 @@ mesure », pour éviter les erreurs de saisie et le double encaissement d'un ch�
 2. Chaque règlement de commission choisit ce chèque au lieu de ressaisir son n° : il est débité de la somme des quittances
    cochées (views_finance.enregistrer_reglement), sans jamais dépasser son solde.
 3. Solde = montant - débits non annulés, toujours calculé sur les lignes de règlement.
+4. Un n° saisi à l'encaissement est reconnu (demande du 2026-12-14) : l'écran propose aussitôt le chèque préenregistré
+   (reconnaitre), et un règlement envoyé avec son n° et sa banque le débite au lieu d'être refusé (cheque_reconnu).
 
 Un même chèque (n° sans espaces, ponctuation ni zéros de tête, et banque) n'existe qu'une fois, qu'il soit préenregistré ou
 saisi directement à l'encaissement ; le même n° sur une autre banque est à confirmer (banque mal choisie, ou en double dans la
@@ -65,12 +67,10 @@ def controler_correction(ancien, nouveau, debite, premier_debit=None):
         raise ErreurFinance(f"La réception du chèque ne peut pas suivre son premier débit du {premier_debit:%d/%m/%Y}.")
 
 
-def message_preenregistre(numero, banque, compagnie, jour, solde, reglement=False):
-    """Refus d'un chèque déjà préenregistré ; reglement : saisi directement à l'encaissement d'une commission."""
-    texte = f"Le chèque {numero} ({banque}) est déjà préenregistré : {compagnie}, reçu le {jour:%d/%m/%Y}, "
-    if solde <= 0:
-        return texte + "débité en entier."
-    return texte + f"solde {francs_texte(solde)} F." + (" Choisissez-le dans la liste des chèques." if reglement else "")
+def message_preenregistre(numero, banque, compagnie, jour, solde):
+    """Refus d'un chèque déjà préenregistré."""
+    return (f"Le chèque {numero} ({banque}) est déjà préenregistré : {compagnie}, reçu le {jour:%d/%m/%Y}, "
+            + ("débité en entier." if solde <= 0 else f"solde {francs_texte(solde)} F."))
 
 
 # ------------------------------------------------------------------ lecture
@@ -186,7 +186,7 @@ def controler_unique(cle, exclure=None, confirme=False, reglement=False):
         deja = autres.filter(banque_id=id_banque).first()
         if deja:
             raise ErreurFinance(message_preenregistre(deja.numero, deja.banque.libelle, deja.compagnie.RaisonSociale,
-                                                      deja.date_reception, _solde(deja), reglement))
+                                                      deja.date_reception, _solde(deja)))
     regle = _reglement_deja_saisi(cle)
     if regle:
         raise ErreurFinance(message_deja_saisi(regle, conseil=reglement))
@@ -199,6 +199,25 @@ def controler_unique(cle, exclure=None, confirme=False, reglement=False):
     regle = _reglement_deja_saisi(cle, autre_banque=True)
     if regle:
         raise AConfirmer(message_deja_saisi(regle, conseil=False))
+
+
+def cheque_reconnu(cle):
+    """Chèque préenregistré (non annulé) de ce n° et de cette banque, saisi directement à l'encaissement : id, ou None."""
+    if not cle or cle[0] != "CHQ":
+        return None
+    trouve = _cheques(cle_numero=cle[1], banque_id=cle[2], annule=False).first()
+    return trouve.id if trouve else None
+
+
+def reconnaitre(numero):
+    """N° de chèque en cours de saisie : chèques préenregistrés qui le portent, toutes banques et compagnies confondues ; à
+    défaut, message du règlement de commission déjà encaissé avec ce n°."""
+    cle = cle_reglement("CHQ", numero)
+    if not cle:
+        return {"Cheques": [], "DejaEncaisse": ""}
+    trouves = [_cheque_json(c) for c in _cheques(cle_numero=cle[1], annule=False)]
+    regle = None if trouves else _reglement_deja_saisi(cle) or _reglement_deja_saisi(cle, autre_banque=True)
+    return {"Cheques": trouves, "DejaEncaisse": message_deja_saisi(regle, conseil=False) if regle else ""}
 
 
 def cheque_a_debiter(id_cheque, montant, date_paiement, reclamation=None):
@@ -257,10 +276,13 @@ def _motif(request):
 @permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
 def cheques(request):
     """GET /api/finance/commissions/cheques/?compagnie=&disponibles=1 : chèques préenregistrés (disponibles : solde restant).
+    GET ?numero= : chèque reconnu à la saisie de son n° (reconnaitre).
     POST : { IdCompagnie, IdBanque, Numero, Montant, DateCheque, DateReception, Notes, Confirme }."""
     from commissions.models import ChequeCommission
 
     if request.method == "GET":
+        if request.query_params.get("numero"):
+            return Response(reconnaitre(request.query_params["numero"][:50]))
         try:
             id_compagnie = _entier(request.query_params.get("compagnie"), "Compagnie", obligatoire=False)
         except ErreurFinance as erreur:

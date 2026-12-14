@@ -1508,12 +1508,13 @@ def _instrument_saisi(donnees):
 
 def enregistrer_reglement(donnees, utilisateur, id_reclamation=None, id_cheque=None):
     """Règlement de l'assureur imputé sur les quittances réclamées de la compagnie. Deux origines :
-    - règlement saisi (mode, référence, banque, montant) : jamais encaissé ni préenregistré, somme des affaires = montant ;
+    - règlement saisi (mode, référence, banque, montant) : jamais encaissé, somme des affaires = montant ; un chèque
+      préenregistré saisi par son n° et sa banque est reconnu et débité de ce montant ;
     - chèque préenregistré (IdCheque) : n°, banque et compagnie du chèque, montant débité = somme des affaires, au plus son
       solde (production/cheques_commission.py)."""
     from commissions.models import DetailPaiementCommission, PaiementCommission, ReclamationCommission
     from production.models import DetailReversement, Quittance
-    from .cheques_commission import cheque_a_debiter, controler_unique
+    from .cheques_commission import cheque_a_debiter, cheque_reconnu, controler_unique
 
     date_paiement = _date(donnees.get("DatePaiement") or date.today(), "Date du règlement")
     affaires = donnees.get("Affaires")
@@ -1534,11 +1535,14 @@ def enregistrer_reglement(donnees, utilisateur, id_reclamation=None, id_cheque=N
         if id_cheque:
             affaires = affaires or []
             montant = sum((_montant(a.get("Montant"), "Montant réglé").quantize(CENTIME) for a in affaires), ZERO)
+        else:
+            cle = cle_reglement(mode, reference_paiement, banque.pk if banque else None)
+            id_cheque = cheque_reconnu(cle)
+            if not id_cheque:
+                controler_unique(cle, confirme=bool(donnees.get("Confirme")), reglement=True)
+        if id_cheque:
             cheque = cheque_a_debiter(id_cheque, montant, date_paiement, objet)
             mode, reference_paiement, banque = "CHQ", cheque.numero, cheque.banque
-        else:
-            controler_unique(cle_reglement(mode, reference_paiement, banque.pk if banque else None),
-                             confirme=bool(donnees.get("Confirme")), reglement=True)
         compagnie = cheque.compagnie if cheque else objet.compagnie
         if affaires is None:
             disponibles = [l for l in _commissions(id_reclamation=objet.id) if l["Reste"] > 0]
@@ -1586,7 +1590,8 @@ def encaisser_commission(request, id_reclamation):
       Affaires: [{ IdDetailReversement, Montant }] } ; les affaires sont des quittances réclamées de la compagnie, sur ce
     bordereau ou sur d'autres, et leur somme est égale au montant du règlement. Sans Affaires, le montant est imputé sur
     les lignes du bordereau, dans l'ordre. Un même chèque (n° et banque) ou une même référence ne s'encaisse qu'une fois.
-    Chèque préenregistré : { IdCheque, DatePaiement, Notes, Affaires }, débité de la somme des affaires."""
+    Chèque préenregistré : { IdCheque, DatePaiement, Notes, Affaires }, débité de la somme des affaires ; saisi par son n° et
+    sa banque, il est reconnu et débité de même."""
     from commissions.models import ReclamationCommission
 
     try:

@@ -14,6 +14,7 @@ import {
   Check,
   Plus,
   Trash2,
+  Undo2,
   Edit3,
   AlertTriangle,
   Calculator,
@@ -134,6 +135,21 @@ const empreinteLigne = (a) => JSON.stringify([
   Number(a.PrimeNette) || 0,
   Number(a.Accessoire) || 0,
 ]);
+// Le nom n'entre pas dans le tarif : le corriger ne recalcule pas la ligne (production/ia_identite.py)
+const sansNom = (empreinte) => {
+  if (!empreinte) return empreinte;
+  const valeurs = JSON.parse(empreinte);
+  valeurs.splice(1, 2);
+  return JSON.stringify(valeurs);
+};
+const memeNom = (a, b) => ['Nom', 'Prenoms'].every((c) => (a?.[c] || '').trim().toUpperCase() === (b?.[c] || '').trim().toUpperCase());
+// Nom corrigé d'un assuré enregistré : fiche = nom porté par sa fiche client
+const ficheDe = (a) => {
+  if (a.fiche || !a.origine) return a.fiche || null;
+  const [idAssure, Nom, Prenoms] = JSON.parse(a.origine); // brouillon antérieur au 2026-12-14
+  return idAssure === Number(a.IdAssure) ? { Nom, Prenoms } : null;
+};
+const nomModifie = (a) => Boolean(a.IdDevisDetail && a.IdAssure && ficheDe(a) && !memeNom(a, ficheDe(a)));
 const empreinteAyants = (liste) => JSON.stringify((liste || []).map((d) => [
   Number(d.IdQualiteAyantDroit) || 0,
   (d.Nom || '').trim().toUpperCase(),
@@ -264,9 +280,13 @@ export const NewIaQuotePage = () => {
   }, [createdQuote]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const [assures, setAssures] = useState([]);
+  // Assurés enregistrés retirés à l'écran : effacés du devis à l'enregistrement, remis d'un clic d'ici là
+  const [retires, setRetires] = useState([]);
+  const editeurRef = useRef(null);
+  const [rechercheListe, setRechercheListe] = useState('');
   const [assureEnCours, setAssureEnCours] = useState(assureVide);
   const [cleEnEdition, setCleEnEdition] = useState(null);
-  const [modeAssure, setModeAssure] = useState('nouveau'); // 'nouveau' (saisi par son nom) | 'existant' (fiche client)
+  const [modeAssure, setModeAssure] = useState('nouveau'); // 'nouveau' (saisi par son nom) | 'existant' (fiche client) | 'correction' (assuré du devis)
   const [rechercheAssure, setRechercheAssure] = useState('');
   const [listeAssureOuverte, setListeAssureOuverte] = useState(false);
   const [ayantEnCours, setAyantEnCours] = useState({ IdQualiteAyantDroit: 1, Nom: '', Prenoms: '', Part: '' });
@@ -289,6 +309,7 @@ export const NewIaQuotePage = () => {
     souscripteurId: [souscripteurId, setSouscripteurId],
     rechercheSouscripteur: [rechercheSouscripteur, setRechercheSouscripteur],
     assures: [assures, setAssures],
+    retires: [retires, setRetires],
     assureEnCours: [assureEnCours, setAssureEnCours],
     cleEnEdition: [cleEnEdition, setCleEnEdition],
     modeAssure: [modeAssure, setModeAssure],
@@ -360,7 +381,22 @@ export const NewIaQuotePage = () => {
     dateExpiration, Number(reduction) || 0, numeroPoliceCompagnie || '', numeroPoliceConnexe || '', Number(souscripteurId),
   ]);
   const enteteModifiee = Boolean(enteteOrigine) && enteteOrigine !== enteteActuelle;
-  const ligneAChanger = (a) => !a.IdDevisDetail || enteteModifiee || empreinteLigne(a) !== a.origine;
+  const ligneAChanger = (a) => !a.IdDevisDetail || enteteModifiee || sansNom(empreinteLigne(a)) !== sansNom(a.origine);
+  // Offre de la ligne (un fichier peut en mêler deux), tant que celle du devis n'est pas changée
+  const offreLigne = (a) => {
+    const offreDevis = enteteOrigine ? Number(JSON.parse(enteteOrigine)[2]) : 0;
+    return a.IdDevisDetail && a.IdOffre && offreDevis === Number(idOffre) ? a.IdOffre : Number(idOffre);
+  };
+  // Montants exacts du fichier importé ou du contrat renouvelé : gardés par le serveur (ia_montants_imposes.py) tant que les capitaux, l'offre
+  // et la prime saisie de l'assuré ne changent pas
+  const montantsGardes = (a) => {
+    const g = a.MontantsGardes;
+    const tient = g && offreLigne(a) === a.IdOffre && Number(a.CapitalDeces) === g.capitalDeces && Number(a.CapitalIpp) === g.capitalIpp
+      && (!(Number(a.PrimeNette) > 0) || Math.round(Number(a.PrimeNette)) === Math.round(g.primeNette));
+    return tient ? g : null;
+  };
+  const devisModifie = retires.length > 0 || assures.some((a) => !a.IdDevisDetail || nomModifie(a) || empreinteLigne(a) !== a.origine
+    || empreinteAyants(a.AyantsDroit) !== (a.ayantsOrigine || '[]'));
 
   // -------------------------------------------------------------
   // CHARGEMENT DES RÉFÉRENTIELS
@@ -581,6 +617,15 @@ export const NewIaQuotePage = () => {
             Accessoire: primesSaisies ? Math.round(Number(l.accessoire) || 0) : 0,
             AyantsDroit: ayants,
             ayantsOrigine: empreinteAyants(ayants),
+            fiche: { Nom: l.nom || '', Prenoms: l.prenoms || '' },
+            IdOffre: Number(l.id_offre) || 0,
+            MontantsGardes: l.montants_gardes ? {
+              primeNette: Number(l.montants_gardes.prime_nette) || 0,
+              accessoire: Number(l.montants_gardes.accessoire) || 0,
+              primeTtc: Number(l.montants_gardes.prime_ttc) || 0,
+              capitalDeces: Math.round(Number(l.capital_deces) || 0),
+              capitalIpp: Math.round(Number(l.capital_infirmite) || 0),
+            } : null,
             prime: {
               primeNette: Math.round(Number(l.prime_nette) || 0),
               taxe: Math.round(Number(l.taxe) || 0),
@@ -594,6 +639,7 @@ export const NewIaQuotePage = () => {
         }));
         if (!actif) return;
         setAssures(chargees);
+        setRetires([]);
         // Rien à ressaisir : directement aux personnes à incorporer
         if (devisIncorporation) setStep(2);
         setAvertissementReprise(chargees.length === 0 && Number(raw.primettc) > 0
@@ -615,7 +661,7 @@ export const NewIaQuotePage = () => {
   // -------------------------------------------------------------
   const calculerPrime = (a) => iaApi.calculerPrimes({
     idCompagnie: compagnieId,
-    idOffre,
+    idOffre: offreLigne(a),
     capitalDeces: a.CapitalDeces,
     capitalIpp: a.CapitalIpp,
     fraisTraitement: a.FraisTraitement,
@@ -630,7 +676,7 @@ export const NewIaQuotePage = () => {
 
   // Récapitulatif : lignes à recalculer mises à jour (les lignes inchangées gardent leurs primes enregistrées)
   const rafraichirPrimes = async () => {
-    const aCalculer = assures.filter((a) => ligneAChanger(a) || !a.prime);
+    const aCalculer = assures.filter((a) => (ligneAChanger(a) && !montantsGardes(a)) || !a.prime);
     if (!aCalculer.length || !idOffre) return;
     setCalculEnCours(true);
     try {
@@ -658,7 +704,9 @@ export const NewIaQuotePage = () => {
   useEffect(() => {
     setAccessoireGroupe(null);
     if (!flotte || primesToutesSaisies || estMinene || step !== 3 || !idOffre || !assures.length || assures.some((a) => !a.prime)) return undefined;
-    const primes = assures.map((a) => Math.round(Number(a.prime.primeNette) || 0));
+    // Les assurés aux montants gardés ont leur propre accessoire
+    const primes = assures.filter((a) => !montantsGardes(a)).map((a) => Math.round(Number(a.prime.primeNette) || 0));
+    if (!primes.length) { setAccessoireGroupe({ accessoire: 0, taxeAccessoire: 0 }); return undefined; }
     let actif = true;
     const minuterie = setTimeout(async () => {
       try {
@@ -683,7 +731,7 @@ export const NewIaQuotePage = () => {
       }
     }, 300);
     return () => { actif = false; clearTimeout(minuterie); };
-  }, [flotte, primesToutesSaisies, estMinene, step, idOffre, idTarif, compagnieId, dateEffet, assures]);
+  }, [flotte, primesToutesSaisies, estMinene, step, idOffre, idTarif, compagnieId, dateEffet, assures]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const totaux = useMemo(() => {
     if (primesToutesSaisies) {
@@ -691,6 +739,17 @@ export const NewIaQuotePage = () => {
       const accessoire = assures.reduce((s, a) => s + (Number(a.Accessoire) || 0), 0);
       const taxe = assures.reduce((s, a) => s + taxeImposee(a.PrimeNette, a.Accessoire, tauxTaxe), 0);
       return { primeNette, taxe, accessoire, primeTtc: arrondirMontant(primeNette + accessoire + taxe, 2) };
+    }
+    const gardes = assures.map(montantsGardes).filter(Boolean);
+    const autres = assures.filter((a) => !montantsGardes(a));
+    if (gardes.length && (!autres.length || (flotte && accessoireGroupe))) {
+      const somme = (liste, cle) => liste.reduce((s, x) => s + (Number(x?.[cle]) || 0), 0);
+      const primesAutres = autres.map((a) => a.prime);
+      const primeNette = somme(gardes, 'primeNette') + somme(primesAutres, 'primeNette');
+      const accessoire = somme(gardes, 'accessoire') + (autres.length ? Math.round(accessoireGroupe.accessoire) : 0);
+      const primeTtc = somme(gardes, 'primeTtc') + (autres.length
+        ? somme(primesAutres, 'primeNette') + somme(primesAutres, 'taxe') + Math.round(accessoireGroupe.accessoire) + Math.round(accessoireGroupe.taxeAccessoire) : 0);
+      return { primeNette, accessoire, primeTtc, taxe: primeTtc - primeNette - accessoire };
     }
     const primeNette = assures.reduce((s, a) => s + (a.prime?.primeNette || 0), 0);
     const taxeLignes = assures.reduce((s, a) => s + (a.prime?.taxe || 0), 0);
@@ -704,7 +763,7 @@ export const NewIaQuotePage = () => {
     if (!calcule) return { primeNette, taxe: taxeLignes, accessoire: null, primeTtc: null };
     const taxe = taxeLignes + (calcule.taxeAccessoire || 0);
     return { primeNette, taxe, accessoire: calcule.accessoire, primeTtc: arrondirMontant(primeNette + taxe + calcule.accessoire, 2) };
-  }, [assures, flotte, primesToutesSaisies, tauxTaxe, accessoireGroupe]);
+  }, [assures, flotte, primesToutesSaisies, tauxTaxe, accessoireGroupe, idOffre, enteteOrigine]); // eslint-disable-line react-hooks/exhaustive-deps
   // Garanties d'un assuré : celles du calcul en cours (offregarantieia), sinon celles enregistrées
   const garantiesAssure = (a) => {
     if (a.prime?.garanties?.length && !a.prime.enregistree) {
@@ -728,9 +787,9 @@ export const NewIaQuotePage = () => {
       taxe: g.taxe,
     }));
   };
-  const rienAModifier = Boolean(idDevisEdite) && !enteteModifiee
+  const rienAModifier = Boolean(idDevisEdite) && !enteteModifiee && !retires.length
     && (termeOrigine === null || Number(termeId) === termeOrigine)
-    && assures.every((a) => a.IdDevisDetail && empreinteLigne(a) === a.origine);
+    && assures.every((a) => a.IdDevisDetail && sansNom(empreinteLigne(a)) === sansNom(a.origine));
 
   // -------------------------------------------------------------
   // ÉDITION D'UN ASSURÉ
@@ -754,6 +813,7 @@ export const NewIaQuotePage = () => {
       IdAssure: Number(c.id),
       Nom: c.nom || c.Nom || c.nomcomplet || '',
       Prenoms: c.prenom || c.Prenoms || '',
+      fiche: { Nom: c.nom || c.Nom || c.nomcomplet || '', Prenoms: c.prenom || c.Prenoms || '' },
       DateNaissance: p.DateNaissance || jour(brut.DateNaissance),
       AdresseGeographique: p.AdresseGeographique || brut.Adresse2 || '',
       // Téléphone de la fiche client (affiché, non modifié par le devis)
@@ -777,14 +837,21 @@ export const NewIaQuotePage = () => {
   const editerAssure = (a) => {
     setAssureEnCours({ ...a, AyantsDroit: [...a.AyantsDroit] });
     setCleEnEdition(a.cle);
-    setModeAssure(a.IdAssure ? 'existant' : 'nouveau');
+    // Assuré déjà au devis (import, devis rouvert) : son nom se corrige ; les deux autres modes remplacent la personne
+    if (a.IdDevisDetail && a.IdAssure) setModeAssure('correction');
+    else setModeAssure(a.IdAssure ? 'existant' : 'nouveau');
     setRechercheAssure(`${a.Nom} ${a.Prenoms}`.trim());
-    window.scrollTo({ top: 300, behavior: 'smooth' });
+    editeurRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   };
 
-  const retirerAssure = (cle) => {
-    setAssures((prev) => prev.filter((a) => a.cle !== cle));
-    if (cleEnEdition === cle) reinitialiserEditeur();
+  const retirerAssure = (a) => {
+    setAssures((prev) => prev.filter((x) => x.cle !== a.cle));
+    if (a.IdDevisDetail) setRetires((prev) => [...prev, a]);
+    if (cleEnEdition === a.cle) reinitialiserEditeur();
+  };
+  const remettreAssure = (a) => {
+    setRetires((prev) => prev.filter((x) => x.cle !== a.cle));
+    setAssures((prev) => [...prev, a].sort((x, y) => (x.IdDevisDetail || Infinity) - (y.IdDevisDetail || Infinity)));
   };
 
   const ajouterAyant = () => {
@@ -806,7 +873,7 @@ export const NewIaQuotePage = () => {
   const validerAssure = async () => {
     const a = assureEnCours;
     if (modeAssure === 'existant' && !a.IdAssure) { toastError('Choisissez le client assuré.'); return; }
-    if (modeAssure === 'nouveau' && !a.Nom.trim()) { toastError('Saisissez le nom de l\'assuré.'); return; }
+    if (modeAssure !== 'existant' && !a.Nom.trim()) { toastError('Saisissez le nom de l\'assuré.'); return; }
     if (!a.DateNaissance) { toastError('Saisissez la date de naissance de l\'assuré.'); return; }
     if (!(Number(a.CapitalDeces) > 0 || Number(a.CapitalIpp) > 0 || Number(a.FraisTraitement) > 0)) {
       toastError('Saisissez au moins un capital (décès, infirmité ou frais de traitement).');
@@ -820,6 +887,10 @@ export const NewIaQuotePage = () => {
       toastError('Assuré existant : ce client figure déjà parmi les assurés du devis.');
       return;
     }
+    if (assures.some((x) => x.cle !== cleEnEdition && memeNom(x, a) && x.DateNaissance === a.DateNaissance)) {
+      toastError('Une personne de même nom et de même date de naissance figure déjà parmi les assurés du devis.');
+      return;
+    }
     if (personnalise && Number(a.Accessoire) > 0 && !(Number(a.PrimeNette) > 0)) {
       toastError('Saisissez la prime nette : l\'accessoire seul ne peut pas être imposé.');
       return;
@@ -827,7 +898,7 @@ export const NewIaQuotePage = () => {
     const assure = {
       ...a,
       ...(estMinene ? capitauxMinene() : {}),
-      IdAssure: modeAssure === 'existant' ? a.IdAssure : 0,
+      IdAssure: modeAssure === 'nouveau' ? 0 : a.IdAssure,
       Nom: a.Nom.trim().toUpperCase(),
       Prenoms: a.Prenoms.trim().toUpperCase(),
       PrimeNette: personnalise ? Number(a.PrimeNette) || 0 : 0,
@@ -835,9 +906,9 @@ export const NewIaQuotePage = () => {
     };
     if (modeAssure === 'nouveau' && a.IdAssure) assure.ayantsOrigine = '[]';
     // Ligne enregistrée et inchangée : le serveur n'y touchera pas, sa prime enregistrée reste affichée
-    if (assure.IdDevisDetail && !ligneAChanger(assure) && a.prime?.enregistree) {
+    if (assure.IdDevisDetail && a.prime?.enregistree && (!ligneAChanger(assure) || montantsGardes(assure))) {
       setAssures((prev) => prev.map((x) => (x.cle === cleEnEdition ? assure : x)));
-      success('Assuré modifié.');
+      success('Assuré modifié : enregistrez le devis.');
       reinitialiserEditeur();
       return;
     }
@@ -913,6 +984,8 @@ export const NewIaQuotePage = () => {
         FraisTraitement: Number(a.FraisTraitement) || 0,
         PrimeNette: personnalise ? Number(a.PrimeNette) || 0 : 0,
         Accessoire: personnalise ? Number(a.Accessoire) || 0 : 0,
+        IdOffre: offreLigne(a),
+        NomModifie: nomModifie(a),
         Recalculer: ligneAChanger(a),
         AyantsDroitModifies: empreinteAyants(a.AyantsDroit) !== (a.ayantsOrigine || '[]'),
         AyantsDroit: a.AyantsDroit.map((d) => ({
@@ -1047,7 +1120,7 @@ export const NewIaQuotePage = () => {
 
   // Import d'une liste d'assurés (fichier Excel aux formats d'URANUS) dans le devis groupe : le
   // serveur crée le devis s'il n'existe pas, ses totaux sont recalculés, puis il est rouvert
-  const assuresNonEnregistres = assures.some((a) => !a.IdDevisDetail || empreinteLigne(a) !== a.origine) || enteteModifiee;
+  const assuresNonEnregistres = enteteModifiee || retires.length > 0 || assures.some((a) => !a.IdDevisDetail || empreinteLigne(a) !== a.origine);
   const handleImportAssures = async () => {
     if (!fichierImport) { toastError('Choisissez le fichier Excel des assurés.'); return; }
     if (!souscripteurId) { toastError('Choisissez d\'abord le souscripteur.'); return; }
@@ -1135,6 +1208,7 @@ export const NewIaQuotePage = () => {
     const t = (texte || '').toLowerCase();
     return clients.filter((c) => (c.nomcomplet || '').toLowerCase().includes(t)).slice(0, 40);
   };
+  const assuresAffiches = assures.filter((a) => `${a.Nom} ${a.Prenoms}`.toLowerCase().includes(rechercheListe.trim().toLowerCase()));
   const totalParts = assureEnCours.AyantsDroit.reduce((s, d) => s + (Number(d.Part) || 0), 0);
   const listeDeroulante = {
     position: 'absolute', top: '100%', left: 0, right: 0, zIndex: 50, background: 'var(--bg-surface-elevated)',
@@ -1435,10 +1509,10 @@ export const NewIaQuotePage = () => {
             </div>
           </div>
 
-          <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
+          <div ref={editeurRef} className="glass-panel" style={{ padding: '2rem', borderRadius: '12px', scrollMarginTop: '5rem' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
               <h3 style={{ ...titreSection, margin: 0 }}>{cleEnEdition ? 'Modifier l\'assuré' : 'Ajouter un assuré'}</h3>
-              <div style={{ display: 'flex', gap: '0.5rem' }}>
+              <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
                 {[{ v: 'nouveau', l: 'Nouvel assuré (saisi par son nom)' }, { v: 'existant', l: 'Client existant' }].map((m) => (
                   <button
                     key={m.v}
@@ -1447,7 +1521,7 @@ export const NewIaQuotePage = () => {
                     style={{ fontSize: '0.8rem', padding: '0.35rem 0.75rem', background: modeAssure === m.v ? '#7c3aed' : undefined }}
                     onClick={() => {
                       setModeAssure(m.v);
-                      setAssureEnCours((p) => ({ ...p, IdAssure: 0, AyantsDroit: m.v === 'nouveau' ? [] : p.AyantsDroit, ayantsOrigine: '[]' }));
+                      setAssureEnCours((p) => ({ ...p, IdAssure: 0, fiche: null, AyantsDroit: m.v === 'nouveau' ? [] : p.AyantsDroit, ayantsOrigine: '[]' }));
                       setRechercheAssure('');
                     }}
                   >
@@ -1530,8 +1604,8 @@ export const NewIaQuotePage = () => {
                   placeholder="+225"
                   value={assureEnCours.Telephone}
                   onChange={(e) => setAssureEnCours((p) => ({ ...p, Telephone: e.target.value }))}
-                  readOnly={modeAssure === 'existant'}
-                  title={modeAssure === 'existant' ? 'Téléphone de la fiche client (modifiable depuis la fiche)' : 'Enregistré sur la fiche du nouvel assuré'}
+                  readOnly={modeAssure !== 'nouveau'}
+                  title={modeAssure !== 'nouveau' ? 'Téléphone de la fiche client (modifiable depuis la fiche)' : 'Enregistré sur la fiche du nouvel assuré'}
                 />
               </div>
               <div className="form-group">
@@ -1657,7 +1731,13 @@ export const NewIaQuotePage = () => {
 
           {/* Liste des assurés du devis */}
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
-            <h3 style={titreSection}>Assurés du devis ({assures.length})</h3>
+            <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
+              <h3 style={{ ...titreSection, margin: 0 }}>Assurés du devis ({assures.length})</h3>
+              {assures.length > 10 && (
+                <input type="search" className="form-control" style={{ maxWidth: '280px' }} placeholder="Rechercher un assuré" aria-label="Rechercher un assuré du devis"
+                  value={rechercheListe} onChange={(e) => setRechercheListe(e.target.value)} />
+              )}
+            </div>
             <div style={{ overflowX: 'auto' }}>
               <table className="table" style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.85rem' }}>
                 <thead>
@@ -1677,11 +1757,12 @@ export const NewIaQuotePage = () => {
                   {assures.length === 0 && (
                     <tr><td colSpan={9} style={{ padding: '1rem', textAlign: 'center', color: 'var(--text-muted)' }}>Aucun assuré pour l'instant.</td></tr>
                   )}
-                  {assures.map((a) => (
+                  {assuresAffiches.map((a) => (
                     <tr key={a.cle} style={{ borderBottom: '1px solid var(--border-subtle)', background: cleEnEdition === a.cle ? 'rgba(139, 92, 246, 0.08)' : undefined }}>
                       <td style={{ padding: '0.6rem', fontWeight: 600 }}>
                         {a.Nom} {a.Prenoms}
                         {!a.IdAssure && <span style={{ marginLeft: '0.4rem', fontSize: '0.7rem', color: 'var(--accent-purple)' }}>(nouvelle fiche)</span>}
+                        {nomModifie(a) && <span style={{ display: 'block', fontSize: '0.74rem', fontWeight: 500, color: 'var(--text-muted)', textDecoration: 'line-through' }}>{ficheDe(a).Nom} {ficheDe(a).Prenoms}</span>}
                         {alertesNsia(a).length > 0 && (
                           <span title={alertesNsia(a).join('\n')} style={{ marginLeft: '0.4rem', color: 'var(--accent-amber)', verticalAlign: 'middle' }}>
                             <AlertTriangle size={14} />
@@ -1699,19 +1780,42 @@ export const NewIaQuotePage = () => {
                       </td>
                       <td style={{ padding: '0.6rem', textAlign: 'center' }}>
                         <div style={{ display: 'flex', gap: '0.4rem', justifyContent: 'center' }}>
-                          <button type="button" className="btn btn-secondary" title="Modifier" style={{ padding: '0.35rem 0.5rem' }} onClick={() => editerAssure(a)}>
+                          <button type="button" className="btn btn-secondary" title="Modifier" aria-label={`Modifier ${a.Nom} ${a.Prenoms}`} style={{ padding: '0.35rem 0.5rem' }} onClick={() => editerAssure(a)}>
                             <Edit3 size={14} />
                           </button>
-                          <button type="button" className="btn btn-secondary" title="Retirer du devis" style={{ padding: '0.35rem 0.5rem', color: '#ef4444' }} onClick={() => retirerAssure(a.cle)}>
+                          <button type="button" className="btn btn-secondary" title="Retirer du devis" aria-label={`Retirer ${a.Nom} ${a.Prenoms}`} style={{ padding: '0.35rem 0.5rem', color: '#ef4444' }} onClick={() => retirerAssure(a)}>
                             <Trash2 size={14} />
                           </button>
                         </div>
                       </td>
                     </tr>
                   ))}
+                  {assures.length > 0 && !assuresAffiches.length && (
+                    <tr><td colSpan={9} style={{ padding: '1rem', textAlign: 'center', color: 'var(--text-muted)' }}>Aucun assuré trouvé.</td></tr>
+                  )}
                 </tbody>
               </table>
             </div>
+            {retires.length > 0 && (
+              <div className="ia-retires" role="status">
+                <strong>Retirés ({retires.length})</strong>
+                {retires.map((a) => (
+                  <span key={a.cle}>
+                    {a.Nom} {a.Prenoms}
+                    <button type="button" onClick={() => remettreAssure(a)} aria-label={`Remettre ${a.Nom} ${a.Prenoms}`}><Undo2 size={13} aria-hidden="true" /> Remettre</button>
+                  </span>
+                ))}
+              </div>
+            )}
+            {Boolean(idDevisEdite) && devisModifie && (
+              <div style={{ marginTop: '1rem', display: 'flex', justifyContent: 'flex-end' }}>
+                <button type="button" className="btn btn-primary" onClick={handleSave} disabled={isSubmitting || isLoadingEdit || Boolean(cleEnEdition) || !assures.length}
+                  title={cleEnEdition ? "Terminez d'abord la modification de l'assuré" : undefined}
+                  style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#7c3aed' }}>
+                  <Save size={16} /> {isSubmitting ? 'Enregistrement…' : 'Enregistrer le devis'}
+                </button>
+              </div>
+            )}
             {flotte && (
               <div style={{ marginTop: '1.25rem', padding: '1rem', borderRadius: '8px', border: '1px solid var(--border-subtle)', background: 'var(--bg-surface-elevated)' }}>
                 <h4 style={{ fontSize: '0.9rem', color: 'var(--text-primary)', fontWeight: 700, margin: '0 0 0.75rem' }}>Importer une liste d'assurés (Excel)</h4>
@@ -1812,7 +1916,7 @@ export const NewIaQuotePage = () => {
                       <td style={{ padding: '0.6rem', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{a.prime ? fcfa(a.prime.primeNette) : '-'}</td>
                       <td style={{ padding: '0.6rem', textAlign: 'right', fontFamily: 'var(--font-mono)' }}>{a.prime ? fcfa(a.prime.taxe) : '-'}</td>
                       <td style={{ padding: '0.6rem', color: 'var(--text-muted)' }}>
-                        {!idDevisEdite ? 'Nouveau' : !a.IdDevisDetail ? 'Ajouté' : ligneAChanger(a) ? 'Recalculé' : 'Inchangé (prime enregistrée)'}
+                        {!idDevisEdite ? 'Nouveau' : !a.IdDevisDetail ? 'Ajouté' : ligneAChanger(a) && !montantsGardes(a) ? 'Recalculé' : nomModifie(a) ? 'Nom corrigé' : 'Inchangé (prime enregistrée)'}
                       </td>
                     </tr>
                     {ouvert && (

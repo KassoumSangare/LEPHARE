@@ -4,7 +4,7 @@ from decimal import Decimal as D
 
 from django.test import SimpleTestCase
 
-from .ia_montants_imposes import decomposer, repartir
+from .ia_montants_imposes import decomposer, realigner, repartir
 
 
 class DecompositionDesPrimesDuFichier(SimpleTestCase):
@@ -46,3 +46,31 @@ class Repartition(SimpleTestCase):
     def test_centimes(self):
         parts = repartir(D("309301.03"), [1, 1], D("0.01"))
         self.assertEqual(sum(parts), D("309301.03"))
+
+
+class RealignerTests(SimpleTestCase):
+    """Prime du devis imposée après l'import ou le renouvellement (2026-12-14) : les montants gardés suivent la prime actuelle."""
+
+    def montants(self, source="RENOUVELLEMENT", ttc="6000"):
+        return {m: {"PrimeNette": D("4240"), "Accessoire": D("1000"), "PrimeTtc": D(ttc), "CapitalDeces": D("2000000"),
+                    "CapitalInfirmite": D("2000000"), "IdOffre": 154, "Source": source} for m in ("A", "B", "C")}
+
+    def test_sans_ecart_montants_inchanges(self):
+        gardes = self.montants()
+        self.assertIs(realigner(gardes, [("A", 4240), ("B", 4240), ("C", 4240)], (12720, 3000, 18000)), gardes)
+
+    def test_fichier_en_centimes_garde_malgre_l_arrondi_a_5_francs(self):
+        gardes = self.montants("FICHIER", "6000.50")
+        self.assertIs(realigner(gardes, [("A", 4240), ("B", 4240), ("C", 4240)], (12720, 3000, 18005)), gardes)
+
+    def test_prime_imposee_ensuite_repartie_sur_les_assures(self):
+        refaits = realigner(self.montants(), [("A", 4000), ("B", 4000), ("C", 2000)], (10000, 2000, 13741))
+        self.assertEqual([refaits[m]["PrimeNette"] for m in "ABC"], [4000, 4000, 2000])
+        self.assertEqual(sum(refaits[m]["Accessoire"] for m in "ABC"), 2000)
+        self.assertEqual(sum(refaits[m]["PrimeTtc"] for m in "ABC"), 13741)
+        self.assertEqual(refaits["A"]["IdOffre"], 154)
+
+    def test_assure_sans_montant_garde_ou_lignes_incoherentes(self):
+        gardes = self.montants()
+        self.assertIs(realigner(gardes, [("A", 4240), ("Z", 4240)], (8480, 2000, 9000)), gardes)
+        self.assertIs(realigner(gardes, [("A", 4240), ("B", 4240), ("C", 4240)], (20000, 3000, 26000)), gardes)

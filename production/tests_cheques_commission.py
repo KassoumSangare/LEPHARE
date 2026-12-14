@@ -59,9 +59,7 @@ class DoublonTests(SimpleTestCase):
     def test_messages(self):
         base = "Le chèque 1974814 (SGBCI) est déjà préenregistré : NSIA, reçu le 01/12/2026, "
         self.assertEqual(message_preenregistre("1974814", "SGBCI", "NSIA", date(2026, 12, 1), D("300000")), base + "solde 300 000 F.")
-        self.assertEqual(message_preenregistre("1974814", "SGBCI", "NSIA", date(2026, 12, 1), D("300000"), reglement=True),
-                         base + "solde 300 000 F. Choisissez-le dans la liste des chèques.")
-        self.assertEqual(message_preenregistre("1974814", "SGBCI", "NSIA", date(2026, 12, 1), D("0"), reglement=True), base + "débité en entier.")
+        self.assertEqual(message_preenregistre("1974814", "SGBCI", "NSIA", date(2026, 12, 1), D("0")), base + "débité en entier.")
         self.assertTrue(message_deja_saisi({"mode_paiement": "CHQ", "reference_paiement": "1", "banque": "SGBCI", "reference": "B3",
                                             "date_paiement": date(2026, 12, 3), "reclamation": "RC-1"}, conseil=False).endswith("bordereau RC-1."))
 

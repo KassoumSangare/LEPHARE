@@ -20,7 +20,8 @@ import { imprimerCourrierReclamation, imprimerEtatRecapitulatifCommissions, impr
 import { documentsCompagnie } from '../../../utils/parametrage';
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { useActualisationAuto } from '../../../utils/useActualisationAuto';
-import { arrondi, envoyerAvecConfirmation, montantFr } from './chequesOutils';
+import { ChequeReconnu } from './ChequeReconnu';
+import { arrondi, envoyerAvecConfirmation, montantFr, useChequeReconnu } from './chequesOutils';
 
 // Commissions du cabinet (son chiffre d'affaires, pas les émissions). Après le reversement de la
 // prime entière à la compagnie, les quittances reversées sont cochées dans un bordereau
@@ -343,9 +344,8 @@ const BOUTON_GROUPE = {
 // Demande du 2026-12-10 : un même chèque ne s'encaisse qu'une fois ; quand il règle plusieurs affaires (quittances de ce bordereau
 // ou d'autres bordereaux de la compagnie), la somme des affaires cochées est égale à son montant. Le serveur le contrôle aussi
 // (views_finance.imputer_reglement) et refuse un chèque (n° et banque) ou une référence déjà encaissés.
-// Demande du 2026-12-14 : un chèque préenregistré (ChequesCommissionPage.jsx) se choisit dans la liste et se débite de la somme
-// des affaires cochées, au plus son solde ; ni n°, ni banque, ni montant à ressaisir.
-const AUTRE_CHEQUE = 'AUTRE';
+// Demandes du 2026-12-14 : un chèque préenregistré (ChequesCommissionPage.jsx) est reconnu dès que son n° est saisi, ou se choisit
+// parmi ceux de la compagnie ; il se débite de la somme des affaires cochées, au plus son solde, sans banque ni montant à ressaisir.
 const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const { success, error: toastError } = useToast();
   const [saisie, setSaisie] = useState({});
@@ -354,17 +354,27 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const [ouverts, setOuverts] = useState(new Set());
   const [envoi, setEnvoi] = useState(false);
   const [cheques, setCheques] = useState([]);
+  const [choix, setChoix] = useState(null); // IdCheque choisi dans la liste, ou entre deux chèques de même n°
+  const [autreCheque, setAutreCheque] = useState(false); // même n°, mais ce n'est pas le chèque préenregistré
+  const modeChoisi = useRef(false);
   useEffect(() => {
     if (!reclamation) return undefined;
     let annule = false;
-    setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '', IdCheque: '' });
+    setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '' });
+    setChoix(null);
+    setAutreCheque(false);
+    modeChoisi.current = false;
     setLignes(null);
     setParts(new Map());
     setOuverts(new Set([reclamation.IdReclamation]));
     setCheques([]);
-    // Chèques préenregistrés de la compagnie avec un solde
+    // Chèques préenregistrés de la compagnie avec un solde : le règlement s'ouvre sur « Chèque »
     financeApi.chequesCommission({ compagnie: reclamation.IdCompagnie, disponibles: 1 })
-      .then((r) => { if (!annule) setCheques(r.Cheques || []); })
+      .then((r) => {
+        if (annule) return;
+        setCheques(r.Cheques || []);
+        if (r.Cheques?.length && !modeChoisi.current) setSaisie((s) => (s.ReferencePaiement ? s : { ...s, Mode: 'CHQ' }));
+      })
       .catch((err) => { if (!annule) toastError(`Chèques préenregistrés indisponibles : ${messageErreurApi(err)}`); });
     // Quittances réclamées de la compagnie restant dues : ce bordereau, cochées en entier, et les autres bordereaux
     financeApi.commissions({ compagnie: reclamation.IdCompagnie, statut: 'RECLAMEES' })
@@ -383,29 +393,56 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   }, [reclamation]); // eslint-disable-line react-hooks/exhaustive-deps
   const champ = (cle) => (e) => setSaisie((s) => ({ ...s, [cle]: e.target.value }));
   const mode = MODES_REGLEMENT.find((m) => m.code === saisie.Mode) || MODES_REGLEMENT[0];
-  // Chèque préenregistré débité, choisi dans la liste ; « Autre chèque » : saisie du n°, de la banque et du montant
-  const listeCheques = mode.code === 'CHQ' && cheques.length > 0;
-  const chequeDebite = (listeCheques && cheques.find((c) => String(c.IdCheque) === saisie.IdCheque)) || null;
-  const saisieDirecte = !listeCheques || saisie.IdCheque === AUTRE_CHEQUE;
-  // Chèque choisi : montants cochés ramenés à son solde, dans l'ordre
-  const choisirCheque = (id) => {
-    setSaisie((s) => ({ ...s, IdCheque: id }));
-    const choisi = cheques.find((c) => String(c.IdCheque) === id);
-    if (!choisi) return;
+  const enCheque = mode.code === 'CHQ';
+  const numero = enCheque || mode.code === 'VIR' ? saisie.ReferencePaiement : '';
+  const reconnu = useChequeReconnu(numero);
+  // Même n° et même banque : c'est le chèque préenregistré, quoi qu'il ait été répondu
+  const memeBanque = reconnu.cheques.some((c) => String(c.IdBanque) === String(saisie.IdBanque));
+  const choisi = cheques.find((c) => c.IdCheque === choix && c.Numero === numero);
+  const trouves = choisi ? [choisi] : autreCheque && !memeBanque ? [] : reconnu.cheques;
+  const utilisables = trouves.filter((c) => c.IdCompagnie === reclamation?.IdCompagnie && c.Solde > 0);
+  const chequeDebite = (enCheque && (utilisables.length === 1 ? utilisables[0] : utilisables.find((c) => c.IdCheque === choix))) || null;
+  // Reconnu mais sans débit possible : déjà débité en entier, ou chèque d'une autre compagnie
+  const bloque = enCheque && trouves.length > 0 && !utilisables.length
+    ? trouves.find((c) => c.IdCompagnie === reclamation?.IdCompagnie) || trouves[0] : null;
+  const aChoisir = enCheque && utilisables.length > 1 && !chequeDebite;
+  const saisieDirecte = !enCheque || !trouves.length;
+  const cleSaisie = String(numero || '').replace(/[^0-9a-z]/gi, '').toUpperCase();
+  const proposes = enCheque && saisieDirecte && !autreCheque
+    ? cheques.filter((c) => c.Numero.replace(/[^0-9a-z]/gi, '').toUpperCase().includes(cleSaisie)) : [];
+  const saisirReference = (e) => {
+    const { value } = e.target;
+    setSaisie((s) => ({ ...s, ReferencePaiement: value }));
+    setChoix(null);
+    setAutreCheque(false);
+  };
+  const choisirCheque = (c) => {
+    modeChoisi.current = true;
+    setSaisie((s) => ({ ...s, Mode: 'CHQ', ReferencePaiement: c.Numero, IdBanque: '' }));
+    setChoix(c.IdCheque);
+    setAutreCheque(false);
+  };
+  const saisirAutreCheque = () => {
+    setAutreCheque(true);
+    setSaisie((s) => ({ ...s, IdBanque: '' }));
+  };
+  // Chèque débité : montants cochés ramenés à son solde, dans l'ordre
+  useEffect(() => {
+    if (!chequeDebite) return;
     setParts((p) => {
-      let disponible = choisi.Solde;
+      let disponible = chequeDebite.Solde;
       return new Map([...p].flatMap(([cle, part]) => {
         const retenu = arrondi(Math.min(Number(part) || 0, disponible));
         disponible = arrondi(disponible - retenu);
         return retenu > 0 ? [[cle, retenu]] : [];
       }));
     });
-  };
-  // Espèces, paiement mobile : la banque choisie avant le changement de mode est retirée ; chèque : le seul de la compagnie d'office
+  }, [chequeDebite?.IdCheque, lignes]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Espèces, paiement mobile : la banque choisie avant le changement de mode est retirée
   const choisirMode = (e) => {
     const suivant = MODES_REGLEMENT.find((m) => m.code === e.target.value);
+    modeChoisi.current = true;
     setSaisie((s) => ({ ...s, Mode: suivant.code, IdBanque: suivant.banque ? s.IdBanque : '' }));
-    if (suivant.code === 'CHQ' && cheques.length === 1 && !saisie.IdCheque) choisirCheque(String(cheques[0].IdCheque));
   };
 
   // Bordereaux de la compagnie : celui d'où l'encaissement est ouvert d'abord
@@ -428,7 +465,8 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const ecart = arrondi(montant - total);
   const partInvalide = (l) => parts.has(l.IdDetailReversement) && (!(Number(parts.get(l.IdDetailReversement)) > 0) || arrondi(parts.get(l.IdDetailReversement)) > arrondi(l.Reste));
   const invalides = ordre.filter(partInvalide).length;
-  const pret = montant > 0 && parts.size > 0 && (chequeDebite ? ecart >= 0 : ecart === 0) && !invalides;
+  const pret = montant > 0 && parts.size > 0 && (chequeDebite ? ecart >= 0 : ecart === 0) && !invalides
+    && (Boolean(chequeDebite) || !enCheque || !reconnu.enCours);
 
   const cocher = (l) => setParts((p) => {
     const suivant = new Map(p);
@@ -470,11 +508,10 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
     try {
       const Affaires = ordre.filter((l) => parts.has(l.IdDetailReversement))
         .map((l) => ({ IdDetailReversement: l.IdDetailReversement, Montant: arrondi(parts.get(l.IdDetailReversement)) }));
-      const { IdCheque: _choix, ...reglement } = saisie;
       const envoyer = (payload) => financeApi.encaisserCommission(reclamation.IdReclamation, payload);
       const resultat = chequeDebite
         ? await envoyer({ IdCheque: chequeDebite.IdCheque, DatePaiement: saisie.DatePaiement, Notes: saisie.Notes, Affaires })
-        : await envoyerAvecConfirmation((accord) => envoyer({ ...reglement, Affaires, ...accord }));
+        : await envoyerAvecConfirmation((accord) => envoyer({ ...saisie, Affaires, ...accord }));
       if (!resultat) return;
       success(chequeDebite
         ? `Chèque ${chequeDebite.Numero} débité de ${montantFr(total)} F sur ${pluriel(parts.size, 'affaire', 'affaires')} : solde ${montantFr(ecart)} F.`
@@ -502,16 +539,11 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
             <label className="form-label" htmlFor="rg-date">Date du règlement</label>
             <input id="rg-date" type="date" className="form-control" required min={chequeDebite?.DateReception} value={saisie.DatePaiement || ''} onChange={champ('DatePaiement')} />
           </div>
-          {listeCheques && (
-            <div className="form-group" style={{ margin: 0, gridColumn: '1 / -1' }}>
-              <label className="form-label" htmlFor="rg-cheque">Chèque préenregistré</label>
-              <select id="rg-cheque" className="form-control" required value={saisie.IdCheque || ''} onChange={(e) => choisirCheque(e.target.value)}>
-                <option value="">Choisir</option>
-                {cheques.map((c) => <option key={c.IdCheque} value={c.IdCheque}>{c.Numero} - {c.Banque} - reste {montantFr(c.Solde)} F</option>)}
-                <option value={AUTRE_CHEQUE}>Autre chèque</option>
-              </select>
-            </div>
-          )}
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label" htmlFor="rg-ref">{mode.reference}</label>
+            <input id="rg-ref" className="form-control" required={!mode.facultatif} maxLength={50} autoComplete="off" value={saisie.ReferencePaiement || ''}
+              onChange={saisirReference} placeholder={mode.facultatif ? 'Facultatif' : mode.indication} />
+          </div>
           {saisieDirecte && mode.banque && (
             <div className="form-group" style={{ margin: 0 }}>
               <label className="form-label" htmlFor="rg-banque">Banque{mode.code === 'CHQ' ? ' du chèque' : ''}</label>
@@ -523,18 +555,38 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
             </div>
           )}
           {saisieDirecte && (
-            <>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label className="form-label" htmlFor="rg-ref">{mode.reference}</label>
-                <input id="rg-ref" className="form-control" required={!mode.facultatif} maxLength={50} value={saisie.ReferencePaiement || ''}
-                  onChange={champ('ReferencePaiement')} placeholder={mode.facultatif ? 'Facultatif' : mode.indication} />
-              </div>
-              <div className="form-group" style={{ margin: 0 }}>
-                <label className="form-label" htmlFor="rg-montant">{mode.montant} (F)</label>
-                <MontantSaisi id="rg-montant" required value={saisie.Montant ?? ''} onChange={(v) => setSaisie((s) => ({ ...s, Montant: v }))} />
-              </div>
-            </>
+            <div className="form-group" style={{ margin: 0 }}>
+              <label className="form-label" htmlFor="rg-montant">{mode.montant} (F)</label>
+              <MontantSaisi id="rg-montant" required value={saisie.Montant ?? ''} onChange={(v) => setSaisie((s) => ({ ...s, Montant: v }))} />
+            </div>
           )}
+          {proposes.length > 0 && (
+            <div className="chq-proposes" role="group" aria-label="Chèques préenregistrés">
+              <span>Préenregistrés</span>
+              {proposes.slice(0, 6).map((c) => (
+                <button key={c.IdCheque} type="button" onClick={() => choisirCheque(c)}><strong>{c.Numero}</strong> {c.Banque} <em>{montantFr(c.Solde)} F</em></button>
+              ))}
+            </div>
+          )}
+          {chequeDebite && (
+            <ChequeReconnu cheque={chequeDebite} titre="Chèque préenregistré reconnu">
+              {!choisi && <button type="button" className="chq-lien" onClick={saisirAutreCheque}>Autre chèque</button>}
+            </ChequeReconnu>
+          )}
+          {aChoisir && utilisables.map((c) => (
+            <ChequeReconnu key={c.IdCheque} cheque={c} titre="Chèque préenregistré"><button type="button" className="btn btn-secondary" onClick={() => setChoix(c.IdCheque)}>Débiter ce chèque</button></ChequeReconnu>
+          ))}
+          {bloque && (
+            <ChequeReconnu cheque={bloque} ton="alerte" titre={bloque.Solde > 0 ? `Chèque préenregistré de ${bloque.Compagnie}` : 'Chèque préenregistré déjà débité en entier'}>
+              <button type="button" className="chq-lien" onClick={saisirAutreCheque}>Autre chèque</button>
+            </ChequeReconnu>
+          )}
+          {mode.code === 'VIR' && utilisables.map((c) => (
+            <ChequeReconnu key={c.IdCheque} cheque={c} ton="alerte" titre="Ce numéro est celui d'un chèque préenregistré">
+              <button type="button" className="btn btn-secondary" onClick={() => choisirCheque(c)}>Débiter ce chèque</button>
+            </ChequeReconnu>
+          ))}
+          {enCheque && reconnu.dejaEncaisse && <p className="chq-deja" role="status">{reconnu.dejaEncaisse}</p>}
 
           <div style={{ gridColumn: '1 / -1' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>

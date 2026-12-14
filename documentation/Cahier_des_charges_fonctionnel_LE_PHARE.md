@@ -78,6 +78,8 @@ La préparation d’un devis consiste à renseigner le client et les éléments 
 
 Les devis peuvent être consultés et suivis dans un registre. Des écrans prévoient également l’enregistrement de saisies en cours, la reprise de dossiers et la transformation d’un devis confirmé en contrat.
 
+En individuelle accidents, après l’import du fichier des assurés et tant que le devis n’est pas confirmé, le nom d’un membre peut être corrigé sans changer sa prime, et un membre peut être retiré.
+
 ### 4.5 Contrats et vie du contrat
 
 Le portefeuille permet de rechercher et consulter les contrats, leur situation et les informations associées. Les opérations prévues dans les écrans comprennent notamment :
@@ -96,7 +98,7 @@ Les fonctions de caisse permettent de suivre les règlements de primes, d’enre
 
 La gestion des chèques comprend le suivi des chèques reçus, de leurs échéances et des situations d’impayé. L’espace de direction comporte également un suivi des reversements aux compagnies et des commissions.
 
-Les chèques de commission reçus des compagnies peuvent être préenregistrés (compagnie, banque, numéro, montant), puis débités au fur et à mesure des commissions réglées, jusqu’à épuisement de leur solde. Un même chèque n’est enregistré qu’une fois et un débit ne dépasse jamais le solde ; l’annulation d’un chèque ou d’un débit exige une habilitation et un motif.
+Les chèques de commission reçus des compagnies peuvent être préenregistrés (compagnie, banque, numéro, montant), puis débités au fur et à mesure des commissions réglées, jusqu’à épuisement de leur solde. Lors de l’encaissement d’une commission, le numéro saisi suffit : le chèque préenregistré est reconnu, avec sa banque et son solde, puis débité. Un même chèque n’est enregistré qu’une fois et un débit ne dépasse jamais le solde ; l’annulation d’un chèque ou d’un débit exige une habilitation et un motif.
 
 Les écrans rappellent une règle importante de gestion : le paiement effectif de la prime conditionne la prise d’effet des garanties et certaines délivrances d’attestations. Les modalités applicables doivent être confirmées avec le cabinet et les compagnies.
 
