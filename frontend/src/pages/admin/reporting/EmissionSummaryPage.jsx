@@ -4,6 +4,8 @@ import { TrendingUp, Download, Calendar, Printer, Loader2, RefreshCw, FileSpread
 import { useToast } from '../../../context/ToastContext';
 import { exportBordereauPdf, exportBordereauExcel } from '../../../utils/exportUtils';
 import { reportingApi } from '../../../api/endpoints';
+import { ChampChoix, EffacerFiltres } from '../../../components/common/FiltresAffaires';
+import { valeursDistinctes } from '../../../utils/filtresAffaires';
 import { nomCabinet } from '../../../utils/parametrage';
 
 const emptyTotal = () => ({ primeNette: 0, accessoire: 0, taxe: 0, primeTtc: 0, commission: 0 });
@@ -92,6 +94,8 @@ export const EmissionSummaryPage = () => {
   const [dateFin, setDateFin] = useState(new Date().toISOString().slice(0, 10));
   const [loading, setLoading] = useState(true);
   const [rawRecords, setRawRecords] = useState([]);
+  const [compagnie, setCompagnie] = useState('');
+  const [produit, setProduit] = useState('');
 
   const fetchEmissions = async () => {
     try {
@@ -116,7 +120,11 @@ export const EmissionSummaryPage = () => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [dateDebut, dateFin]);
 
-  const groups = useMemo(() => buildBordereauGroups(rawRecords), [rawRecords]);
+  // Compagnies et produits présents sur la période ; un choix sans émission sur la nouvelle période reste proposé
+  const choix = (lire, choisi) => valeursDistinctes([...rawRecords.map(lire), choisi], (v) => v).map((v) => [v, v]);
+  const records = useMemo(() => rawRecords.filter((l) => (!compagnie || l.nom_compagnie === compagnie) && (!produit || l.libelle_produit === produit)),
+    [rawRecords, compagnie, produit]);
+  const groups = useMemo(() => buildBordereauGroups(records), [records]);
 
   const periodeLabel = `du ${fmtDate(dateDebut)} au ${fmtDate(dateFin)}`;
 
@@ -127,8 +135,10 @@ export const EmissionSummaryPage = () => {
     metadata: {
       'Organisme': nomCabinet(),
       'Période': periodeLabel,
+      ...(compagnie ? { 'Compagnie': compagnie } : {}),
+      ...(produit ? { 'Produit': produit } : {}),
       'Nombre de Compagnies': String(groups.compagnies.length),
-      'Nombre de Polices': String(rawRecords.length),
+      'Nombre de Polices': String(records.length),
       'Date d\'Édition': new Date().toLocaleDateString('fr-FR'),
     },
     groups,
@@ -191,7 +201,7 @@ export const EmissionSummaryPage = () => {
       </div>
 
       {/* Barre de filtres de dates : choix de la période */}
-      <div className="no-print glass-panel" style={{ padding: '1rem 1.5rem', display: 'flex', alignItems: 'center', gap: '1.5rem', flexWrap: 'wrap' }}>
+      <div className="no-print glass-panel" style={{ padding: '1rem 1.5rem', display: 'flex', alignItems: 'flex-end', gap: '1rem 1.5rem', flexWrap: 'wrap' }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem' }}>
           <Calendar size={16} color="var(--text-muted)" />
           <span style={{ fontSize: '0.85rem', fontWeight: 600 }}>Du :</span>
@@ -215,8 +225,12 @@ export const EmissionSummaryPage = () => {
           />
         </div>
 
+        <ChampChoix id="be-cie" libelle="Compagnie" tous="Toutes les compagnies" options={choix((l) => l.nom_compagnie, compagnie)} valeur={compagnie} onChange={setCompagnie} style={{ minWidth: 190 }} />
+        <ChampChoix id="be-produit" libelle="Produit" tous="Tous les produits" options={choix((l) => l.libelle_produit, produit)} valeur={produit} onChange={setProduit} style={{ minWidth: 190 }} />
+        <EffacerFiltres actif={Boolean(compagnie || produit)} onClick={() => { setCompagnie(''); setProduit(''); }} />
+
         <div style={{ marginLeft: 'auto', fontSize: '0.85rem', color: 'var(--text-muted)' }}>
-          Total contrats consolidés : <strong style={{ color: '#60a5fa' }}>{rawRecords.length}</strong>
+          Total contrats consolidés : <strong style={{ color: '#60a5fa' }}>{records.length}</strong>
         </div>
       </div>
 
@@ -224,13 +238,14 @@ export const EmissionSummaryPage = () => {
       <div className="glass-panel" style={{ padding: '1.5rem', overflowX: 'auto' }}>
         <div style={{ textAlign: 'center', fontWeight: 800, fontSize: '0.95rem', marginBottom: '1rem', textTransform: 'uppercase', color: 'var(--text-primary)' }}>
           Bordereau des Émissions par Compagnie, par Branche et par Client {periodeLabel}
+          {(compagnie || produit) && <div style={{ fontSize: '0.82rem', marginTop: '0.25rem' }}>{[compagnie, produit].filter(Boolean).join(' - ')}</div>}
         </div>
 
         {loading ? (
           <LoadingSpinner />
         ) : groups.compagnies.length === 0 ? (
           <div style={{ textAlign: 'center', padding: '3rem', color: 'var(--text-muted)' }}>
-            Aucune émission sur la période sélectionnée.
+            Aucune émission pour ces critères.
           </div>
         ) : (
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.78rem' }}>

@@ -3666,6 +3666,16 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
   .cockpit .cockpit-tuile.cliquable:hover, .cockpit-a-traiter button:hover { transform: none; }
 }
 
+/* Filtres communs des écrans de finance (components/common/FiltresAffaires.jsx) : un filtre posé se voit à son cadre */
+.fa-champ { margin: 0; }
+.fa-champ .form-control { transition: border-color var(--transition-fast), box-shadow var(--transition-fast), background-color var(--transition-fast); }
+.fa-champ .form-control.fa-actif { border-color: var(--primary-500); background-color: color-mix(in srgb, var(--primary-500) 7%, var(--bg-surface)); }
+.fa-recherche { position: relative; display: block; }
+.fa-recherche svg { position: absolute; left: 0.7rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
+.fa-recherche .form-control { padding-left: 2.1rem; }
+.fa-effacer { display: inline-flex; align-items: center; justify-content: center; gap: 0.4rem; animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+@media (prefers-reduced-motion: reduce) { .fa-effacer { animation: none; } }
+
 /* Commissions du cabinet (pages/admin/commissions/CommissionDashboardPage.jsx) : pièces du cockpit, filtres en une ligne,
    avancement des commissions dues (encaissées / réclamées / à réclamer : séries 3, 2, 1, comme les tuiles) */
 .cm-onglets { align-self: flex-start; }
@@ -3679,6 +3689,8 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .cm-filtres { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.75rem 1rem; padding: 1rem 1.25rem; }
 .cm-filtres .form-group { margin: 0; flex: 1 1 150px; max-width: 200px; }
 .cm-filtres .form-group.cm-compagnie { flex: 2 1 220px; max-width: 320px; }
+.cm-filtres .form-group.cm-recherche { flex: 2 1 220px; max-width: 320px; }
+@media (max-width: 640px) { .cm-filtres .form-group, .cm-filtres .form-group.cm-compagnie, .cm-filtres .form-group.cm-recherche { max-width: none; } }
 .cm-actions { display: flex; gap: 0.5rem; flex-wrap: wrap; margin-left: auto; }
 .cm-actions .btn { display: inline-flex; align-items: center; gap: 0.4rem; }
 /* Indicateurs : encaissées à gauche sur deux rangées ; dues en haut à droite ; réclamées et à réclamer dessous */
@@ -3771,6 +3783,8 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .chq-accueil p strong { color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .chq-outils { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
 .chq-outils .cockpit-segments button { display: inline-flex; align-items: center; gap: 0.4rem; }
+.chq-filtre { width: auto; max-width: 240px; min-height: 42px; border-radius: 12px; }
+.chq-filtre.fa-actif { border-color: var(--primary-500); }
 .chq-recherche { position: relative; display: block; flex: 1 1 240px; max-width: 420px; margin: 0; }
 .chq-recherche svg { position: absolute; left: 0.8rem; top: 50%; transform: translateY(-50%); color: var(--text-muted); pointer-events: none; }
 .chq-recherche .form-control { padding-left: 2.3rem; min-height: 42px; border-radius: 12px; }

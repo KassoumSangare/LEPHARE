@@ -2,12 +2,14 @@ import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Ban, Banknote, Briefcase, CheckCircle2, ChevronDown, ChevronRight, Coins, Edit2, Eye, FileSpreadsheet, Handshake, Loader2, Plus, RefreshCw, Save, Search, Users, Wallet } from 'lucide-react';
 import { apporteurApi, settingsApi } from '../../../api/endpoints';
 import BlocApporteursAffaire, { COULEURS_ETAT, COULEURS_STATUT, baseAffichee, conventionAffichee, tarifAffiche } from '../../../components/apporteurs/BlocApporteursAffaire';
+import { ChampCompagnie, ChampProduit } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { useToast } from '../../../context/ToastContext';
 import { confirmer, saisirTexte } from '../../../utils/dialogue';
 import { aLeDroit } from '../../../utils/droits';
 import { exportToExcel } from '../../../utils/exportUtils';
+import { filtresRemplis, libelleCompagnie, libelleProduits } from '../../../utils/filtresAffaires';
 import { aujourdhui, bornesMois, correspondRecherche, dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
 
 /* =========================================================================
@@ -62,6 +64,13 @@ const FiltreApporteur = ({ id, apporteurs, valeur, onChange }) => (
       {apporteurs.map((a) => <option key={a.IdApporteur} value={a.IdApporteur}>{a.Code} - {nomComplet(a)}</option>)}
     </select>
   </Champ>
+);
+
+const FiltresContrat = ({ prefixe, compagnies, filtres, onChange }) => (
+  <>
+    <ChampCompagnie id={`${prefixe}-cie`} compagnies={compagnies} valeur={filtres.compagnie} onChange={(v) => onChange({ compagnie: v })} />
+    <ChampProduit id={`${prefixe}-produit`} valeur={filtres.produit} onChange={(v) => onChange({ produit: v })} />
+  </>
 );
 
 const FiltrePeriode = ({ prefixe, du, au, onChange }) => (
@@ -269,9 +278,9 @@ const RattachementModal = ({ ouvert, onClose, onChange }) => {
   );
 };
 
-const OngletAffaires = ({ apporteurs, filtreApporteur, onRecharger }) => {
+const OngletAffaires = ({ apporteurs, compagnies, filtreApporteur, onRecharger }) => {
   const { error: toastError } = useToast();
-  const [filtres, setFiltres] = useState({ apporteur: filtreApporteur || '', q: '', du: '', au: '' });
+  const [filtres, setFiltres] = useState({ apporteur: filtreApporteur || '', compagnie: '', produit: '', q: '', du: '', au: '' });
   const [lignes, setLignes] = useState([]);
   const [tronque, setTronque] = useState(false);
   const [chargement, setChargement] = useState(false);
@@ -281,7 +290,7 @@ const OngletAffaires = ({ apporteurs, filtreApporteur, onRecharger }) => {
   const charger = useCallback(async () => {
     setChargement(true);
     try {
-      const r = await apporteurApi.affaires({ apporteur: filtres.apporteur || undefined, q: filtres.q || undefined, du: filtres.du || undefined, au: filtres.au || undefined });
+      const r = await apporteurApi.affaires(filtresRemplis(filtres));
       setLignes(r.Lignes);
       setTronque(r.Tronque);
     } catch (err) {
@@ -298,6 +307,7 @@ const OngletAffaires = ({ apporteurs, filtreApporteur, onRecharger }) => {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
       <div className="glass-panel" style={barreFiltres}>
         <FiltreApporteur id="af-apporteur" apporteurs={apporteurs} valeur={filtres.apporteur} onChange={(v) => setFiltres({ ...filtres, apporteur: v })} />
+        <FiltresContrat prefixe="af" compagnies={compagnies} filtres={filtres} onChange={(v) => setFiltres({ ...filtres, ...v })} />
         <Champ id="af-q" libelle="Affaire ou client"><input id="af-q" className="form-control" placeholder="Police, devis, client" value={filtres.q} onChange={(e) => setFiltres({ ...filtres, q: e.target.value })} /></Champ>
         <FiltrePeriode prefixe="af" du={filtres.du} au={filtres.au} onChange={(v) => setFiltres({ ...filtres, ...v })} />
         {aLeDroit('apporteurs.rattacher') && <button type="button" className="btn btn-primary" onClick={() => setRattachement(true)} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}><Plus size={15} /> Rattacher un apporteur</button>}
@@ -311,7 +321,7 @@ const OngletAffaires = ({ apporteurs, filtreApporteur, onRecharger }) => {
             {lignes.map((l) => (
               <tr key={l.IdRattachement} style={l.Actif ? undefined : { opacity: 0.65 }}>
                 <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.78rem' }}>{l.NumeroPolice || l.NumeroDevis}<div style={{ color: 'var(--text-muted)', fontFamily: 'inherit' }}>{l.IdContrat ? 'Contrat' : 'Devis'}</div></td>
-                <td>{l.Client}</td><td>{l.Branche}</td>
+                <td>{l.Client}</td><td>{l.Branche}<div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{l.Compagnie}</div></td>
                 <td><b>{l.Apporteur}</b><div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{l.Code}</div></td>
                 <td style={DROITE}>{conventionAffichee(l)}</td>
                 <td>{l.LibelleAssiette}</td>
@@ -322,7 +332,7 @@ const OngletAffaires = ({ apporteurs, filtreApporteur, onRecharger }) => {
                 <td><button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.45rem' }} title="Ouvrir l'affaire" aria-label={`Ouvrir l'affaire ${l.NumeroPolice || l.NumeroDevis}`} onClick={() => setOuverte(l)}><Eye size={14} /></button></td>
               </tr>
             ))}
-            {!lignes.length && <tr><td colSpan={11} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>{chargement ? 'Lecture…' : 'Aucune affaire rattachée à un apporteur.'}</td></tr>}
+            {!lignes.length && <tr><td colSpan={11} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>{chargement ? 'Lecture…' : Object.values(filtres).some(Boolean) ? 'Aucune affaire pour ces critères.' : 'Aucune affaire rattachée à un apporteur.'}</td></tr>}
           </tbody>
         </table>
       </div>
@@ -390,10 +400,10 @@ const ReglementModal = ({ lignes, apporteur, banques, onClose, onFait }) => {
   );
 };
 
-const OngletCommissions = ({ apporteurs, banques, filtreApporteur, onRecharger }) => {
+const OngletCommissions = ({ apporteurs, compagnies, banques, filtreApporteur, onRecharger }) => {
   const { success, error: toastError } = useToast();
   const [debut, fin] = bornesMois();
-  const [filtres, setFiltres] = useState({ apporteur: filtreApporteur || '', statut: 'A_PAYER', q: '', du: filtreApporteur ? '' : debut.slice(0, 4).concat('-01-01'), au: filtreApporteur ? '' : fin });
+  const [filtres, setFiltres] = useState({ apporteur: filtreApporteur || '', compagnie: '', produit: '', statut: 'A_PAYER', q: '', du: filtreApporteur ? '' : debut.slice(0, 4).concat('-01-01'), au: filtreApporteur ? '' : fin });
   const [donnees, setDonnees] = useState({ Lignes: [], Totaux: {}, Nombres: {} });
   const [chargement, setChargement] = useState(false);
   const [selection, setSelection] = useState(new Set());
@@ -404,7 +414,7 @@ const OngletCommissions = ({ apporteurs, banques, filtreApporteur, onRecharger }
   const charger = useCallback(async () => {
     setChargement(true);
     try {
-      setDonnees(await apporteurApi.commissions({ apporteur: filtres.apporteur || undefined, statut: filtres.statut || undefined, q: filtres.q || undefined, du: filtres.du || undefined, au: filtres.au || undefined }));
+      setDonnees(await apporteurApi.commissions(filtresRemplis(filtres)));
       setSelection(new Set());
     } catch (err) {
       toastError(`Commissions non lues : ${messageErreurApi(err)}`);
@@ -442,8 +452,9 @@ const OngletCommissions = ({ apporteurs, banques, filtreApporteur, onRecharger }
 
   const exporter = () => exportToExcel({
     filename: `commissions_apporteurs_${aujourdhui()}`, title: "Commissions des apporteurs d'affaires", subtitle: filtres.du || filtres.au ? `Émission du ${dateFr(filtres.du) || 'début'} au ${dateFr(filtres.au) || aujourdhui()}` : 'Toutes les périodes',
-    headers: ['Émission', 'Code', 'Apporteur', 'Police', 'Quittance', 'Mouvement', 'Client', 'Assiette', 'Base', 'Taux ou montant', 'Commission', 'État', 'Règlement', 'Prime du client'],
-    rows: donnees.Lignes.map((l) => [dateFr(l.DateEmission), l.Code, l.Apporteur, l.NumeroPolice, l.NumeroQuittance, l.Mouvement, l.Client, l.LibelleAssiette, baseAffichee(l), tarifAffiche(l), l.Montant, l.LibelleStatut, l.NumeroReglement, l.PrimeSoldee ? 'Soldée' : `Reste ${fcfa(l.Reste)} F`]),
+    metadata: { 'Compagnie': libelleCompagnie(compagnies, filtres.compagnie) || 'Toutes les compagnies', 'Produit': libelleProduits(filtres.produit) || 'Tous les produits' },
+    headers: ['Émission', 'Code', 'Apporteur', 'Police', 'Quittance', 'Mouvement', 'Client', 'Compagnie', 'Branche', 'Assiette', 'Base', 'Taux ou montant', 'Commission', 'État', 'Règlement', 'Prime du client'],
+    rows: donnees.Lignes.map((l) => [dateFr(l.DateEmission), l.Code, l.Apporteur, l.NumeroPolice, l.NumeroQuittance, l.Mouvement, l.Client, l.Compagnie, l.Branche, l.LibelleAssiette, baseAffichee(l), tarifAffiche(l), l.Montant, l.LibelleStatut, l.NumeroReglement, l.PrimeSoldee ? 'Soldée' : `Reste ${fcfa(l.Reste)} F`]),
   });
 
   const T = donnees.Totaux || {};
@@ -452,6 +463,7 @@ const OngletCommissions = ({ apporteurs, banques, filtreApporteur, onRecharger }
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
       <div className="glass-panel" style={barreFiltres}>
         <FiltreApporteur id="co-apporteur" apporteurs={apporteurs} valeur={filtres.apporteur} onChange={(v) => setFiltres({ ...filtres, apporteur: v })} />
+        <FiltresContrat prefixe="co" compagnies={compagnies} filtres={filtres} onChange={(v) => setFiltres({ ...filtres, ...v })} />
         <Champ id="co-statut" libelle="État">
           <select id="co-statut" className="form-control" value={filtres.statut} onChange={(e) => setFiltres({ ...filtres, statut: e.target.value })}>
             {OPTIONS_STATUT.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
@@ -491,7 +503,7 @@ const OngletCommissions = ({ apporteurs, banques, filtreApporteur, onRecharger }
                 <td>{dateFr(l.DateEmission)}</td>
                 <td><b>{l.Apporteur}</b><div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{l.Code}</div></td>
                 <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{l.NumeroPolice}<div style={{ color: 'var(--text-muted)' }}>{l.NumeroQuittance}</div></td>
-                <td>{l.Client}<div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{l.Mouvement}</div></td>
+                <td>{l.Client}<div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{[l.Mouvement, l.Branche, l.Compagnie].filter(Boolean).join(' - ')}</div></td>
                 <td>{l.LibelleAssiette}</td>
                 <td style={DROITE}>{baseAffichee(l)}</td>
                 <td style={DROITE}>{tarifAffiche(l)}</td>
@@ -516,9 +528,9 @@ const OngletCommissions = ({ apporteurs, banques, filtreApporteur, onRecharger }
 };
 
 // ------------------------------------------------------------------ règlements
-const OngletReglements = ({ apporteurs, filtreApporteur, onRecharger }) => {
+const OngletReglements = ({ apporteurs, compagnies, filtreApporteur, onRecharger }) => {
   const { success, error: toastError } = useToast();
-  const [filtres, setFiltres] = useState({ apporteur: filtreApporteur || '', du: '', au: '' });
+  const [filtres, setFiltres] = useState({ apporteur: filtreApporteur || '', compagnie: '', produit: '', du: '', au: '' });
   const [lignes, setLignes] = useState([]);
   const [ouvert, setOuvert] = useState(null);
   const [chargement, setChargement] = useState(false);
@@ -527,7 +539,7 @@ const OngletReglements = ({ apporteurs, filtreApporteur, onRecharger }) => {
   const charger = useCallback(async () => {
     setChargement(true);
     try {
-      setLignes((await apporteurApi.reglements({ apporteur: filtres.apporteur || undefined, du: filtres.du || undefined, au: filtres.au || undefined })).Lignes);
+      setLignes((await apporteurApi.reglements(filtresRemplis(filtres))).Lignes);
     } catch (err) {
       toastError(`Règlements non lus : ${messageErreurApi(err)}`);
     } finally {
@@ -559,6 +571,7 @@ const OngletReglements = ({ apporteurs, filtreApporteur, onRecharger }) => {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '0.9rem' }}>
       <div className="glass-panel" style={barreFiltres}>
         <FiltreApporteur id="re-apporteur" apporteurs={apporteurs} valeur={filtres.apporteur} onChange={(v) => setFiltres({ ...filtres, apporteur: v })} />
+        <FiltresContrat prefixe="re" compagnies={compagnies} filtres={filtres} onChange={(v) => setFiltres({ ...filtres, ...v })} />
         <FiltrePeriode prefixe="re" du={filtres.du} au={filtres.au} onChange={(v) => setFiltres({ ...filtres, ...v })} />
         <button type="button" className="btn btn-secondary" onClick={charger} disabled={chargement} style={{ display: 'inline-flex', alignItems: 'center', justifyContent: 'center', gap: '0.4rem' }}><RefreshCw size={15} /> Actualiser</button>
       </div>
@@ -635,6 +648,7 @@ export default function ApporteursPage() {
   const [apporteurs, setApporteurs] = useState([]);
   const [synthese, setSynthese] = useState({});
   const [banques, setBanques] = useState([]);
+  const [compagnies, setCompagnies] = useState([]);
   const [fiche, setFiche] = useState(null);
   const [filtreApporteur, setFiltreApporteur] = useState('');
 
@@ -651,6 +665,7 @@ export default function ApporteursPage() {
   useEffect(() => {
     recharger();
     settingsApi.getBanques().then((l) => setBanques(Array.isArray(l) ? l : [])).catch(() => {});
+    settingsApi.getCompanies().then((l) => setCompagnies(Array.isArray(l) ? l : [])).catch(() => {});
   }, [recharger]);
 
   const changerOnglet = (cle, idApporteur = '') => {
@@ -674,9 +689,9 @@ export default function ApporteursPage() {
         <Onglet actif={onglet === 'reglements'} onClick={() => changerOnglet('reglements')} icone={Wallet}>Règlements</Onglet>
       </div>
       {onglet === 'apporteurs' && <OngletApporteurs apporteurs={apporteurs} synthese={synthese} onRecharger={recharger} onVoir={setFiche} />}
-      {onglet === 'affaires' && <OngletAffaires key={`a${filtreApporteur}`} apporteurs={apporteurs} filtreApporteur={filtreApporteur} onRecharger={recharger} />}
-      {onglet === 'commissions' && <OngletCommissions key={`c${filtreApporteur}`} apporteurs={apporteurs} banques={banques} filtreApporteur={filtreApporteur} onRecharger={recharger} />}
-      {onglet === 'reglements' && <OngletReglements key={`r${filtreApporteur}`} apporteurs={apporteurs} filtreApporteur={filtreApporteur} onRecharger={recharger} />}
+      {onglet === 'affaires' && <OngletAffaires key={`a${filtreApporteur}`} apporteurs={apporteurs} compagnies={compagnies} filtreApporteur={filtreApporteur} onRecharger={recharger} />}
+      {onglet === 'commissions' && <OngletCommissions key={`c${filtreApporteur}`} apporteurs={apporteurs} compagnies={compagnies} banques={banques} filtreApporteur={filtreApporteur} onRecharger={recharger} />}
+      {onglet === 'reglements' && <OngletReglements key={`r${filtreApporteur}`} apporteurs={apporteurs} compagnies={compagnies} filtreApporteur={filtreApporteur} onRecharger={recharger} />}
       {fiche && <FicheModal apporteur={fiche} synthese={synthese[fiche.IdApporteur]} onClose={() => setFiche(null)} onAller={changerOnglet} />}
     </div>
   );

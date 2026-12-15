@@ -25,6 +25,7 @@ import {
   FileSpreadsheet,
   FileText
 } from 'lucide-react';
+import { valeursDistinctes } from '../../../utils/filtresAffaires';
 import { nomCabinet } from '../../../utils/parametrage';
 
 const URL_OPTIONS = ['DETAIL', 'LISTE', 'VALIDATION', 'REJET', 'CLOTURE'];
@@ -66,6 +67,8 @@ export const DecisionalStatesPage = () => {
   const [contenuDossiers, setContenuDossiers] = useState([]);
   const [contenuFormat, setContenuFormat] = useState('XLSX');
   const [contenuSearch, setContenuSearch] = useState('');
+  const [contenuCompagnie, setContenuCompagnie] = useState('');
+  const [contenuProduit, setContenuProduit] = useState('');
   const [contenuViewMode, setContenuViewMode] = useState('flat'); // 'flat' | 'grouped'
   const [expandedCompagnies, setExpandedCompagnies] = useState({});
 
@@ -219,6 +222,8 @@ export const DecisionalStatesPage = () => {
     setContenuTypeEtat(initialType);
     setContenuDossiers([]);
     setContenuSearch('');
+    setContenuCompagnie('');
+    setContenuProduit('');
     setIsContenuOpen(true);
     loadContenu(etat, defaultDateDebut, defaultDateFin, initialType);
   };
@@ -245,9 +250,11 @@ export const DecisionalStatesPage = () => {
 
   // Filtrage local pour la recherche dans le modal
   const filteredContenuDossiers = useMemo(() => {
-    if (!contenuSearch.trim()) return contenuDossiers;
     const s = contenuSearch.toLowerCase().trim();
     return contenuDossiers.filter((d) => {
+      if (contenuCompagnie && d.nom_compagnie !== contenuCompagnie) return false;
+      if (contenuProduit && (d.libelle_produit || d.produit) !== contenuProduit) return false;
+      if (!s) return true;
       const police = (d.numero_police || '').toLowerCase();
       const quittance = (d.numero_quittance || '').toLowerCase();
       const client = (d.nom_client || '').toLowerCase();
@@ -255,7 +262,7 @@ export const DecisionalStatesPage = () => {
       const produit = (d.libelle_produit || d.produit || '').toLowerCase();
       return police.includes(s) || quittance.includes(s) || client.includes(s) || compagnie.includes(s) || produit.includes(s);
     });
-  }, [contenuDossiers, contenuSearch]);
+  }, [contenuDossiers, contenuSearch, contenuCompagnie, contenuProduit]);
 
   // Calcul des totaux financiers
   const totals = useMemo(() => {
@@ -363,6 +370,8 @@ export const DecisionalStatesPage = () => {
       'Organisme': nomCabinet(),
       'État Décisionnel': `${contenuTarget?.code_etat} - ${contenuTarget?.libelle_etat}`,
       'Période': `Du ${contenuDateDebut} au ${contenuDateFin}`,
+      ...(contenuCompagnie ? { 'Compagnie': contenuCompagnie } : {}),
+      ...(contenuProduit ? { 'Produit': contenuProduit } : {}),
       'Total Lignes': String(filteredContenuDossiers.length),
       'Prime TTC Totale': `${totals.primeTtc.toLocaleString('fr-FR')} FCFA`,
       'Commissions Totales': `${totals.commission.toLocaleString('fr-FR')} FCFA`,
@@ -640,7 +649,15 @@ export const DecisionalStatesPage = () => {
               </button>
             </div>
 
-            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem' }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: '0.75rem', flexWrap: 'wrap' }}>
+              {[['Toutes les compagnies', 'Compagnie', (d) => d.nom_compagnie, contenuCompagnie, setContenuCompagnie],
+                ['Tous les produits', 'Produit', (d) => d.libelle_produit || d.produit, contenuProduit, setContenuProduit]].map(([tous, libelle, lire, valeur, choisir]) => (
+                <select key={libelle} className="form-control" aria-label={libelle} value={valeur} onChange={(e) => choisir(e.target.value)}
+                  style={{ padding: '0.3rem 0.55rem', fontSize: '0.8rem', width: 'auto', maxWidth: '190px' }}>
+                  <option value="">{tous}</option>
+                  {valeursDistinctes([...contenuDossiers.map(lire), valeur], (v) => v).map((v) => <option key={v} value={v}>{v}</option>)}
+                </select>
+              ))}
               <div style={{ position: 'relative', width: '220px' }}>
                 <Search size={14} style={{ position: 'absolute', left: '0.65rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
                 <input

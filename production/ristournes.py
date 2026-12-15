@@ -100,7 +100,7 @@ def _francs(valeur):
 def _ristourne_json(q):
     return {
         "IdQuittance": q["idquittance"], "NumeroQuittance": q["numeroquittance"], "IdClient": q["idclient"], "Client": q["client"],
-        "NumeroPolice": q["police"], "IdContrat": q["idcontrat"], "Compagnie": q["compagnie"], "Branche": _branche(q["idproduit"], q["branche"]),
+        "NumeroPolice": q["police"], "IdContrat": q["idcontrat"], "Compagnie": q["compagnie"], "IdProduit": q["idproduit"], "Branche": _branche(q["idproduit"], q["branche"]),
         "CodeAvenant": q["codeavenant"], "Mouvement": q["mouvement"], "NumeroAvenant": q["numeroavenant"],
         "DateEmission": _iso(q["dateemission"]), "DateEffet": _iso(q["dateeffet"]), "DateExpiration": _iso(q["dateexpiration"]),
         # Montants positifs à l'écran : la ristourne, ce qui en est déjà réglé, ce qui reste à rendre ou à imputer
@@ -167,7 +167,10 @@ def ristournes_reglees(cursor, id_encaissement=None):
         return []
     lignes = {}
     for l in _lignes(cursor, """
-        SELECT de.idencaissement, de.numeroquittance, de.montant_encaissement, q.primettc,
+        SELECT de.idencaissement, de.numeroquittance, de.montant_encaissement, q.primettc, q.idproduit,
+               (SELECT TRIM(COALESCE(cie.raisonsociale, '')) FROM stdcompagnie cie
+                WHERE cie.idcompagnie = COALESCE((SELECT c.idcompagnie FROM stdcontrat c WHERE c.idquittance = q.idquittance ORDER BY c.idcontrat LIMIT 1),
+                                                 q.idaperiteur)) AS compagnie,
                TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')) AS client, TRIM(COALESCE(q.numeropolice, '')) AS police
         FROM stddetailencaissement de JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
         LEFT JOIN stdclient cl ON cl.idclient = q.idclient
@@ -185,7 +188,8 @@ def ristournes_reglees(cursor, id_encaissement=None):
             "Banque": p["banque"], "Beneficiaire": p["beneficiaire"], "Motif": p["motif"], "Operateur": p["operateur"],
             "Montant": _nombre(-sum((l["montant_encaissement"] for l in ristournes), Decimal(0))),
             "Client": ristournes[0]["client"] if ristournes else "",
-            "Ristournes": [{"NumeroQuittance": l["numeroquittance"], "Police": l["police"], "Montant": _nombre(-l["montant_encaissement"])}
+            "Ristournes": [{"NumeroQuittance": l["numeroquittance"], "Police": l["police"], "IdProduit": l["idproduit"], "Compagnie": l["compagnie"] or "",
+                            "Montant": _nombre(-l["montant_encaissement"])}
                            for l in ristournes],
             "PrimesPayees": [{"NumeroQuittance": l["numeroquittance"], "Police": l["police"], "Montant": _nombre(l["montant_encaissement"])}
                              for l in payees],

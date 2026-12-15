@@ -130,6 +130,7 @@ export const exporterEtatEncaissements = (etat, filtres, format = 'pdf') => {
     title: 'ÉTAT RÉCAPITULATIF DES ENCAISSEMENTS',
     subtitle: `Du ${dateFr(etat.Du)} au ${dateFr(etat.Au)}${filtres.libelleCompagnie ? ` - ${filtres.libelleCompagnie}` : ''}`,
     metadata: {
+      ...(filtres.filtres ? { 'Filtres': filtres.filtres } : {}),
       'Lignes encaissées': String(etat.Total.Nombre),
       'Montant encaissé': `${fcfa(etat.Total.Montant)} F`,
       'Déjà reversé': `${fcfa(etat.Total.Reverse)} F`,

@@ -1,9 +1,10 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeftRight, Ban, Banknote, Loader2, Printer, Search, Undo2 } from 'lucide-react';
+import { ArrowLeftRight, Ban, Banknote, Loader2, Printer, Undo2 } from 'lucide-react';
 import { cashApi, settingsApi } from '../../../api/endpoints';
 import { ChoixBanque } from '../../../components/cash/BanqueModal';
 import { AmountInput } from '../../../components/common/AmountInput';
+import { ChampChoix, ChampProduit, ChampRecherche, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { useToast } from '../../../context/ToastContext';
@@ -11,6 +12,7 @@ import { ouvrirApercuImpression } from '../../../utils/apercuImpression';
 import { libelleAvenant } from '../../../utils/avenants';
 import { saisirTexte } from '../../../utils/dialogue';
 import { aLeDroit } from '../../../utils/droits';
+import { estDuProduit, valeursDistinctes } from '../../../utils/filtresAffaires';
 import { dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
 import { nomCabinet } from '../../../utils/parametrage';
 
@@ -260,6 +262,8 @@ const RistournesPage = () => {
   const [chargement, setChargement] = useState(true);
   const [onglet, setOnglet] = useState('a_regler');
   const [recherche, setRecherche] = useState(parametres.get('quittance') || '');
+  const [compagnie, setCompagnie] = useState('');
+  const [produit, setProduit] = useState('');
   const [remboursement, setRemboursement] = useState(null);
   const [imputation, setImputation] = useState(null);
   const peutRegler = aLeDroit('encaissements.create');
@@ -278,13 +282,16 @@ const RistournesPage = () => {
   useEffect(() => { charger(); }, [charger]);
   useEffect(() => { settingsApi.getBanques().then((l) => setBanques(Array.isArray(l) ? l : [])).catch(() => {}); }, []);
 
-  const aRegler = useMemo(() => donnees.ARegler.filter((r) => correspond(recherche, [
+  const compagnies = useMemo(() => valeursDistinctes([...donnees.ARegler, ...donnees.Reglees.flatMap((p) => p.Ristournes)], (r) => r.Compagnie), [donnees]);
+  const retenue = (r) => (!compagnie || r.Compagnie === compagnie) && estDuProduit(produit, r.IdProduit);
+  const aRegler = useMemo(() => donnees.ARegler.filter((r) => retenue(r) && correspond(recherche, [
     r.Client, r.NumeroQuittance, r.NumeroPolice, r.Compagnie, r.Branche, r.Mouvement, dateFr(r.DateEmission), r.Reste,
-  ])), [donnees.ARegler, recherche]);
-  const reglees = useMemo(() => donnees.Reglees.filter((p) => correspond(recherche, [
+  ])), [donnees.ARegler, recherche, compagnie, produit]); // eslint-disable-line react-hooks/exhaustive-deps
+  const reglees = useMemo(() => donnees.Reglees.filter((p) => p.Ristournes.some(retenue) && correspond(recherche, [
     p.Client, p.NumeroPiece, p.Mode, p.Reference, p.Beneficiaire, dateFr(p.Date), p.Montant,
     ...p.Ristournes.flatMap((q) => [q.NumeroQuittance, q.Police]), ...p.PrimesPayees.flatMap((q) => [q.NumeroQuittance, q.Police]),
-  ])), [donnees.Reglees, recherche]);
+  ])), [donnees.Reglees, recherche, compagnie, produit]); // eslint-disable-line react-hooks/exhaustive-deps
+  const filtree = Boolean(compagnie || produit || recherche);
   const totalARegler = aRegler.reduce((s, r) => s + r.Reste, 0);
 
   const enregistre = (resultat, message) => {
@@ -321,7 +328,7 @@ const RistournesPage = () => {
       </div>
 
       <div className="glass-panel" style={{ padding: '1rem 1.1rem' }}>
-        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'center', marginBottom: '0.9rem' }}>
+        <div style={{ display: 'flex', gap: '0.75rem', flexWrap: 'wrap', alignItems: 'flex-end', marginBottom: '0.9rem' }}>
           <div role="tablist" style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }}>
             <button type="button" role="tab" aria-selected={onglet === 'a_regler'} className={`btn ${onglet === 'a_regler' ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setOnglet('a_regler')}>
               À régler ({donnees.ARegler.length})
@@ -330,11 +337,10 @@ const RistournesPage = () => {
               Réglées ({donnees.Reglees.length})
             </button>
           </div>
-          <div style={{ position: 'relative', flex: '1 1 240px', maxWidth: 420, marginLeft: 'auto' }}>
-            <Search size={15} style={{ position: 'absolute', left: 10, top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)' }} />
-            <input className="form-control" style={{ paddingLeft: 32 }} value={recherche} onChange={(e) => setRecherche(e.target.value)}
-              placeholder="Client, quittance, police, compagnie, montant" aria-label="Rechercher" />
-          </div>
+          <ChampChoix id="ri-cie" libelle="Compagnie" tous="Toutes les compagnies" options={compagnies.map((c) => [c, c])} valeur={compagnie} onChange={setCompagnie} style={{ marginLeft: 'auto', flex: '0 1 200px' }} />
+          <ChampProduit id="ri-produit" valeur={produit} onChange={setProduit} style={{ flex: '0 1 160px' }} />
+          <ChampRecherche id="ri-q" valeur={recherche} onChange={setRecherche} placeholder="Client, quittance, police, montant" style={{ flex: '1 1 220px', maxWidth: 340 }} />
+          <EffacerFiltres actif={filtree} onClick={() => { setCompagnie(''); setProduit(''); setRecherche(''); }} />
         </div>
 
         {onglet === 'a_regler' && (
@@ -369,7 +375,7 @@ const RistournesPage = () => {
                   ))}
                   {!aRegler.length && (
                     <tr><td colSpan={peutRegler ? 9 : 8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
-                      {chargement ? 'Chargement…' : (donnees.ARegler.length ? 'Aucune ristourne ne correspond à la recherche.' : 'Aucune ristourne à régler.')}
+                      {chargement ? 'Chargement…' : (donnees.ARegler.length ? 'Aucune ristourne pour ces critères.' : 'Aucune ristourne à régler.')}
                     </td></tr>
                   )}
                 </tbody>
@@ -410,7 +416,7 @@ const RistournesPage = () => {
                 ))}
                 {!reglees.length && (
                   <tr><td colSpan={8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
-                    {chargement ? 'Chargement…' : (donnees.Reglees.length ? 'Aucun règlement ne correspond à la recherche.' : 'Aucune ristourne réglée.')}
+                    {chargement ? 'Chargement…' : (donnees.Reglees.length ? 'Aucun règlement pour ces critères.' : 'Aucune ristourne réglée.')}
                   </td></tr>
                 )}
               </tbody>

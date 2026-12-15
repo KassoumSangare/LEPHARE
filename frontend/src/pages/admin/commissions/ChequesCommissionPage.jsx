@@ -11,6 +11,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { useToast } from '../../../context/ToastContext';
 import { saisirTexte } from '../../../utils/dialogue';
 import { exportToExcel } from '../../../utils/exportUtils';
+import { valeursDistinctes } from '../../../utils/filtresAffaires';
 import { aujourdhui, correspondRecherche, dateFr, messageErreurApi } from '../../../utils/financeUtils';
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { ChequeReconnu } from './ChequeReconnu';
@@ -78,7 +79,9 @@ const ListeCheques = ({ cheques, onOuvrir, onNouveau }) => {
   const { peut } = useAuth();
   const [termines, setTermines] = useState(false);
   const [recherche, setRecherche] = useState('');
-  const liste = cheques || [];
+  const [compagnie, setCompagnie] = useState('');
+  const compagnies = valeursDistinctes(cheques || [], (c) => c.Compagnie);
+  const liste = (cheques || []).filter((c) => !compagnie || c.Compagnie === compagnie);
   const enCours = liste.filter((c) => !termine(c));
   const finis = liste.filter(termine);
   const affiches = (termines ? finis : enCours)
@@ -89,7 +92,7 @@ const ListeCheques = ({ cheques, onOuvrir, onNouveau }) => {
   const exporter = () => exportToExcel({
     filename: `Cheques_Commissions_${aujourdhui()}`,
     title: 'CHÈQUES DE COMMISSION',
-    subtitle: `Situation au ${dateFr(aujourdhui())}`,
+    subtitle: `Situation au ${dateFr(aujourdhui())}${compagnie ? ` - ${compagnie}` : ''}`,
     headers: ['N° du chèque', 'Banque', 'Compagnie', 'Reçu le', 'Montant', 'Débité', 'Solde', 'Statut'],
     rows: liste.map((c) => [c.Numero, c.Banque, c.Compagnie, dateFr(c.DateReception), montantFr(c.Montant), montantFr(c.Debite), montantFr(c.Solde), c.LibelleStatut]),
   });
@@ -113,7 +116,13 @@ const ListeCheques = ({ cheques, onOuvrir, onNouveau }) => {
               </button>
             ))}
           </div>
-          {liste.length > 6 && <Recherche valeur={recherche} onChange={setRecherche} placeholder="N°, banque, compagnie…" libelle="Rechercher un chèque" />}
+          {compagnies.length > 1 && (
+            <select className={`form-control chq-filtre${compagnie ? ' fa-actif' : ''}`} value={compagnie} onChange={(e) => setCompagnie(e.target.value)} aria-label="Compagnie">
+              <option value="">Toutes les compagnies</option>
+              {compagnies.map((c) => <option key={c} value={c}>{c}</option>)}
+            </select>
+          )}
+          {(liste.length > 6 || recherche) && <Recherche valeur={recherche} onChange={setRecherche} placeholder="N°, banque, compagnie…" libelle="Rechercher un chèque" />}
           <button type="button" className="chq-lien droite" onClick={exporter}><Download size={15} /> Excel</button>
         </div>
       )}
@@ -229,6 +238,7 @@ const Commissions = ({ cheque, onCocher, onDebite }) => {
   const [parts, setParts] = useState(new Map()); // IdDetailReversement -> montant réglé
   const [ouverts, setOuverts] = useState(new Set());
   const [recherche, setRecherche] = useState('');
+  const [produit, setProduit] = useState('');
   const [edition, setEdition] = useState(null); // { id, valeur } : montant en cours de modification
   const [complement, setComplement] = useState({ DatePaiement: aujourdhui(), Notes: '' });
   const [envoi, setEnvoi] = useState(false);
@@ -255,7 +265,8 @@ const Commissions = ({ cheque, onCocher, onDebite }) => {
   const restant = arrondi(cheque.Solde - total);
   useEffect(() => { onCocher(total); }, [total]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const visibles = (lignes || []).filter((l) => correspondRecherche(recherche, [l.Client, l.NumeroPolice, l.NumeroQuittance, l.Reclamation, l.Reste]));
+  const branches = [...new Map((lignes || []).map((l) => [l.IdProduit, l.Assurance || l.Branche])).entries()].sort((a, b) => a[1].localeCompare(b[1], 'fr'));
+  const visibles = (lignes || []).filter((l) => (!produit || String(l.IdProduit) === produit) && correspondRecherche(recherche, [l.Client, l.NumeroPolice, l.NumeroQuittance, l.Reclamation, l.Reste]));
   const groupes = [];
   visibles.forEach((l) => {
     let g = groupes.find((x) => x.id === l.IdReclamation);
@@ -331,14 +342,24 @@ const Commissions = ({ cheque, onCocher, onDebite }) => {
         {parts.size > 0 && <button type="button" className="chq-lien" onClick={() => setParts(new Map())}>Tout décocher</button>}
         {aCocher.length > 0 && restant > 0 && <button type="button" className="chq-lien" onClick={() => cocher(aCocher)}>Tout cocher</button>}
       </div>
-      {lignes.length > 8 && <Recherche valeur={recherche} onChange={setRecherche} placeholder="Client, police, quittance, bordereau…" libelle="Rechercher une commission" />}
+      {(lignes.length > 8 || branches.length > 1) && (
+        <div className="chq-outils">
+          {lignes.length > 8 && <Recherche valeur={recherche} onChange={setRecherche} placeholder="Client, police, quittance, bordereau…" libelle="Rechercher une commission" />}
+          {branches.length > 1 && (
+            <select className={`form-control chq-filtre${produit ? ' fa-actif' : ''}`} value={produit} onChange={(e) => setProduit(e.target.value)} aria-label="Produit">
+              <option value="">Tous les produits</option>
+              {branches.map(([id, libelle]) => <option key={id} value={String(id)}>{libelle}</option>)}
+            </select>
+          )}
+        </div>
+      )}
       <div className="chq-groupes">
         {groupes.map((g) => {
           const cochees = g.lignes.filter((l) => parts.has(l.IdDetailReversement));
           const tout = cochees.length === g.lignes.length;
           const reste = somme(g.lignes, 'Reste');
           const pris = arrondi(cochees.reduce((s, l) => s + parts.get(l.IdDetailReversement), 0));
-          const ouvert = ouverts.has(g.id) || Boolean(recherche);
+          const ouvert = ouverts.has(g.id) || Boolean(recherche || produit);
           return (
             <section key={g.id} className={`chq-groupe${cochees.length ? ' choisi' : ''}`}>
               <div className="chq-groupe-tete">

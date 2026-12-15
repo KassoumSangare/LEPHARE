@@ -790,7 +790,7 @@ export const PARTIES_GUIDE = [
         ecran: 'État des encaissements',
         lien: '/user/cash/etat',
         etapes: [
-          'Choisissez la période, la compagnie, le mode et le statut, puis « Afficher ».',
+          'Filtrez par période, compagnie, produit, mode et statut : l\'état se met à jour aussitôt.',
           "Exportez en Excel, imprimez, ou sortez le « Bordereau récapitulatif ».",
         ],
       },
@@ -847,7 +847,7 @@ export const PARTIES_GUIDE = [
         ecran: 'Reversements aux compagnies',
         lien: '/admin/remittances',
         etapes: [
-          '« Suivi des primes et commissions » : une ligne par quittance.',
+          '« Suivi des primes et commissions » : une ligne par quittance, par compagnie et par produit.',
           '« État récapitulatif » : encaissements, reversements et commissions par mois.',
           'Le bouton Excel télécharge les états.',
         ],
@@ -872,7 +872,8 @@ export const PARTIES_GUIDE = [
         lien: '/admin/commissions',
         etapes: [
           'Trois situations : « À réclamer », « Réclamées », « Encaissées ».',
-          "« État récapitulatif payées / en attente » se filtre par compagnie et par période.",
+          'Filtrez par compagnie, produit (Auto, IA, Santé…), période ou client : les trois onglets suivent.',
+          "L'Excel et l'impression reprennent les filtres choisis.",
         ],
       },
       {

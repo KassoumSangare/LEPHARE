@@ -4,17 +4,18 @@ import {
   Table2, Wallet, X, XCircle,
 } from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
+import { ChampCompagnie, ChampProduit, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { useToast } from '../../../context/ToastContext';
 import { confirmer, saisirTexte } from '../../../utils/dialogue';
 import { aLeDroit } from '../../../utils/droits';
+import { estDuProduit, filtresRemplis, libelleProduits } from '../../../utils/filtresAffaires';
 import {
   aujourdhui, correspondRecherche as correspond, dateFr, fcfa, messageErreurApi, recentsDabord,
 } from '../../../utils/financeUtils';
 import { imprimerBordereau, imprimerCourrier } from '../../../utils/impressionsFinance';
 import { nomCabinet } from '../../../utils/parametrage';
-import { trierParLibelle } from '../../../utils/sortUtils';
 
 // Reversements aux compagnies au modèle d'OREOLE (production/views_bordereaux.py) :
 // - les primes encaissées sont transmises par bordereau numéroté dans la suite d'OREOLE ; le titre dépend de
@@ -257,7 +258,7 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
   );
 };
 
-const TableauReversement = ({ compagnie, nomCompagnie, recherche }) => {
+const TableauReversement = ({ compagnie, nomCompagnie, produit, recherche }) => {
   const { error: toastError } = useToast();
   const annee = new Date().getFullYear();
   const [du, setDu] = useState(`${annee}-01-01`);
@@ -270,18 +271,18 @@ const TableauReversement = ({ compagnie, nomCompagnie, recherche }) => {
   const charger = () => {
     if (!compagnie) return;
     setChargement(true);
-    financeApi.tableauReversement({ compagnie, du, au, feuille })
+    financeApi.tableauReversement(filtresRemplis({ compagnie, produit, du, au, feuille }))
       .then(setDonnees)
       .catch((err) => toastError(`Tableau indisponible : ${messageErreurApi(err)}`))
       .finally(() => setChargement(false));
   };
-  useEffect(charger, [compagnie, du, au, feuille]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(charger, [compagnie, produit, du, au, feuille]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const telecharger = async () => {
     setExport(true);
     try {
-      await financeApi.telechargerTableauReversement({ compagnie, du, au },
-        `TABLEAU DE REVERSEMENT ${donnees?.Compagnie || nomCompagnie} ${dateFr(du).replace(/\//g, '-')} au ${dateFr(au).replace(/\//g, '-')}.xlsx`);
+      await financeApi.telechargerTableauReversement(filtresRemplis({ compagnie, produit, du, au }),
+        `TABLEAU DE REVERSEMENT ${[donnees?.Compagnie || nomCompagnie, libelleProduits(produit).toUpperCase()].filter(Boolean).join(' ')} ${dateFr(du).replace(/\//g, '-')} au ${dateFr(au).replace(/\//g, '-')}.xlsx`);
     } catch (err) {
       toastError(`Export impossible : ${messageErreurApi(err)}`);
     } finally {
@@ -391,7 +392,7 @@ const TableauReversement = ({ compagnie, nomCompagnie, recherche }) => {
             ))}
             {!parMois.length && (
               <tr><td colSpan={20} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
-                {chargement ? 'Chargement…' : (donnees?.Lignes?.length ? 'Aucune ligne ne correspond à la recherche.' : 'Aucune prime transmise sur cette période.')}
+                {chargement ? 'Chargement…' : (donnees?.Lignes?.length ? 'Aucune ligne pour ces critères.' : 'Aucune prime transmise sur cette période.')}
               </td></tr>
             )}
           </tbody>
@@ -433,6 +434,7 @@ export const CompanyRemittancePage = () => {
   const [modes, setModes] = useState([]);
   const [banques, setBanques] = useState([]);
   const [compagnie, setCompagnie] = useState('');
+  const [produit, setProduit] = useState('');
   const [lignes, setLignes] = useState([]);
   const [selection, setSelection] = useState(new Set());
   const [dateBordereau, setDateBordereau] = useState(aujourdhui());
@@ -476,19 +478,21 @@ export const CompanyRemittancePage = () => {
   const nomCompagnie = useMemo(() => compagnies.find((c) => String(c.IdCompagnie ?? c.id) === String(compagnie))?.RaisonSociale || '', [compagnies, compagnie]);
   const lignesVisibles = useMemo(() => lignes
     .filter((l) => !natureFiltre || l.Nature === natureFiltre)
+    .filter((l) => estDuProduit(produit, l.IdProduit))
     .filter((l) => correspond(recherche, [
       l.Client, l.NumeroQuittance, l.NumeroPolice, l.PoliceCompagnie, l.AvenantCompagnie, l.Branche, l.Reglement, l.Mode, l.Reference,
       l.Banque, l.NumeroPiece, l.LibelleStatutPaiement, NATURES[l.Nature]?.libelle, dateFr(l.DateEncaissement), l.PrimeTtc, l.ResteAReverser,
     ]))
-    .sort(recentsDabord((l) => l.DateEncaissement, (l) => l.IdDetailEncaissement)), [lignes, recherche, natureFiltre]);
+    .sort(recentsDabord((l) => l.DateEncaissement, (l) => l.IdDetailEncaissement)), [lignes, recherche, natureFiltre, produit]);
   const bordereauxVisibles = useMemo(() => bordereaux
     .filter((b) => !natureFiltre || b.Nature === natureFiltre)
+    .filter((b) => !produit || (b.Produits || []).some((p) => estDuProduit(produit, p)))
     .filter((b) => correspond(recherche, [
-      b.Numero, b.NumeroReversement, b.Clients, NATURES[b.Nature]?.libelle, b.LibelleStatut, b.Paiement, dateFr(b.DateBordereau),
+      b.Numero, b.NumeroReversement, b.Clients, b.Compagnie, b.Affaires, NATURES[b.Nature]?.libelle, b.LibelleStatut, b.Paiement, dateFr(b.DateBordereau),
       dateFr(b.DateDecharge), b.MontantAReverser, b.MontantReverse,
     ]))
-    .sort(recentsDabord((b) => b.DateBordereau, (b) => b.IdReversement)), [bordereaux, recherche, natureFiltre]);
-  const filtre = Boolean(recherche.trim() || natureFiltre);
+    .sort(recentsDabord((b) => b.DateBordereau, (b) => b.IdReversement)), [bordereaux, recherche, natureFiltre, produit]);
+  const filtre = Boolean(recherche.trim() || natureFiltre || produit);
   const cochees = lignes.filter((l) => selection.has(l.IdDetailEncaissement));
   const masquees = cochees.filter((l) => !lignesVisibles.includes(l)).length;
   const parNature = (nature) => cochees.filter((l) => l.Nature === nature);
@@ -585,15 +589,8 @@ export const CompanyRemittancePage = () => {
       </div>
 
       <div className="glass-panel" style={{ padding: '1rem 1.25rem', display: 'flex', gap: '1rem', flexWrap: 'wrap', alignItems: 'flex-end' }}>
-        <div className="form-group" style={{ margin: 0, minWidth: 240 }}>
-          <label className="form-label" htmlFor="rv-cie">Compagnie</label>
-          <select id="rv-cie" className="form-control" value={compagnie} onChange={(e) => setCompagnie(e.target.value)}>
-            <option value="">Toutes les compagnies</option>
-            {trierParLibelle(compagnies, (c) => c.RaisonSociale).map((c) => (
-              <option key={c.IdCompagnie ?? c.id} value={c.IdCompagnie ?? c.id}>{c.RaisonSociale}</option>
-            ))}
-          </select>
-        </div>
+        <ChampCompagnie id="rv-cie" compagnies={compagnies} valeur={compagnie} onChange={setCompagnie} style={{ minWidth: 220 }} />
+        <ChampProduit id="rv-produit" valeur={produit} onChange={setProduit} style={{ minWidth: 170 }} />
         <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }} role="tablist">
           <Onglet actif={onglet === 'a_transmettre'} onClick={() => setOnglet('a_transmettre')} icone={Send}>
             Quittances à reverser ({filtre ? `${lignesVisibles.length}/${lignes.length}` : lignes.length})
@@ -626,6 +623,7 @@ export const CompanyRemittancePage = () => {
               <option value="RECLAMATION">Réclamation de commission</option>
             </select>
           )}
+          <EffacerFiltres actif={filtre || Boolean(compagnie)} onClick={() => { setCompagnie(''); setProduit(''); setNatureFiltre(''); setRecherche(''); }} />
           <span style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>Du plus récent au plus ancien</span>
         </div>
       </div>
@@ -650,7 +648,7 @@ export const CompanyRemittancePage = () => {
                         style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', color: 'var(--primary-400, #60a5fa)', fontSize: '0.8rem', textDecoration: 'underline' }}>
                         Tout décocher
                       </button>
-                      {masquees > 0 && <span style={{ fontSize: '0.78rem', color: 'var(--accent-amber, #d97706)' }}>dont {masquees} masquée{masquees > 1 ? 's' : ''} par la recherche</span>}
+                      {masquees > 0 && <span style={{ fontSize: '0.78rem', color: 'var(--accent-amber, #d97706)' }}>dont {masquees} masquée{masquees > 1 ? 's' : ''} par les filtres</span>}
                     </div>
                     <div style={{ display: 'flex', gap: '0.9rem', flexWrap: 'wrap', fontSize: '0.82rem', marginTop: '0.35rem', alignItems: 'center' }}>
                       {aReverser.length > 0 && (
@@ -743,7 +741,7 @@ export const CompanyRemittancePage = () => {
                 })}
                 {!lignesVisibles.length && (
                   <tr><td colSpan={compagnie ? 11 : 12} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
-                    {chargement ? 'Chargement…' : (lignes.length ? 'Aucune prime ne correspond à la recherche.' : (nomCompagnie ? `Aucune prime encaissée à reverser à ${nomCompagnie}.` : 'Aucune prime encaissée à reverser.'))}
+                    {chargement ? 'Chargement…' : (lignes.length ? 'Aucune prime pour ces critères.' : (nomCompagnie ? `Aucune prime encaissée à reverser à ${nomCompagnie}.` : 'Aucune prime encaissée à reverser.'))}
                   </td></tr>
                 )}
               </tbody>
@@ -780,7 +778,7 @@ export const CompanyRemittancePage = () => {
                 ))}
                 {!bordereauxVisibles.length && (
                   <tr><td colSpan={9} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
-                    {bordereaux.length ? 'Aucun bordereau ne correspond à la recherche.' : 'Aucun bordereau pour cette compagnie.'}
+                    {bordereaux.length ? 'Aucun bordereau pour ces critères.' : 'Aucun bordereau pour cette compagnie.'}
                   </td></tr>
                 )}
               </tbody>
@@ -790,7 +788,7 @@ export const CompanyRemittancePage = () => {
       )}
 
       {onglet === 'tableau' && (compagnie
-        ? <TableauReversement compagnie={compagnie} nomCompagnie={nomCompagnie} recherche={recherche} />
+        ? <TableauReversement compagnie={compagnie} nomCompagnie={nomCompagnie} produit={produit} recherche={recherche} />
         : <div className="glass-panel" style={{ padding: '1rem', color: 'var(--text-muted)' }}>Choisissez une compagnie pour afficher son tableau de reversement.</div>)}
 
       <BordereauModal bordereau={ouvert} modes={modes} banques={banques} onClose={() => setOuvert(null)}

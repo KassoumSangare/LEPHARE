@@ -1,6 +1,7 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { FileSpreadsheet, FileText, ListChecks, Loader2, PencilLine, Printer, RefreshCw, Search, X } from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
+import { ChampChoix, ChampCompagnie, ChampProduit, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { CorrectionEncaissement } from '../../../components/cash/CorrectionEncaissement';
 import { aLeDroit } from '../../../utils/droits';
@@ -9,7 +10,7 @@ import {
   aujourdhui, correspondRecherche, dateFr, exporterEtatEncaissements, fcfa, messageErreurApi, recentsDabord,
 } from '../../../utils/financeUtils';
 import { imprimerRecapitulatifEncaissements } from '../../../utils/impressionsFinance';
-import { trierParLibelle } from '../../../utils/sortUtils';
+import { filtresRemplis, libelleCompagnie as nomDeLaCompagnie, libelleProduits } from '../../../utils/filtresAffaires';
 
 // État récapitulatif des encaissements : montant, mode, référence et statut de chaque quittance
 // encaissée, par compagnie (GET /api/finance/encaissements/). Statut : à reverser, reversé
@@ -17,9 +18,9 @@ import { trierParLibelle } from '../../../utils/sortUtils';
 // décaissement (prime mal affectée) est compté en négatif et déduit du reste à reverser de sa quittance.
 const COULEURS = { A_REVERSER: 'amber', PARTIEL: 'amber', REVERSE: 'emerald', ANNULE: 'rose', IMPAYE: 'rose', DECAISSEMENT: 'rose', DEDUIT: 'slate', REPRIS: 'slate', SANS_REVERSEMENT: 'slate' };
 const STATUTS = [
-  ['', 'Tous les statuts'], ['A_REVERSER', 'À reverser'], ['PARTIEL', 'Partiellement reversé'], ['REVERSE', 'Reversé à la compagnie'],
+  ['A_REVERSER', 'À reverser'], ['PARTIEL', 'Partiellement reversé'], ['REVERSE', 'Reversé à la compagnie'],
   ['DECAISSEMENT', 'Décaissement'], ['DEDUIT', 'Couvert par un décaissement'],
-  ['ANNULE', 'Annulé'], ['IMPAYE', 'Chèque impayé'], ['REPRIS', 'Importé'], ['SANS_REVERSEMENT', 'Sans reversement (Oreole Santé)'],
+  ['ANNULE', 'Annulé'], ['IMPAYE', 'Chèque impayé'], ['REPRIS', 'Importé'], ['SANS_REVERSEMENT', 'Sans reversement, Oreole Santé'],
 ];
 
 const Carte = ({ libelle, valeur, detail, couleur = 'var(--text-primary)' }) => (
@@ -34,9 +35,10 @@ export const EtatEncaissementsPage = () => {
   const { error: toastError } = useToast();
   const [compagnies, setCompagnies] = useState([]);
   const [modes, setModes] = useState([]);
-  const [filtres, setFiltres] = useState({ du: `${new Date().getFullYear()}-01-01`, au: aujourdhui(), compagnie: '', mode: '', statut: '' });
+  const [filtres, setFiltres] = useState({ du: `${new Date().getFullYear()}-01-01`, au: aujourdhui(), compagnie: '', produit: '', mode: '', statut: '' });
   const [etat, setEtat] = useState(null);
   const [chargement, setChargement] = useState(false);
+  const lecture = useRef(0);
   const [recherche, setRecherche] = useState('');
   // Correction d'une pièce saisie par erreur (référence, client, doublon) ; le serveur dit ce qui est permis
   const [aCorriger, setACorriger] = useState(null);
@@ -48,21 +50,25 @@ export const EtatEncaissementsPage = () => {
     settingsApi.getModesEncaissement().then((l) => setModes(Array.isArray(l) ? l : [])).catch(() => {});
   }, []);
 
+  // Réponse arrivée après un changement de filtre : écartée
   const charger = () => {
+    const numero = ++lecture.current;
     setChargement(true);
-    const params = Object.fromEntries(Object.entries(filtres).filter(([, v]) => v !== ''));
-    financeApi.etatEncaissements(params)
-      .then(setEtat)
-      .catch((err) => toastError(`État des encaissements indisponible : ${messageErreurApi(err)}`))
-      .finally(() => setChargement(false));
+    financeApi.etatEncaissements(filtresRemplis(filtres))
+      .then((r) => { if (numero === lecture.current) setEtat(r); })
+      .catch((err) => { if (numero === lecture.current) toastError(`État des encaissements indisponible : ${messageErreurApi(err)}`); })
+      .finally(() => { if (numero === lecture.current) setChargement(false); });
   };
-  useEffect(charger, []); // eslint-disable-line react-hooks/exhaustive-deps
+  // Relu dès qu'un filtre change, comme les commissions ; une date tapée au clavier est lue une fois la frappe finie
+  useEffect(() => {
+    const minuterie = setTimeout(charger, 300);
+    return () => clearTimeout(minuterie);
+  }, [filtres]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const libelleCompagnie = useMemo(
-    () => compagnies.find((c) => String(c.IdCompagnie ?? c.id) === String(filtres.compagnie))?.RaisonSociale || '',
-    [compagnies, filtres.compagnie],
-  );
-  const champ = (cle) => (e) => setFiltres((f) => ({ ...f, [cle]: e.target.value }));
+  const libelleCompagnie = nomDeLaCompagnie(compagnies, filtres.compagnie);
+  const produit = libelleProduits(filtres.produit);
+  const filtrer = (cle) => (valeur) => setFiltres((f) => ({ ...f, [cle]: valeur }));
+  const champ = (cle) => (e) => filtrer(cle)(e.target.value);
 
   // Recherche libre dans les lignes chargées (client, quittance, pièce, chèque, banque, date, montant…), du plus récent
   // au plus ancien ; totaux et exports portent sur les lignes trouvées
@@ -85,12 +91,13 @@ export const EtatEncaissementsPage = () => {
       return { ...acc, [g.Libelle]: g };
     }, {})),
   } : (etat && { ...etat, Lignes: lignesVisibles });
-  const exporter = (format) => etatAffiche && exporterEtatEncaissements(etatAffiche, { libelleCompagnie }, format);
+  const exporter = (format) => etatAffiche && exporterEtatEncaissements(etatAffiche, { libelleCompagnie, filtres: libelleFiltres() }, format);
 
   // Bordereau récapitulatif des encaissements de la période : imprimé (lignes affichées, recherche comprise) ou en
-  // Excel (filtres de période, compagnie, mode et statut, totaux en formules)
+  // Excel (filtres de période, compagnie, produit, mode et statut, totaux en formules)
   const [telechargement, setTelechargement] = useState(false);
   const libelleFiltres = () => [
+    produit && `Produit : ${produit}`,
     filtres.mode && `Mode : ${modes.find((m) => String(m.idmodeencaissement) === String(filtres.mode))?.libellemodepaiement || ''}`,
     filtres.statut && `Statut : ${STATUTS.find(([v]) => v === filtres.statut)?.[1] || ''}`,
     filtre && `Recherche : « ${recherche.trim()} »`,
@@ -99,9 +106,8 @@ export const EtatEncaissementsPage = () => {
   const telechargerRecapitulatif = async () => {
     setTelechargement(true);
     try {
-      const params = Object.fromEntries(Object.entries(filtres).filter(([, v]) => v !== ''));
-      await financeApi.telechargerRecapitulatifEncaissements(params,
-        `Bordereau recapitulatif des encaissements ${libelleCompagnie || 'toutes compagnies'} du ${dateFr(filtres.du)} au ${dateFr(filtres.au)}.xlsx`.replace(/\//g, '-'));
+      await financeApi.telechargerRecapitulatifEncaissements(filtresRemplis(filtres),
+        `Bordereau recapitulatif des encaissements ${[libelleCompagnie || 'toutes compagnies', produit].filter(Boolean).join(' ')} du ${dateFr(filtres.du)} au ${dateFr(filtres.au)}.xlsx`.replace(/\//g, '-'));
     } catch (err) {
       toastError(`Excel non téléchargé : ${messageErreurApi(err)}`);
     } finally {
@@ -129,45 +135,29 @@ export const EtatEncaissementsPage = () => {
           <label className="form-label" htmlFor="ee-au">Au</label>
           <input id="ee-au" type="date" className="form-control" value={filtres.au} onChange={champ('au')} />
         </div>
-        <div className="form-group" style={{ margin: 0 }}>
-          <label className="form-label" htmlFor="ee-cie">Compagnie</label>
-          <select id="ee-cie" className="form-control" value={filtres.compagnie} onChange={champ('compagnie')}>
-            <option value="">Toutes les compagnies</option>
-            {trierParLibelle(compagnies, (c) => c.RaisonSociale).map((c) => (
-              <option key={c.IdCompagnie ?? c.id} value={c.IdCompagnie ?? c.id}>{c.RaisonSociale}</option>
-            ))}
-          </select>
-        </div>
-        <div className="form-group" style={{ margin: 0 }}>
-          <label className="form-label" htmlFor="ee-mode">Mode</label>
-          <select id="ee-mode" className="form-control" value={filtres.mode} onChange={champ('mode')}>
-            <option value="">Tous les modes</option>
-            {modes.map((m) => <option key={m.idmodeencaissement} value={m.idmodeencaissement}>{m.libellemodepaiement}</option>)}
-          </select>
-        </div>
-        <div className="form-group" style={{ margin: 0 }}>
-          <label className="form-label" htmlFor="ee-statut">Statut</label>
-          <select id="ee-statut" className="form-control" value={filtres.statut} onChange={champ('statut')}>
-            {STATUTS.map(([v, l]) => <option key={v} value={v}>{l}</option>)}
-          </select>
-        </div>
-        <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+        <ChampCompagnie id="ee-cie" compagnies={compagnies} valeur={filtres.compagnie} onChange={filtrer('compagnie')} />
+        <ChampProduit id="ee-produit" valeur={filtres.produit} onChange={filtrer('produit')} />
+        <ChampChoix id="ee-mode" libelle="Mode" tous="Tous les modes" valeur={filtres.mode} onChange={filtrer('mode')}
+          options={modes.map((m) => [String(m.idmodeencaissement), m.libellemodepaiement])} />
+        <ChampChoix id="ee-statut" libelle="Statut" tous="Tous les statuts" valeur={filtres.statut} onChange={filtrer('statut')} options={STATUTS} />
+        <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-primary" onClick={charger} disabled={chargement} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            {chargement ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />} Afficher
+            {chargement ? <Loader2 size={15} className="spin" /> : <RefreshCw size={15} />} Actualiser
           </button>
-          <button type="button" className="btn btn-secondary" onClick={() => exporter('excel')} disabled={!etat} title="Exporter en Excel (lignes affichées)"><FileSpreadsheet size={15} /></button>
-          <button type="button" className="btn btn-secondary" onClick={() => exporter('pdf')} disabled={!etat} title="Imprimer / PDF"><FileText size={15} /></button>
+          <button type="button" className="btn btn-secondary" onClick={() => exporter('excel')} disabled={!etat} title="Lignes affichées, en Excel" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><FileSpreadsheet size={15} /> Excel</button>
+          <button type="button" className="btn btn-secondary" onClick={() => exporter('pdf')} disabled={!etat} title="Lignes affichées, en PDF" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><FileText size={15} /> PDF</button>
+          <EffacerFiltres actif={['compagnie', 'produit', 'mode', 'statut'].some((c) => filtres[c])} onClick={() => setFiltres((f) => ({ ...f, compagnie: '', produit: '', mode: '', statut: '' }))} />
         </div>
         <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '0.5rem', flexWrap: 'wrap', alignItems: 'center', borderTop: '1px dashed var(--border-subtle)', paddingTop: '0.75rem' }}>
           <span style={{ fontSize: '0.82rem', color: 'var(--text-secondary)', marginRight: 'auto' }}>
-            Bordereau récapitulatif des encaissements du {dateFr(filtres.du)} au {dateFr(filtres.au)}{libelleCompagnie ? ` - ${libelleCompagnie}` : ''}
+            Bordereau récapitulatif des encaissements du {dateFr(filtres.du)} au {dateFr(filtres.au)}{[libelleCompagnie, produit].filter(Boolean).map((x) => ` - ${x}`).join('')}
           </span>
           <button type="button" className="btn btn-primary" onClick={imprimerRecapitulatif} disabled={!etat || chargement}
             style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
             <Printer size={15} /> Bordereau récapitulatif
           </button>
           <button type="button" className="btn btn-secondary" onClick={telechargerRecapitulatif} disabled={!etat || telechargement || filtre}
-            title={filtre ? 'Retirez la recherche : l\'Excel reprend les filtres de période, compagnie, mode et statut' : 'Bordereau récapitulatif en Excel (totaux en formules)'}
+            title={filtre ? 'Retirez la recherche : l\'Excel reprend les filtres de période, compagnie, produit, mode et statut' : 'Bordereau récapitulatif en Excel (totaux en formules)'}
             style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
             {telechargement ? <Loader2 size={15} className="spin" /> : <FileSpreadsheet size={15} />} En Excel
           </button>

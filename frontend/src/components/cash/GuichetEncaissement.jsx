@@ -88,7 +88,7 @@ export const construireLignes = (quittances = [], packages = []) => {
       regleAujourdhui: regles.length
         ? { Montant: regles.reduce((t, r) => t + (Number(r.Montant) || 0), 0), Heure: regles.map((r) => r.Heure).sort().pop() || '', Par: regles[0].Par }
         : null,
-      package: p, minene, idContrat: reference.IdContrat ?? null, sousLignes,
+      package: p, minene, idContrat: reference.IdContrat ?? null, sousLignes, idProduits: membres.map((m) => m.IdProduit),
     };
   });
   const simples = quittances.filter((q) => !dansPackage.has(q.NumeroQuittance)).map((q) => ({
@@ -98,7 +98,7 @@ export const construireLignes = (quittances = [], packages = []) => {
     produit: q.Produit || '', avenant: q.Avenant || '', codeAvenant: q.CodeAvenant || '',
     dateEmission: q.DateEmission || '', dateEffet: q.DateEffet || '', dateExpiration: q.DateExpiration || '',
     prime: Number(q.PrimeTtc) || 0, encaisse: Number(q.Encaisse) || 0, reste: Number(q.Reste) || 0,
-    regleAujourdhui: q.RegleAujourdhui || null, package: null, idContrat: q.IdContrat ?? null,
+    regleAujourdhui: q.RegleAujourdhui || null, package: null, idContrat: q.IdContrat ?? null, idProduits: [q.IdProduit],
   }));
   return [...lignesPackages, ...simples]
     .sort((a, b) => String(b.dateEmission).localeCompare(String(a.dateEmission)) || (b.idContrat || 0) - (a.idContrat || 0));

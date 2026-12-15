@@ -9,16 +9,17 @@ import { financeApi, settingsApi } from '../../../api/endpoints';
 import {
   Anime, Detail, francs, heureMaj, Jauge, MiniBarres, nombre, pluriel, pourcent, Repartition, Section, Tuile,
 } from '../../../components/common/Cockpit';
+import { ChampChoix, ChampCompagnie, ChampProduit, ChampRecherche, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
 import { MontantSaisi } from '../../../components/common/MontantSaisi';
 import { SqueletteLignes } from '../../../components/common/Squelette';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { useToast } from '../../../context/ToastContext';
 import { exportToExcel, exportToPdf } from '../../../utils/exportUtils';
+import { filtresRemplis, libelleCompagnie, libelleProduits } from '../../../utils/filtresAffaires';
 import { aujourdhui, bornesMois, dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
 import { imprimerCourrierReclamation, imprimerEtatRecapitulatifCommissions, imprimerRecapitulatifReclamation } from '../../../utils/impressionsFinance';
 import { documentsCompagnie } from '../../../utils/parametrage';
-import { trierParLibelle } from '../../../utils/sortUtils';
 import { useActualisationAuto } from '../../../utils/useActualisationAuto';
 import { ChequeReconnu } from './ChequeReconnu';
 import { arrondi, envoyerAvecConfirmation, montantFr, useChequeReconnu } from './chequesOutils';
@@ -30,7 +31,7 @@ import { arrondi, envoyerAvecConfirmation, montantFr, useChequeReconnu } from '.
 // non payées, état récapitulatif (payées / en attente de paiement, par compagnie et par mois, imprimable
 // et en Excel). Les apporteurs ont leur module : pages/admin/apporteurs/ApporteursPage.jsx.
 // Demande du 2026-12-08 (« dynamisme des commissions encaissées ») : les indicateurs portent sur toutes les quittances de
-// la compagnie et de la période (Synthese de GET finance/commissions/), quel que soit le filtre du tableau ; chiffres relus
+// la compagnie, du produit, de la période et de la recherche (Synthese de GET finance/commissions/), quel que soit le filtre du tableau ; chiffres relus
 // à chaque changement de filtre, chaque minute et après chaque règlement, sans bouton « Afficher ».
 const COULEURS = { A_RECLAMER: 'blue', RECLAMEE: 'amber', PARTIELLE: 'amber', PAYEE: 'emerald', EMISE: 'amber', ANNULEE: 'rose' };
 // Filtres du tableau : valeur du paramètre statut, libellé, compteur de la synthèse
@@ -38,7 +39,10 @@ const FILTRES_STATUT = [
   ['A_RECLAMER', 'À réclamer', 'A_RECLAMER'], ['RECLAMEES', 'Réclamées, en attente', 'RECLAMEES'],
   ['PAYEES', 'Encaissées', 'PAYEES'], ['', 'Toutes', 'TOUTES'],
 ];
-// Raccourcis de période (date du reversement)
+// Filtres communs aux trois vues (demande du 2026-12-15) : compagnie, produit, période, recherche
+const FILTRES_VIDES = { compagnie: '', produit: '', du: '', au: '', q: '' };
+const STATUTS_BORDEREAU = [['EMISE', 'Émise'], ['PARTIELLE', 'Payée partiellement'], ['PAYEE', 'Payée'], ['ANNULEE', 'Annulée']];
+// Raccourcis de période (date du reversement, ou de l'émission pour les bordereaux)
 const PERIODES = [['mois', 'Ce mois'], ['precedent', 'Mois précédent'], ['annee', 'Cette année'], ['tout', 'Tout']];
 const bornesPeriode = (cle) => {
   const jour = aujourdhui();
@@ -753,7 +757,8 @@ export const CommissionDashboardPage = () => {
   const [onglet, setOnglet] = useState('etat');
   const [compagnies, setCompagnies] = useState([]);
   const [banques, setBanques] = useState([]);
-  const [filtres, setFiltres] = useState({ compagnie: '', du: '', au: '', statut: 'A_RECLAMER' });
+  const [filtres, setFiltres] = useState({ ...FILTRES_VIDES, statut: 'A_RECLAMER' });
+  const [statutBordereau, setStatutBordereau] = useState('');
   const [etat, setEtat] = useState(null);
   const [selection, setSelection] = useState(new Set());
   const [periode, setPeriode] = useState(bornesMois());
@@ -769,6 +774,7 @@ export const CommissionDashboardPage = () => {
   // Numéro de la dernière lecture : une réponse arrivée après un changement de filtre est écartée
   const lectureEtat = useRef(0);
   const lectureRecap = useRef(0);
+  const lectureBordereaux = useRef(0);
   const tableau = useRef(null);
 
   useEffect(() => {
@@ -781,7 +787,7 @@ export const CommissionDashboardPage = () => {
     const numero = ++lectureEtat.current;
     if (!silencieux) setChargement(true);
     try {
-      const r = await financeApi.commissions(Object.fromEntries(Object.entries(filtres).filter(([, v]) => v !== '')));
+      const r = await financeApi.commissions(filtresRemplis(filtres));
       if (numero !== lectureEtat.current) return;
       setEtat(r);
       // Cases cochées gardées tant que leur quittance est encore à réclamer (relecture automatique pendant la préparation)
@@ -794,8 +800,8 @@ export const CommissionDashboardPage = () => {
       if (numero === lectureEtat.current) setChargement(false);
     }
   };
-  // État récapitulatif : compagnie et période de reversement des filtres (le statut ne s'y applique pas)
-  const paramsRecap = () => Object.fromEntries(['compagnie', 'du', 'au'].filter((c) => filtres[c] !== '').map((c) => [c, filtres[c]]));
+  // État récapitulatif et bordereaux : mêmes filtres, sans le statut des commissions
+  const paramsRecap = () => filtresRemplis({ ...filtres, statut: '' });
   const chargerRecap = async ({ silencieux = false } = {}) => {
     const numero = ++lectureRecap.current;
     if (!silencieux) setChargementRecap(true);
@@ -813,28 +819,36 @@ export const CommissionDashboardPage = () => {
     try {
       const periodeRecap = [filtres.du && `du ${dateFr(filtres.du)}`, filtres.au && `au ${dateFr(filtres.au)}`].filter(Boolean).join(' ') || 'toutes périodes';
       await financeApi.telechargerRecapitulatifCommissions(paramsRecap(),
-        `Etat recapitulatif des commissions ${recap?.Compagnie || 'toutes compagnies'} ${periodeRecap}.xlsx`.replace(/\//g, '-'));
+        `Etat recapitulatif des commissions ${[recap?.Compagnie || 'toutes compagnies', libelleProduits(filtres.produit), periodeRecap].filter(Boolean).join(' ')}.xlsx`.replace(/\//g, '-'));
     } catch (err) {
       toastError(`Excel non téléchargé : ${messageErreurApi(err)}`);
     } finally {
       setTelechargement(false);
     }
   };
-  const chargerReclamations = ({ silencieux = false } = {}) => financeApi.reclamations(filtres.compagnie ? { compagnie: filtres.compagnie } : {})
-    .then((r) => setReclamations(r.Reclamations || []))
-    .catch((err) => { if (!silencieux) toastError(`Bordereaux indisponibles : ${messageErreurApi(err)}`); });
+  const chargerReclamations = ({ silencieux = false } = {}) => {
+    const numero = ++lectureBordereaux.current;
+    return financeApi.reclamations(paramsRecap())
+      .then((r) => { if (numero === lectureBordereaux.current) setReclamations(r.Reclamations || []); })
+      .catch((err) => { if (!silencieux && numero === lectureBordereaux.current) toastError(`Bordereaux indisponibles : ${messageErreurApi(err)}`); });
+  };
 
   // Chiffres relus dès qu'un filtre change ; une date tapée au clavier est lue une fois la frappe finie
   useEffect(() => {
     const minuterie = setTimeout(() => chargerEtat(), 250);
     return () => clearTimeout(minuterie);
-  }, [filtres.compagnie, filtres.du, filtres.au, filtres.statut]); // eslint-disable-line react-hooks/exhaustive-deps
-  useEffect(() => { chargerReclamations(); }, [filtres.compagnie]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [filtres]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Filtres communs aux trois vues : tout sauf le statut, propre à l'état des commissions
+  const affaires = [filtres.compagnie, filtres.produit, filtres.du, filtres.au, filtres.q];
+  useEffect(() => {
+    const minuterie = setTimeout(() => chargerReclamations(), 250);
+    return () => clearTimeout(minuterie);
+  }, affaires); // eslint-disable-line react-hooks/exhaustive-deps
   useEffect(() => {
     if (onglet !== 'recapitulatif') return undefined;
     const minuterie = setTimeout(() => chargerRecap(), 250);
     return () => clearTimeout(minuterie);
-  }, [onglet, filtres.compagnie, filtres.du, filtres.au]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [onglet, ...affaires]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const actualiser = (options) => {
     chargerEtat(options);
@@ -854,7 +868,10 @@ export const CommissionDashboardPage = () => {
     if (suivant.has(l.IdDetailReversement)) suivant.delete(l.IdDetailReversement); else suivant.add(l.IdDetailReversement);
     return suivant;
   });
-  const champ = (cle) => (e) => setFiltres((f) => ({ ...f, [cle]: e.target.value }));
+  const filtrer = (cle) => (valeur) => setFiltres((f) => ({ ...f, [cle]: valeur }));
+  const champ = (cle) => (e) => filtrer(cle)(e.target.value);
+  const filtree = affaires.some(Boolean);
+  const bordereauxAffiches = reclamations.filter((r) => !statutBordereau || r.Statut === statutBordereau);
   const periodeActive = PERIODES.find(([cle]) => {
     const [du, au] = bornesPeriode(cle);
     return du === filtres.du && au === filtres.au;
@@ -927,6 +944,8 @@ export const CommissionDashboardPage = () => {
       title: `ÉTAT DES COMMISSIONS - ${libelle.toUpperCase()}`,
       subtitle: [filtres.du && `reversements du ${dateFr(filtres.du)}`, filtres.au && `au ${dateFr(filtres.au)}`].filter(Boolean).join(' '),
       metadata: {
+        'Compagnie': libelleCompagnie(compagnies, filtres.compagnie) || 'Toutes les compagnies', 'Produit': libelleProduits(filtres.produit) || 'Tous les produits',
+        ...(filtres.q ? { 'Recherche': filtres.q } : {}),
         'Quittances': String(totaux?.Nombre || 0), 'Primes reversées': `${fcfa(totaux?.PrimesReversees)} F`,
         'Commissions dues': `${fcfa(totaux?.CommissionDue)} F`, 'Commissions encaissées': `${fcfa(totaux?.CommissionPayee)} F`, 'Reste dû': `${fcfa(totaux?.Reste)} F`,
       },
@@ -963,36 +982,30 @@ export const CommissionDashboardPage = () => {
       <div className="cockpit-segments cm-onglets" role="tablist" aria-label="Commissions du cabinet">
         <Onglet actif={onglet === 'etat'} onClick={() => setOnglet('etat')} icone={Coins}>État des commissions</Onglet>
         <Onglet actif={onglet === 'recapitulatif'} onClick={() => setOnglet('recapitulatif')} icone={ClipboardList}>État récapitulatif payées / en attente</Onglet>
-        <Onglet actif={onglet === 'bordereaux'} onClick={() => setOnglet('bordereaux')} icone={FileText} compte={reclamations.length}>Bordereaux de réclamation</Onglet>
+        <Onglet actif={onglet === 'bordereaux'} onClick={() => setOnglet('bordereaux')} icone={FileText} compte={bordereauxAffiches.length}>Bordereaux de réclamation</Onglet>
       </div>
 
       <div className="glass-panel cm-filtres">
-        <div className="form-group cm-compagnie">
-          <label className="form-label" htmlFor="cm-cie">Compagnie</label>
-          <select id="cm-cie" className="form-control" value={filtres.compagnie} onChange={champ('compagnie')}>
-            <option value="">Toutes les compagnies</option>
-            {trierParLibelle(compagnies, (c) => c.RaisonSociale).map((c) => <option key={c.IdCompagnie ?? c.id} value={c.IdCompagnie ?? c.id}>{c.RaisonSociale}</option>)}
-          </select>
+        <ChampCompagnie id="cm-cie" className="cm-compagnie" compagnies={compagnies} valeur={filtres.compagnie} onChange={filtrer('compagnie')} />
+        <ChampProduit id="cm-produit" valeur={filtres.produit} onChange={filtrer('produit')} />
+        <ChampRecherche id="cm-q" className="cm-recherche" valeur={filtres.q} onChange={filtrer('q')} placeholder="Client, police, quittance, bordereau…" />
+        {onglet === 'bordereaux' && <ChampChoix id="cm-statut-bordereau" libelle="Statut" tous="Tous les statuts" options={STATUTS_BORDEREAU} valeur={statutBordereau} onChange={setStatutBordereau} />}
+        <div className="form-group">
+          <label className="form-label" htmlFor="cm-du">{onglet === 'bordereaux' ? 'Bordereaux émis du' : 'Primes reversées du'}</label>
+          <input id="cm-du" type="date" className="form-control" value={filtres.du} onChange={champ('du')} />
         </div>
-        {onglet !== 'bordereaux' && (
-          <>
-            <div className="form-group">
-              <label className="form-label" htmlFor="cm-du">Primes reversées du</label>
-              <input id="cm-du" type="date" className="form-control" value={filtres.du} onChange={champ('du')} />
-            </div>
-            <div className="form-group">
-              <label className="form-label" htmlFor="cm-au">au</label>
-              <input id="cm-au" type="date" className="form-control" value={filtres.au} onChange={champ('au')} />
-            </div>
-            <div className="cockpit-segments" role="group" aria-label="Période de reversement">
-              {PERIODES.map(([cle, libelle]) => (
-                <button key={cle} type="button" aria-pressed={periodeActive === cle} className={periodeActive === cle ? 'actif' : ''} onClick={() => choisirPeriode(cle)}>
-                  {libelle}
-                </button>
-              ))}
-            </div>
-          </>
-        )}
+        <div className="form-group">
+          <label className="form-label" htmlFor="cm-au">au</label>
+          <input id="cm-au" type="date" className="form-control" value={filtres.au} onChange={champ('au')} />
+        </div>
+        <div className="cockpit-segments" role="group" aria-label={onglet === 'bordereaux' ? "Période d'émission" : 'Période de reversement'}>
+          {PERIODES.map(([cle, libelle]) => (
+            <button key={cle} type="button" aria-pressed={periodeActive === cle} className={periodeActive === cle ? 'actif' : ''} onClick={() => choisirPeriode(cle)}>
+              {libelle}
+            </button>
+          ))}
+        </div>
+        <EffacerFiltres actif={filtree || (onglet === 'bordereaux' && Boolean(statutBordereau))} onClick={() => { setFiltres((f) => ({ ...FILTRES_VIDES, statut: f.statut })); setStatutBordereau(''); }} />
         {onglet === 'recapitulatif' && (
           <div className="cm-actions">
             <button type="button" className="btn btn-secondary" onClick={() => imprimerEtatRecapitulatifCommissions(recap)} disabled={!recap || chargementRecap}>
@@ -1131,7 +1144,7 @@ export const CommissionDashboardPage = () => {
                 </tr>
               </thead>
               <tbody>
-                {reclamations.map((r) => (
+                {bordereauxAffiches.map((r) => (
                   <tr key={r.IdReclamation}>
                     <td style={{ fontFamily: 'var(--font-mono)' }}>{r.Reference}</td><td>{r.Compagnie}</td>
                     <td>{dateFr(r.PeriodeDebut)} – {dateFr(r.PeriodeFin)}</td><td>{dateFr(r.DateEmission)}</td>
@@ -1146,7 +1159,9 @@ export const CommissionDashboardPage = () => {
                     </td>
                   </tr>
                 ))}
-                {!reclamations.length && <tr><td colSpan={10} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>Aucun bordereau de réclamation émis.</td></tr>}
+                {!bordereauxAffiches.length && <tr><td colSpan={10} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
+                  {filtree || statutBordereau ? 'Aucun bordereau de réclamation pour ces critères.' : 'Aucun bordereau de réclamation émis.'}
+                </td></tr>}
               </tbody>
             </table>
           </div>

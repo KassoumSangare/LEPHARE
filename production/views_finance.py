@@ -40,6 +40,9 @@ from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 from autorisations.permissions import DroitDeLaRoute
 from autorisations.rbac import a_le_droit
 
+from .filtres_finance import (
+    CHAMPS_COMMISSION, CHAMPS_ENCAISSEMENT, correspond, libelle_produits, produits_demandes, recherche_demandee, retenir, texte_filtres,
+)
 from .reste_encaissement import reste_a_encaisser
 
 AUTHENTIFICATION = [KnoxOrDemoTokenAuthentication, BasicAuthentication]
@@ -131,6 +134,14 @@ def _iso(valeur):
     if isinstance(valeur, datetime):
         valeur = valeur.date()
     return valeur.isoformat()
+
+
+def _produits(parametres):
+    """?produit= : nos des produits demandés (vide : tous)."""
+    try:
+        return produits_demandes(parametres.get("produit"))
+    except ValueError as erreur:
+        raise ErreurFinance(str(erreur))
 
 
 # ------------------------------------------------------------------ lignes d'encaissement
@@ -497,7 +508,7 @@ def _operateurs(ids_encaissement):
 
 def donnees_etat_encaissements(parametres, utilisateur=None):
     """État des encaissements (écran, bordereau récapitulatif imprimé et Excel) : une ligne par quittance encaissée
-    du … au … (date de saisie), filtres compagnie, mode et statut ; annulés et chèques impayés hors totaux."""
+    du … au … (date de saisie), filtres compagnie, produit, mode, statut et recherche ; annulés et chèques impayés hors totaux."""
     du = _date(parametres.get("du"), "Du", obligatoire=False) or date(date.today().year, 1, 1)
     au = _date(parametres.get("au"), "Au", obligatoire=False) or date.today()
     if du > au:
@@ -511,9 +522,13 @@ def donnees_etat_encaissements(parametres, utilisateur=None):
     if parametres.get("mode"):
         conditions.append("e.idmodepaiement = %s")
         params.append(_entier(parametres["mode"], "Mode"))
+    produits, recherche = _produits(parametres), recherche_demandee(parametres.get("q"))
+    if produits:
+        conditions.append("q.idproduit = ANY(%s)")
+        params.append(produits)
     brutes = _lignes(SQL_LIGNES_ENCAISSEMENT + " WHERE " + " AND ".join(conditions) + " ORDER BY e.dateencaissement, e.idencaissement, de.iddetailencaissement", params)
     restes = _restes_nets({l["numeroquittance"] for l in brutes})
-    lignes = [_ligne_encaissement(l, restes) for l in brutes]
+    lignes = retenir([_ligne_encaissement(l, restes) for l in brutes], recherche, CHAMPS_ENCAISSEMENT)
     statut = parametres.get("statut")
     if statut:
         lignes = [l for l in lignes if l["Statut"] == statut]
@@ -537,7 +552,7 @@ def donnees_etat_encaissements(parametres, utilisateur=None):
 
     valides = [l for l in lignes if l["Statut"] not in ("ANNULE", "IMPAYE")]
     return {
-        "Du": du.isoformat(), "Au": au.isoformat(),
+        "Du": du.isoformat(), "Au": au.isoformat(), "Filtres": texte_filtres(libelle_produits(produits), recherche),
         "Lignes": lignes,
         "ParMode": totaux("Mode"),
         "ParCompagnie": totaux("Compagnie"),
@@ -897,7 +912,7 @@ def _ligne_commission(l):
     }
 
 
-def _commissions(id_compagnie=None, du=None, au=None, ids=None, id_reclamation=None):
+def _commissions(id_compagnie=None, du=None, au=None, ids=None, id_reclamation=None, produits=None, recherche=""):
     conditions, params = [], []
     if id_compagnie:
         conditions.append("r.idcompagnie = %s")
@@ -914,9 +929,13 @@ def _commissions(id_compagnie=None, du=None, au=None, ids=None, id_reclamation=N
     if id_reclamation:
         conditions.append("d.iddetailreversement IN (SELECT detail_reversement_id FROM std_detail_reclamation_commission WHERE reclamation_id = %s)")
         params.append(id_reclamation)
+    if produits:
+        conditions.append("q.idproduit = ANY(%s)")
+        params.append(list(produits))
     sql = SQL_COMMISSIONS + "".join(f" AND {c}" for c in conditions) + " ORDER BY r.datereversement, d.iddetailreversement"
     # Reversements suivants d'une quittance (solde) : sans commission, la commission entière étant due au premier
-    return [_ligne_commission(l) for l in _lignes(sql, params) if l["commissiondue"] or l["commissionpayee"]]
+    lignes = [_ligne_commission(l) for l in _lignes(sql, params) if l["commissiondue"] or l["commissionpayee"]]
+    return retenir(lignes, recherche, CHAMPS_COMMISSION)
 
 
 def _totaux_commissions(lignes):
@@ -939,7 +958,7 @@ FILTRES_COMMISSION = {
 
 
 def _tableau_commissions(lignes, jour):
-    """Situation des commissions de toutes les quittances de la sélection (compagnie et période), quel que soit le filtre
+    """Situation des commissions de toutes les quittances de la sélection (compagnie, produit, période, recherche), quel que soit le filtre
     de statut du tableau : synthèse, nombre et montant par filtre, synthèse par compagnie, règlements des assureurs imputés
     sur ces quittances (par mois du règlement, ce mois-ci, derniers reçus) et bordereaux en attente de règlement."""
     compteurs = {"A_RECLAMER": [l for l in lignes if l["Statut"] == "A_RECLAMER"], "TOUTES": lignes}
@@ -985,15 +1004,16 @@ def _tableau_commissions(lignes, jour):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def etat_commissions(request):
-    """GET /api/finance/commissions/?compagnie=&du=&au=&statut= : quittances reversées et leur commission.
+    """GET /api/finance/commissions/?compagnie=&produit=&du=&au=&q=&statut= : quittances reversées et leur commission.
     statut : A_RECLAMER, RECLAMEE, PARTIELLE, PAYEE ou PAYEES / NON_PAYEES / RECLAMEES (regroupements).
-    Lignes, Total et ParCompagnie suivent le statut ; Synthese porte sur toutes les quittances de la compagnie et de la
-    période (commissions encaissées, en attente, à réclamer), situation au jour."""
+    Lignes, Total et ParCompagnie suivent le statut ; Synthese porte sur toutes les quittances de la compagnie, du produit, de
+    la période et de la recherche (commissions encaissées, en attente, à réclamer), situation au jour."""
     try:
         id_compagnie, du, au = _filtres_recapitulatif(request)
+        affaires = _filtres_affaires(request)
     except ErreurFinance as erreur:
         return _erreur(erreur)
-    toutes = _commissions(id_compagnie, du, au)
+    toutes = _commissions(id_compagnie, du, au, **affaires)
     statut = request.query_params.get("statut")
     if statut in FILTRES_COMMISSION:
         lignes = [l for l in toutes if FILTRES_COMMISSION[statut](l)]
@@ -1098,13 +1118,13 @@ def _reglements_commissions(ids):
     ]
 
 
-def recapitulatif_commissions(id_compagnie=None, du=None, au=None, jour=None):
+def recapitulatif_commissions(id_compagnie=None, du=None, au=None, jour=None, produits=None, recherche=""):
     """État récapitulatif des commissions des primes reversées du … au … (date du reversement), situation au jour :
     synthèse par compagnie et par mois, règlements reçus des assureurs, bordereaux réclamés en attente de règlement
     (ancienneté depuis leur émission) et commissions pas encore réclamées. Les règlements sont comptés pour la part
     imputée sur ces quittances : leur total est celui des commissions payées."""
     jour = jour or date.today()
-    lignes = _commissions(id_compagnie, du, au)
+    lignes = _commissions(id_compagnie, du, au, produits=produits, recherche=recherche)
     par_compagnie, par_mois, par_reclamation, a_reclamer = OrderedDict(), OrderedDict(), OrderedDict(), OrderedDict()
     for l in sorted(lignes, key=lambda l: (l["Compagnie"], l["IdCompagnie"] or 0)):
         par_compagnie.setdefault((l["IdCompagnie"], l["Compagnie"]), []).append(l)
@@ -1150,6 +1170,7 @@ def recapitulatif_commissions(id_compagnie=None, du=None, au=None, jour=None):
         nom = reglages_compagnie(id_compagnie, raison)["NomBordereau"]
     return {
         "IdCompagnie": id_compagnie, "Compagnie": nom, "Du": _iso(du), "Au": _iso(au), "Situation": jour.isoformat(),
+        "Filtres": texte_filtres(libelle_produits(produits), recherche),
         "Total": _synthese_commissions(lignes),
         "ParCompagnie": [{"IdCompagnie": i, "Compagnie": c, **_synthese_commissions(ls)} for (i, c), ls in par_compagnie.items()],
         "ParMois": [{"Mois": m, **_synthese_commissions(ls)} for m, ls in par_mois.items()],
@@ -1168,14 +1189,19 @@ def _filtres_recapitulatif(request):
     return _entier(request.query_params.get("compagnie"), "Compagnie", obligatoire=False) or None, du, au
 
 
+def _filtres_affaires(request):
+    """?produit= et ?q= des états de commissions, en plus de la compagnie et de la période."""
+    return {"produits": _produits(request.query_params), "recherche": recherche_demandee(request.query_params.get("q"))}
+
+
 @api_view(["GET"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def etat_recapitulatif_commissions(request):
-    """GET /api/finance/commissions/recapitulatif/?compagnie=&du=&au= : commissions payées et en attente de paiement
+    """GET /api/finance/commissions/recapitulatif/?compagnie=&produit=&du=&au=&q= : commissions payées et en attente de paiement
     (réclamées ou non) des primes reversées sur la période, par compagnie et par mois."""
     try:
-        return Response(recapitulatif_commissions(*_filtres_recapitulatif(request)))
+        return Response(recapitulatif_commissions(*_filtres_recapitulatif(request), **_filtres_affaires(request)))
     except ErreurFinance as erreur:
         return _erreur(erreur)
 
@@ -1257,11 +1283,34 @@ def _reference_bordereau(lignes, jour):
     return numero_bordereau(premiere["NumeroQuittance"], jour)
 
 
+def _reclamations_des_affaires(produits, recherche):
+    """Bordereaux de réclamation qui portent au moins une quittance de ces produits et de cette recherche (n° du bordereau, compagnie,
+    client, police, quittance, référence du règlement), bordereaux annulés compris."""
+    lignes = _lignes(
+        """
+        SELECT x.id, x.reference, cie.raisonsociale AS compagnie, q.numeroquittance, q.numeropolice,
+               TRIM(cl.nom || ' ' || COALESCE(cl.prenoms, '')) AS client,
+               (SELECT STRING_AGG(DISTINCT CONCAT_WS(' ', pc.reference, pc.reference_paiement), ' ') FROM std_detail_paiement_commission dp
+                JOIN std_paiement_commission pc ON pc.id = dp.paiement_id
+                WHERE dp.detail_reversement_id = dx.detail_reversement_id AND NOT dp.est_annule AND x.statut <> 'ANNULEE') AS reglements
+        FROM std_reclamation_commission x
+        JOIN std_detail_reclamation_commission dx ON dx.reclamation_id = x.id
+        JOIN stdquittance q ON q.idquittance = dx.quittance_id
+        LEFT JOIN stdcompagnie cie ON cie.idcompagnie = x.compagnie_id
+        LEFT JOIN stdclient cl ON cl.idclient = q.idclient
+        WHERE NOT %s OR q.idproduit = ANY(%s)
+        """,
+        [bool(produits), list(produits)],
+    )
+    return {l["id"] for l in lignes if correspond(recherche, [v for cle, v in l.items() if cle != "id"])}
+
+
 @api_view(["GET", "POST"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
 def reclamations(request):
-    """GET /api/finance/commissions/reclamations/?compagnie= ; POST : bordereau récapitulatif de
+    """GET /api/finance/commissions/reclamations/?compagnie=&produit=&du=&au=&q= (période : émission du bordereau) ;
+    POST : bordereau récapitulatif de
     reversement (réclamation des commissions) { IdCompagnie, PeriodeDebut, PeriodeFin,
     DetailsReversement: [id], Notes }"""
     from commissions.models import DetailReclamationCommission, ReclamationCommission
@@ -1269,8 +1318,19 @@ def reclamations(request):
 
     if request.method == "GET":
         requete = ReclamationCommission.objects.select_related("compagnie").order_by("-date_emission", "-id")
-        if request.query_params.get("compagnie"):
-            requete = requete.filter(compagnie_id=int(request.query_params["compagnie"]))
+        try:
+            id_compagnie, du, au = _filtres_recapitulatif(request)
+            affaires = _filtres_affaires(request)
+        except ErreurFinance as erreur:
+            return _erreur(erreur)
+        if id_compagnie:
+            requete = requete.filter(compagnie_id=id_compagnie)
+        if du:
+            requete = requete.filter(date_emission__gte=du)
+        if au:
+            requete = requete.filter(date_emission__lte=au)
+        if affaires["produits"] or affaires["recherche"]:
+            requete = requete.filter(pk__in=_reclamations_des_affaires(**affaires))
         return Response({"Reclamations": [_reclamation_json(r) for r in requete]})
 
     try:

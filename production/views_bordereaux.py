@@ -40,6 +40,7 @@ from rest_framework.response import Response
 
 from configuration_api.parametrage import valeur_parametre
 
+from .filtres_finance import libelle_produits
 from .models import BordereauReversement
 from .reste_encaissement import reste_a_encaisser
 from .views_finance import (
@@ -59,6 +60,7 @@ from .views_finance import (
     _iso,
     _lignes,
     _nombre,
+    _produits,
     _restes_nets,
     controle_paiement_cabinet,
     debut_reversements,
@@ -207,6 +209,7 @@ def _infos_quittance(q):
         "IdQuittance": q["idquittance"],
         "NumeroQuittance": q["numeroquittance"],
         "IdContrat": q["idcontrat"],
+        "IdProduit": q["idproduit"],
         "Client": q["client"] or "",
         "Branche": branche,
         "Assurance": f"Assurance {branche}",
@@ -438,8 +441,14 @@ SQL_ENTETES = """
             JOIN stddetailencaissement de ON de.iddetailencaissement = d.iddetailencaissement
             JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
             JOIN stdclient cl ON cl.idclient = q.idclient
-            WHERE d.idreversement = r.idreversement) AS clients
+            WHERE d.idreversement = r.idreversement) AS clients, aff.produits, aff.affaires
     FROM stdreversementcompagnie r
+    LEFT JOIN LATERAL (SELECT ARRAY_AGG(DISTINCT q.idproduit) AS produits,
+                              STRING_AGG(DISTINCT CONCAT_WS(' ', q.numeropolice, q.numeroquittance), ' ') AS affaires
+                       FROM stddetailreversement d
+                       JOIN stddetailencaissement de ON de.iddetailencaissement = d.iddetailencaissement
+                       JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
+                       WHERE d.idreversement = r.idreversement) aff ON TRUE
     LEFT JOIN lephare_bordereau_reversement b ON b.idreversement = r.idreversement
     LEFT JOIN stdcompagnie cie ON cie.idcompagnie = r.idcompagnie
     LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = r.idmodereversement
@@ -463,6 +472,8 @@ def _entete_json(e):
         "IdCompagnie": e["idcompagnie"],
         "Compagnie": e["compagnie"] or "",
         "Clients": e["clients"] or "",
+        "Produits": [p for p in e["produits"] or [] if p],
+        "Affaires": e["affaires"] or "",
         "NombreQuittances": e["nombre"],
         "MontantReverse": _nombre(e["montantreversement"]),
         "MontantAReverser": 0.0 if direct else _nombre(e["montantreversement"]),
@@ -730,7 +741,7 @@ def _courrier(entete, lignes, cheques, reglages, precedents, paiements, date_bor
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
 def bordereaux(request):
-    """GET /api/finance/bordereaux/?compagnie=&du=&au=&nature= : bordereaux émis.
+    """GET /api/finance/bordereaux/?compagnie=&produit=&du=&au=&nature= : bordereaux émis (produit : au moins une quittance).
     POST {IdCompagnie, DateBordereau, Numero, Lignes: [IdDetailEncaissement], Paiement: {IdMode, IdBanque,
     NumeroCheque, DatePaiement, NomEmetteur}} : un bordereau par nature (ordre des règlements) ; la prime encaissée est
     transmise entière ; le paiement d'OREOLE (bordereau de reversement) peut être saisi ici ou plus tard."""
@@ -743,6 +754,10 @@ def bordereaux(request):
             conditions.append("COALESCE(b.nature, 'REVERSEMENT') = %s")
             params.append(request.query_params["nature"])
         try:
+            produits = _produits(request.query_params)
+            if produits:
+                conditions.append("aff.produits::bigint[] && %s::bigint[]")
+                params.append(produits)
             for cle, operateur in (("du", ">="), ("au", "<=")):
                 if request.query_params.get(cle):
                     conditions.append(f"COALESCE(b.datebordereau, r.datereversement) {operateur} %s")
@@ -1085,6 +1100,13 @@ def _periode_tableau(request):
     return id_compagnie, du, au
 
 
+def _tableau_filtre(request, id_compagnie, du, au):
+    """Lignes du tableau de reversement du produit demandé (?produit=) et libellé de ce produit pour les titres."""
+    produits = _produits(request.query_params)
+    lignes = tableau_reversement(id_compagnie, du, au)
+    return [l for l in lignes if not produits or l["IdProduit"] in produits], libelle_produits(produits)
+
+
 def _nom_compagnie(id_compagnie):
     with connection.cursor() as cursor:
         cursor.execute("SELECT raisonsociale FROM stdcompagnie WHERE idcompagnie = %s", [id_compagnie])
@@ -1096,13 +1118,13 @@ def _nom_compagnie(id_compagnie):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def tableau(request):
-    """GET /api/finance/tableau-reversement/?compagnie=&du=&au=&feuille= : tableau de reversement de la compagnie
+    """GET /api/finance/tableau-reversement/?compagnie=&produit=&du=&au=&feuille= : tableau de reversement de la compagnie
     (feuille : TOUT, SOLDEES, NON_SOLDEES, COMMISSIONS_PERCUES, COMMISSIONS_NON_PERCUES)."""
     try:
         id_compagnie, du, au = _periode_tableau(request)
+        lignes, produit = _tableau_filtre(request, id_compagnie, du, au)
     except ErreurFinance as erreur:
         return _erreur(erreur)
-    lignes = tableau_reversement(id_compagnie, du, au)
     feuille = request.query_params.get("feuille") or "TOUT"
     if feuille in FEUILLES:
         lignes = [l for l in lignes if FEUILLES[feuille][2](l)]
@@ -1112,7 +1134,7 @@ def tableau(request):
     recap = [{"Mois": m, **{c: sum(l[c] for l in ls) for c in CHAMPS_TOTAUX}} for m, ls in mois.items()]
     reglages = reglages_compagnie(id_compagnie, _nom_compagnie(id_compagnie))
     return Response({
-        "Compagnie": reglages["NomBordereau"], "Du": du.isoformat(), "Au": au.isoformat(),
+        "Compagnie": reglages["NomBordereau"], "Produit": produit, "Du": du.isoformat(), "Au": au.isoformat(),
         "Lignes": lignes, "Recapitulatif": recap,
         "Total": {c: sum(l[c] for l in lignes) for c in CHAMPS_TOTAUX},
         "Feuilles": [{"Code": c, "Libelle": v[0]} for c, v in FEUILLES.items()],
@@ -1291,14 +1313,16 @@ def _classeur_tableau(lignes, nom, du, au):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def tableau_excel(request):
-    """GET /api/finance/tableau-reversement/excel/?compagnie=&du=&au= : classeur COMMI-MOIS, une feuille par état
+    """GET /api/finance/tableau-reversement/excel/?compagnie=&produit=&du=&au= : classeur COMMI-MOIS, une feuille par état
     (tableau complet, primes soldées, primes non soldées, commissions perçues, commissions non perçues)."""
     try:
         id_compagnie, du, au = _periode_tableau(request)
+        lignes, produit = _tableau_filtre(request, id_compagnie, du, au)
     except ErreurFinance as erreur:
         return _erreur(erreur)
     nom = reglages_compagnie(id_compagnie, _nom_compagnie(id_compagnie))["NomBordereau"]
-    contenu = _classeur_tableau(tableau_reversement(id_compagnie, du, au), nom, du, au)
+    nom = f"{nom} {produit.upper()}".strip()
+    contenu = _classeur_tableau(lignes, nom, du, au)
     reponse = HttpResponse(contenu, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     fichier = f"TABLEAU DE REVERSEMENT {nom} {du:%d-%m-%Y} au {au:%d-%m-%Y}.xlsx".replace("/", "-")
     reponse["Content-Disposition"] = f'attachment; filename="{fichier}"'
@@ -1538,7 +1562,7 @@ def _classeur_recapitulatif_commissions(r, nom):
         fusion(ws, 2, 1, n, titre, gras=True, taille=15, fond=gris)
         ws.row_dimensions[2].height = 34
         fusion(ws, 3, 1, n, f"{titre_cie} - PRIMES REVERSEES {periode}", gras=True)
-        fusion(ws, 4, 1, n, f"Situation au {situation}", gauche=False)
+        fusion(ws, 4, 1, n, " - ".join(x for x in (f"Situation au {situation}", r.get("Filtres")) if x), gauche=False)
         return ws
 
     def entetes(ws, ligne, libelles, premiere=1):
@@ -1681,19 +1705,21 @@ def _classeur_recapitulatif_commissions(r, nom):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def recapitulatif_commissions_excel(request):
-    """GET /api/finance/commissions/recapitulatif/excel/?compagnie=&du=&au= : état récapitulatif des commissions
+    """GET /api/finance/commissions/recapitulatif/excel/?compagnie=&produit=&du=&au=&q= : état récapitulatif des commissions
     payées et en attente de paiement (4 feuilles)."""
-    from .views_finance import _filtres_recapitulatif, recapitulatif_commissions
+    from .views_finance import _filtres_affaires, _filtres_recapitulatif, recapitulatif_commissions
 
     try:
         id_compagnie, du, au = _filtres_recapitulatif(request)
+        affaires = _filtres_affaires(request)
     except ErreurFinance as erreur:
         return _erreur(erreur)
-    r = recapitulatif_commissions(id_compagnie, du, au)
+    r = recapitulatif_commissions(id_compagnie, du, au, **affaires)
     reponse = HttpResponse(_classeur_recapitulatif_commissions(r, r["Compagnie"]),
                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     periode = _periode_texte(r["Du"], r["Au"]).replace("/", "-")
-    fichier = f"ETAT RECAPITULATIF DES COMMISSIONS {r['Compagnie'] or 'TOUTES COMPAGNIES'} {periode}.xlsx"
+    produit = libelle_produits(affaires["produits"]).upper().replace("/", "-")
+    fichier = f"ETAT RECAPITULATIF DES COMMISSIONS {r['Compagnie'] or 'TOUTES COMPAGNIES'} {f'{produit} ' if produit else ''}{periode}.xlsx"
     reponse["Content-Disposition"] = f'attachment; filename="{fichier.replace(chr(39), " ")}"'
     return reponse
 
@@ -1829,7 +1855,7 @@ def _classeur_recapitulatif_encaissements(etat, nom, filtres_texte):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def recapitulatif_encaissements_excel(request):
-    """GET /api/finance/encaissements/recapitulatif/excel/?du=&au=&compagnie=&mode=&statut= : bordereau récapitulatif
+    """GET /api/finance/encaissements/recapitulatif/excel/?du=&au=&compagnie=&produit=&mode=&statut=&q= : bordereau récapitulatif
     des encaissements de la période (mêmes lignes et totaux que l'état des encaissements)."""
     from .views_finance import LIBELLES_STATUT, donnees_etat_encaissements
 
@@ -1844,6 +1870,8 @@ def recapitulatif_encaissements_excel(request):
         filtres.append(f"Mode : {etat['Lignes'][0]['Mode']}" if etat["Lignes"] else "Mode choisi")
     if request.query_params.get("statut") in LIBELLES_STATUT:
         filtres.append(f"Statut : {LIBELLES_STATUT[request.query_params['statut']]}")
+    if etat["Filtres"]:
+        filtres.append(etat["Filtres"])
     reponse = HttpResponse(_classeur_recapitulatif_encaissements(etat, nom, " - ".join(filtres)),
                            content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
     fichier = f"BORDEREAU RECAPITULATIF DES ENCAISSEMENTS {nom or 'TOUTES COMPAGNIES'} {_periode_texte(etat['Du'], etat['Au'])}"

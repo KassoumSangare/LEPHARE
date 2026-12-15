@@ -474,7 +474,7 @@ export const imprimerEtatRecapitulatifCommissions = (r) => {
       <div class="brd-titre">ETAT RECAPITULATIF DES COMMISSIONS</div><div></div>
     </div>
     <div class="brd-cie">${e(r.Compagnie || 'TOUTES LES COMPAGNIES')}</div>
-    <div class="rcm-infos">Commissions payées et en attente de paiement - ${e(periodeEtat(r.Du, r.Au))} - situation au <b>${jma(r.Situation)}</b></div>
+    <div class="rcm-infos">Commissions payées et en attente de paiement - ${e(periodeEtat(r.Du, r.Au))} - situation au <b>${jma(r.Situation)}</b>${r.Filtres ? ` - ${e(r.Filtres)}` : ''}</div>
     <div class="rcm-cartes">
       <div class="rcm-carte"><span>Commissions dues</span><b>${f(t.CommissionDue)} F</b><small>${t.Nombre || 0} quittance(s) - ${f(t.PrimesReversees)} F reversés</small></div>
       <div class="rcm-carte"><span>Commissions payées</span><b>${f(t.CommissionPayee)} F</b><small>Recouvré : ${pourcent(t.TauxRecouvrement)}</small></div>

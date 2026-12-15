@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
 import { DataTable } from '../../../components/common/DataTable';
+import { ChampChoix, ChampProduit, ChampRecherche, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { cashApi, mineneApi, oreoleApi, settingsApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
@@ -12,6 +13,7 @@ import { formatDate } from '../../../utils/dateUtils';
 import { exportToExcel, exportToPdf, printRecuEncaissement, printRecuReglementCommun } from '../../../utils/exportUtils';
 import { ouvrirApercuImpression } from '../../../utils/apercuImpression';
 import { correspondRecherche } from '../../../utils/financeUtils';
+import { estDuProduit, libelleProduits } from '../../../utils/filtresAffaires';
 
 /* =========================================================================
    ENCAISSEMENT DES PRIMES
@@ -29,7 +31,7 @@ const ouvrirFenetreRecu = (message) => {
   return fenetre;
 };
 
-const FILTRES_VIDES = { du: '', au: '', compagnie: '', etat: '', recherche: '' };
+const FILTRES_VIDES = { du: '', au: '', compagnie: '', produit: '', etat: '', recherche: '' };
 
 export const CashCollectionPage = () => {
   const { error: toastError } = useToast();
@@ -162,6 +164,7 @@ export const CashCollectionPage = () => {
     if (filtres.du && (!emission || emission < filtres.du)) return false;
     if (filtres.au && (!emission || emission > filtres.au)) return false;
     if (filtres.compagnie && !l.compagnies.includes(filtres.compagnie)) return false;
+    if (filtres.produit && !l.idProduits.some((p) => estDuProduit(filtres.produit, p))) return false;
     if (filtres.etat === 'rien' && l.encaisse > 0) return false;
     if (filtres.etat === 'acompte' && !(l.encaisse > 0)) return false;
     return correspondRecherche(filtres.recherche, [...champsRecherche(l), l.prime, l.reste]);
@@ -175,9 +178,10 @@ export const CashCollectionPage = () => {
     const charge = {
       filename: 'Etat_Encaissement_Primes',
       title: 'ÉTAT DES PRIMES À ENCAISSER',
-      subtitle: `${periode} - ${filtres.compagnie || 'Toutes les compagnies'}`,
+      subtitle: [periode, filtres.compagnie || 'Toutes les compagnies', libelleProduits(filtres.produit)].filter(Boolean).join(' - '),
       metadata: {
         'Compagnie': filtres.compagnie || 'Toutes les compagnies',
+        'Produit': libelleProduits(filtres.produit) || 'Tous les produits',
         'État': filtres.etat === 'rien' ? 'Rien encaissé' : filtres.etat === 'acompte' ? 'Acompte versé' : 'Tous',
         'Recherche': filtres.recherche || 'Aucune',
         'Nombre de quittances': String(lignesFiltrees.length),
@@ -396,13 +400,9 @@ export const CashCollectionPage = () => {
               <label className="form-label" htmlFor="encaissement-au">Émission au</label>
               <input id="encaissement-au" type="date" className="form-control" value={filtres.au} onChange={champFiltre('au')} />
             </div>
-            <div className="form-group" style={{ margin: 0 }}>
-              <label className="form-label" htmlFor="encaissement-compagnie">Compagnie</label>
-              <select id="encaissement-compagnie" className="form-control" value={filtres.compagnie} onChange={champFiltre('compagnie')}>
-                <option value="">Toutes les compagnies</option>
-                {compagnies.map((compagnie) => <option key={compagnie} value={compagnie}>{compagnie}</option>)}
-              </select>
-            </div>
+            <ChampChoix id="encaissement-compagnie" libelle="Compagnie" tous="Toutes les compagnies" options={compagnies.map((c) => [c, c])}
+              valeur={filtres.compagnie} onChange={(compagnie) => setFiltres((f) => ({ ...f, compagnie }))} />
+            <ChampProduit id="encaissement-produit" valeur={filtres.produit} onChange={(produit) => setFiltres((f) => ({ ...f, produit }))} />
             <div className="form-group" style={{ margin: 0 }}>
               <label className="form-label" htmlFor="encaissement-etat">État</label>
               <select id="encaissement-etat" className="form-control" value={filtres.etat} onChange={champFiltre('etat')}>
@@ -411,16 +411,9 @@ export const CashCollectionPage = () => {
                 <option value="acompte">Acompte versé</option>
               </select>
             </div>
-            <div style={{ position: 'relative' }}>
-              <label className="form-label" htmlFor="encaissement-recherche">Recherche</label>
-              <Search size={15} style={{ position: 'absolute', left: 10, bottom: 11, color: 'var(--text-muted)' }} />
-              <input id="encaissement-recherche" type="search" className="form-control" style={{ paddingLeft: '2rem' }}
-                value={filtres.recherche} onChange={champFiltre('recherche')} placeholder="Police, client, quittance…" />
-            </div>
-            <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-              <button type="button" className="btn btn-secondary" onClick={() => setFiltres(FILTRES_VIDES)} title="Effacer les filtres">
-                <X size={15} /> Réinitialiser
-              </button>
+            <ChampRecherche id="encaissement-recherche" valeur={filtres.recherche} onChange={(recherche) => setFiltres((f) => ({ ...f, recherche }))} placeholder="Police, client, quittance…" />
+            <div style={{ gridColumn: '1 / -1', display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
+              <EffacerFiltres actif={Object.values(filtres).some(Boolean)} onClick={() => setFiltres(FILTRES_VIDES)} />
               <button type="button" className="btn btn-secondary" onClick={() => exporterEtat('excel')} disabled={!lignesFiltrees.length}
                 title="Exporter les résultats filtrés en Excel">
                 <FileSpreadsheet size={15} /> Excel

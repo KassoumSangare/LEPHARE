@@ -33,6 +33,7 @@ from rest_framework import permissions, status
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
 
+from .filtres_finance import produits_demandes
 from .renouvellement import AUTHENTIFICATION, _lignes
 from .reste_encaissement import sql_reste
 
@@ -336,10 +337,14 @@ def _lignes_commission(cursor, condition, parametres):
         SELECT c.idcommission, c.idrattachement, c.idapporteur, c.idcontrat, c.idquittance, c.numeropolice, c.numeroquittance, c.mouvement, c.client, c.dateemission, c.assiette,
                c.assiettemontant, c.taux, c.montant, c.montantunitaire, c.assuresmanuel, c.statut, c.motifannulation, c.dateannulation, c.annulepar, a.code,
                TRIM(a.nom || ' ' || COALESCE(a.prenoms, '')) AS apporteur,
-               q.primettc, COALESCE(q.mt_encaisse, 0) AS encaisse, {sql_reste("q")} AS reste, r.idreglement, r.numero AS numeroreglement, r.datereglement
+               q.primettc, COALESCE(q.mt_encaisse, 0) AS encaisse, {sql_reste("q")} AS reste, r.idreglement, r.numero AS numeroreglement, r.datereglement,
+               TRIM(p.libelleproduit) AS branche, cie.raisonsociale AS compagnie
         FROM lephare_commission_apporteur c
         JOIN stdapporteur a ON a.idapporteur = c.idapporteur
         LEFT JOIN stdquittance q ON q.idquittance = c.idquittance
+        LEFT JOIN stdproduit p ON p.idproduit = q.idproduit
+        LEFT JOIN stdcontrat ct ON ct.idcontrat = c.idcontrat
+        LEFT JOIN stdcompagnie cie ON cie.idcompagnie = ct.idcompagnie
         LEFT JOIN LATERAL (SELECT x.idreglement, x.numero, x.datereglement FROM lephare_detail_reglement_apporteur d
                            JOIN lephare_reglement_apporteur x ON x.idreglement = d.idreglement
                            WHERE d.idcommission = c.idcommission AND x.statut = 'V' ORDER BY x.idreglement DESC LIMIT 1) r ON TRUE
@@ -351,6 +356,7 @@ def _json_commission(c):
     return {
         "IdCommission": c["idcommission"], "IdRattachement": c["idrattachement"], "IdApporteur": c["idapporteur"], "Apporteur": c["apporteur"], "Code": c["code"],
         "IdContrat": c["idcontrat"], "NumeroPolice": (c["numeropolice"] or "").strip(), "NumeroQuittance": (c["numeroquittance"] or "").strip(), "Mouvement": c["mouvement"], "Client": c["client"],
+        "Branche": c["branche"] or "", "Compagnie": (c["compagnie"] or "").strip(),
         "DateEmission": _iso(c["dateemission"]), "Assiette": c["assiette"], "LibelleAssiette": ASSIETTES.get(c["assiette"], c["assiette"]), "AssietteMontant": _nombre(c["assiettemontant"]),
         "Taux": _nombre(c["taux"]), "Montant": _nombre(c["montant"]), "Statut": c["statut"], "LibelleStatut": STATUTS.get(c["statut"], c["statut"]),
         "MontantUnitaire": _nombre(c["montantunitaire"]), "Assures": int(c["assiettemontant"] or 0) if c["assiette"] == "PAR_ASSURE" else None,
@@ -665,9 +671,33 @@ def annuler_commission(cursor, id_commission, motif, user):
 
 
 # ------------------------------------------------------------------ lectures
+def _filtres_contrat(parametres, produit, compagnie, modele="{}"):
+    """Conditions ?produit= et ?compagnie= sur les colonnes données ; modele : requête qui les entoure (EXISTS…), reprise pour chacune."""
+    condition, valeurs = [], []
+    try:
+        produits = produits_demandes(parametres.get("produit"))
+    except ValueError as erreur:
+        raise ErreurApporteur(str(erreur))
+    if produits:
+        condition.append(modele.format(f"{produit} = ANY(%s)"))
+        valeurs.append(produits)
+    if _entier(parametres.get("compagnie")):
+        condition.append(modele.format(f"{compagnie} = %s"))
+        valeurs.append(_entier(parametres.get("compagnie")))
+    return condition, valeurs
+
+
+# Contrat d'une ligne de commission (c) : son produit et sa compagnie
+CONTRAT_DE_LA_COMMISSION = "EXISTS (SELECT 1 FROM stdcontrat k WHERE k.idcontrat = c.idcontrat AND {})"
+# Contrats des commissions d'un règlement (r) : au moins une de ce produit, de cette compagnie
+CONTRATS_DU_REGLEMENT = """EXISTS (SELECT 1 FROM lephare_detail_reglement_apporteur dr JOIN lephare_commission_apporteur c ON c.idcommission = dr.idcommission
+    JOIN stdcontrat k ON k.idcontrat = c.idcontrat WHERE dr.idreglement = r.idreglement AND {})"""
+
+
 def _filtres_commissions(parametres):
-    """Par apporteur, par affaire (police, quittance, client) et par période (date d'émission de la quittance)."""
-    condition, valeurs = ["TRUE"], []
+    """Par apporteur, par compagnie, par produit, par affaire (police, quittance, client) et par période (date d'émission de la quittance)."""
+    condition, valeurs = _filtres_contrat(parametres, "k.idproduit", "k.idcompagnie", CONTRAT_DE_LA_COMMISSION)
+    condition.insert(0, "TRUE")
     if _entier(parametres.get("apporteur")):
         condition.append("c.idapporteur = %s")
         valeurs.append(_entier(parametres.get("apporteur")))
@@ -706,7 +736,8 @@ def liste_commissions(cursor, parametres):
 def liste_affaires(cursor, parametres):
     """Une ligne par apporteur et par affaire : qui, à quel taux, combien généré, où en est le règlement."""
     synchroniser(cursor)
-    condition, valeurs = ["TRUE"], []
+    condition, valeurs = _filtres_contrat(parametres, "d.idproduit", "COALESCE(ct.idcompagnie, d.idcompagnie)")
+    condition.insert(0, "TRUE")
     if _entier(parametres.get("apporteur")):
         condition.append("l.idapporteur = %s")
         valeurs.append(_entier(parametres.get("apporteur")))
@@ -724,7 +755,7 @@ def liste_affaires(cursor, parametres):
     lignes = _lignes(cursor, f"""
         SELECT l.idrattachement, l.idapporteur, l.iddevis, l.numerodevis, l.taux, l.assiette, l.montantforfait, l.actif, l.datecreation, l.operateur, a.code,
                TRIM(a.nom || ' ' || COALESCE(a.prenoms, '')) AS apporteur, ct.idcontrat, ct.numeropolice, TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')) AS client,
-               TRIM(p.libelleproduit) AS branche,
+               TRIM(p.libelleproduit) AS branche, MAX(cie.raisonsociale) AS compagnie,
                COALESCE(SUM(x.montant) FILTER (WHERE x.statut = 'PAYEE'), 0) AS payee, COALESCE(SUM(x.montant) FILTER (WHERE x.statut = 'A_PAYER'), 0) AS apayer,
                COALESCE(SUM(x.montant) FILTER (WHERE x.statut = 'ANNULEE'), 0) AS annulee
         FROM lephare_affaire_apporteur l
@@ -732,7 +763,8 @@ def liste_affaires(cursor, parametres):
         LEFT JOIN stddevis d ON d.iddevis = l.iddevis
         LEFT JOIN stdclient cl ON cl.idclient = d.idclient
         LEFT JOIN stdproduit p ON p.idproduit = d.idproduit
-        LEFT JOIN LATERAL (SELECT c.idcontrat, c.numeropolice FROM stdcontrat c WHERE c.iddevis = l.iddevis ORDER BY c.idcontrat DESC LIMIT 1) ct ON TRUE
+        LEFT JOIN LATERAL (SELECT c.idcontrat, c.numeropolice, c.idcompagnie FROM stdcontrat c WHERE c.iddevis = l.iddevis ORDER BY c.idcontrat DESC LIMIT 1) ct ON TRUE
+        LEFT JOIN stdcompagnie cie ON cie.idcompagnie = COALESCE(ct.idcompagnie, d.idcompagnie)
         LEFT JOIN lephare_commission_apporteur x ON x.idrattachement = l.idrattachement
         WHERE {' AND '.join(condition)}
         GROUP BY l.idrattachement, a.code, a.nom, a.prenoms, ct.idcontrat, ct.numeropolice, cl.nom, cl.prenoms, p.libelleproduit
@@ -742,7 +774,7 @@ def liste_affaires(cursor, parametres):
         code, libelle = _etat_reglement(bool(l["idcontrat"]), bool(l["payee"]), bool(l["apayer"]), bool(l["annulee"]))
         resultat.append({
             "IdRattachement": l["idrattachement"], "IdApporteur": l["idapporteur"], "Code": l["code"], "Apporteur": l["apporteur"], "IdDevis": l["iddevis"], "NumeroDevis": l["numerodevis"],
-            "IdContrat": l["idcontrat"], "NumeroPolice": (l["numeropolice"] or "").strip(), "Client": l["client"], "Branche": l["branche"] or "", "Taux": _nombre(l["taux"]),
+            "IdContrat": l["idcontrat"], "NumeroPolice": (l["numeropolice"] or "").strip(), "Client": l["client"], "Branche": l["branche"] or "", "Compagnie": (l["compagnie"] or "").strip(), "Taux": _nombre(l["taux"]),
             "Assiette": l["assiette"], "LibelleAssiette": ASSIETTES.get(l["assiette"], l["assiette"]), "MontantForfait": _nombre(l["montantforfait"]), "Actif": l["actif"],
             "MontantUnitaire": _nombre(l["montantforfait"]) if l["assiette"] == "PAR_ASSURE" else None,
             "DateCreation": _iso(l["datecreation"]), "Operateur": l["operateur"], "CommissionGeneree": _nombre(l["payee"] + l["apayer"]), "Payee": _nombre(l["payee"]),
@@ -752,7 +784,8 @@ def liste_affaires(cursor, parametres):
 
 
 def liste_reglements(cursor, parametres):
-    condition, valeurs = ["TRUE"], []
+    condition, valeurs = _filtres_contrat(parametres, "k.idproduit", "k.idcompagnie", CONTRATS_DU_REGLEMENT)
+    condition.insert(0, "TRUE")
     if _entier(parametres.get("apporteur")):
         condition.append("r.idapporteur = %s")
         valeurs.append(_entier(parametres.get("apporteur")))
