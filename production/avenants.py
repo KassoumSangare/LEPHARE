@@ -53,6 +53,8 @@ CODES_PRIME = ("AFN", "REN", "RPP", "TRP", "INC", "MOD", "RET")
 CODES_HISTORIQUE = ("AFN", "REN", "RPP", "TRP", "INC", "MOD", "RET", "RES", "CHI", "ANL", "ANP")
 NATURE_RISTOURNE, NATURE_COMPTANT, STATUT_EN_COURS = "R", "C", 1
 MOTIF_MINIMUM = 5
+# Écart d'arrondi admis entre les lignes d'un contrat et sa prime facturée (TTC arrondie aux 5 F), plus 1 F par ligne
+TOLERANCE_ARRONDI = 5
 # Compléments de ligne recopiés avec la ligne (tables présentes selon les branches)
 COMPLEMENTS = ("stdcomplementdevisdetailauto", "stdcomplementdevisdetailvoyage", "stdcomplementdevisdetailsante",
                "stdcomplementdevisdetailrc", "stdcomplementdevisdetaildommage")
@@ -222,16 +224,34 @@ def _actuelle(alias, matricule):
     return matricule
 
 
+def _prime_facturee(contrat, auto):
+    """Prime nette et taxe (hors part de l'accessoire) facturées par un contrat, d'après son en-tête. Automobile : prime
+    déduite de la TTC, somme exacte de ses éléments, hors FGA et CEDEAO ; sa taxe est recalculée par l'avenant."""
+    accessoire, taxe = _d(contrat["accessoire"]), _d(contrat["taxe"])
+    if auto:
+        return _d(contrat["primettc"]) - accessoire - taxe - _d(contrat["fga"]) - _d(contrat["cedeao"]), ZERO
+    prime = _d(contrat["primenette"])
+    return prime, (taxe * prime / (prime + accessoire) if prime + accessoire else ZERO)
+
+
+def _ramener(montants, cible):
+    """Montants des lignes ramenés au total facturé, au prorata (parts égales s'ils sont tous nuls)."""
+    total = sum(montants, ZERO)
+    return [m * cible / total if total else cible / len(montants) for m in montants]
+
+
 def _ristournes(cursor, base, date_acte, matricules):
     """
     Prime qui reste à courir après date_acte pour chaque objet (clé : immatriculation ou matricule en vigueur), cumulée
-    sur les contrats de la période qui le portent. Retour {matricule: {"Ht", "Fga", "Taxe", "Garanties": {idg: ht}}}
+    sur les contrats de la période qui le portent. Ce qui est rendu est une part de la prime facturée : les lignes qui n'en
+    font pas le total (RC : prime sur l'en-tête seul ; polices reprises d'un fichier) y sont ramenées. Retour {matricule: {"Ht", "Fga", "Taxe", "Garanties": {idg: ht}}}
     en montants positifs non arrondis.
     """
     auto = base["idproduit"] == ID_PRODUIT_AUTO
     alias = _alias_immatriculation(cursor, base)
     contrats = _lignes(cursor, f"""
-        SELECT c.idcontrat, c.dateeffet::date AS effet, c.dateexpiration::date AS expiration
+        SELECT c.idcontrat, c.dateeffet::date AS effet, c.dateexpiration::date AS expiration, c.primenette, c.accessoire,
+               c.taxe, c.fga, c.cedeao, c.primettc
         FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
         WHERE c.numeropolice = %s AND COALESCE(c.idcontratannulation, 0) = 0 AND a.codeavenant IN {CODES_PRIME}
           AND c.dateeffet::date BETWEEN %s AND %s
@@ -248,18 +268,25 @@ def _ristournes(cursor, base, date_acte, matricules):
                              FROM stdcontratdetgarantie g WHERE g.idcontratdetail = d.idcontratdetail AND g.acquise), '[]') AS garanties
             FROM stdcontratdetail d WHERE d.idcontrat = %s ORDER BY d.idcontratdetail
         """, [contrat["idcontrat"]])
+        if not lignes:
+            continue
         for ligne in lignes:
+            ligne["garanties"] = [(int(i), _d(p)) for i, p in ligne["garanties"]]
+        # Automobile : la CEDEAO (montant légal fixe) ne se ristourne pas ; le FGA est porté par la ligne
+        primes = [_d(l["primenette"]) - sum((p for i, p in l["garanties"] if auto and i == ID_CEDEAO), ZERO) for l in lignes]
+        taxes = [_d(l["taxe"]) for l in lignes]
+        prime_facturee, taxe_facturee = _prime_facturee(contrat, auto)
+        if abs(sum(primes, ZERO) - prime_facturee) > TOLERANCE_ARRONDI + len(lignes):
+            primes, taxes = _ramener(primes, prime_facturee), _ramener(taxes, taxe_facturee)
+        for ligne, prime_ligne, taxe_ligne in zip(lignes, primes, taxes):
             cle = _actuelle(alias, ligne["matricule"])
             if cle not in resultat:
                 continue
-            garanties = [(int(i), _d(p)) for i, p in ligne["garanties"]]
-            # Automobile : la CEDEAO (montant légal fixe) ne se ristourne pas ; le FGA est porté par la ligne
-            cedeao = sum((p for i, p in garanties if auto and i == ID_CEDEAO), ZERO)
-            ht = _d(ligne["primenette"]) - cedeao
+            garanties = ligne["garanties"]
             cumul = resultat[cle]
-            cumul["Ht"] += ht * fraction
+            cumul["Ht"] += prime_ligne * fraction
             cumul["Fga"] += _d(ligne["fga"]) * fraction if auto else ZERO
-            cumul["Taxe"] += _d(ligne["taxe"]) * fraction
+            cumul["Taxe"] += taxe_ligne * fraction
             for idg, prime in garanties:
                 if idg in (ID_FGA, ID_CEDEAO) and auto:
                     continue
@@ -388,11 +415,12 @@ def _vers_json(calcul):
 
 # ------------------------------------------------------------------ écriture
 def _colonnes(cursor, table):
-    """Colonnes d'une table : (nom, générée) ; les identifiants générés ne se recopient pas."""
+    """Colonnes d'une table : (nom, générée) ; les identifiants générés ne se recopient pas.
+    Serveurs en PostgreSQL 11 : pas de pg_attribute.attgenerated (arrivé en version 12)."""
     cursor.execute(
         """SELECT a.attname, (a.attidentity <> '' OR COALESCE(pg_get_expr(d.adbin, d.adrelid), '') LIKE 'nextval%%')
            FROM pg_attribute a LEFT JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-           WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped AND a.attgenerated = ''
+           WHERE a.attrelid = %s::regclass AND a.attnum > 0 AND NOT a.attisdropped
            ORDER BY a.attnum""",
         [table],
     )
