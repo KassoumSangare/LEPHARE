@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
 import { AlertTriangle, ArrowLeft, Ban, Car, FileSignature, Loader2, Search, UserMinus } from 'lucide-react';
 import { contractApi } from '../../../api/endpoints';
+import { MontantSaisi } from '../../../components/common/MontantSaisi';
 import { useToast } from '../../../context/ToastContext';
 import { confirmer } from '../../../utils/dialogue';
 import { messageErreurApi } from '../../../utils/financeUtils';
@@ -42,7 +43,8 @@ export const AvenantPolicePage = () => {
   const [vehicule, setVehicule] = useState('');
   const [immatriculation, setImmatriculation] = useState('');
   const [ristourne, setRistourne] = useState(true);
-  const [accessoire, setAccessoire] = useState('');
+  // Accessoires : null tant qu'ils ne sont pas saisis, ceux du barème de la compagnie sont alors repris du serveur
+  const [accessoire, setAccessoire] = useState(null);
   const [motif, setMotif] = useState('');
   const [filtre, setFiltre] = useState('');
   const [calcul, setCalcul] = useState({ resultat: null, erreur: '', enCours: false });
@@ -73,6 +75,7 @@ export const AvenantPolicePage = () => {
     setObjets([]);
     setVehicule('');
     setImmatriculation('');
+    setAccessoire(null);
   }, [type]);
 
   const aEcheance = type === 'RES' && contrat && dateEffet > contrat.DateExpiration;
@@ -82,7 +85,7 @@ export const AvenantPolicePage = () => {
     Objets: type === 'RET' ? objets : type === 'CHI' && vehicule ? [vehicule] : [],
     NouvelleImmatriculation: type === 'CHI' ? immatriculation.trim().toUpperCase() : '',
     Ristourne: type !== 'CHI' && ristourne && !aEcheance,
-    Accessoire: Number(String(accessoire).replace(/\s/g, '')) || 0,
+    Accessoire: accessoire,
   }), [type, dateEffet, objets, vehicule, immatriculation, ristourne, aEcheance, accessoire]);
   const complet = Boolean(type && dateEffet) && (type !== 'RET' || objets.length > 0)
     && (type !== 'CHI' || (vehicule && payload.NouvelleImmatriculation.length >= 4));
@@ -196,8 +199,8 @@ export const AvenantPolicePage = () => {
                   )}
                   <label className="avenant-champ">
                     <span>Accessoires de l’avenant</span>
-                    <input type="text" inputMode="numeric" className="form-control" value={accessoire} placeholder="0"
-                      onChange={(e) => setAccessoire(e.target.value.replace(/[^\d\s]/g, ''))} />
+                    <MontantSaisi decimales={false} value={accessoire ?? calcul.resultat?.Accessoire ?? 0}
+                      onChange={(n) => setAccessoire(n ?? 0)} aria-label="Accessoires de l’avenant" />
                   </label>
                 </div>
 

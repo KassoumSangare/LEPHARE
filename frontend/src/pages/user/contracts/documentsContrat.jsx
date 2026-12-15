@@ -7,6 +7,8 @@ import { estAvenantPolice, imprimerAvenantPolice } from '../../../utils/impressi
 import { FenetrePieceJointe, usePieceJointe } from '../../../components/common/PieceJointe';
 import { Modal } from '../../../components/common/Modal';
 import { TYPES_PIECES_AUTO } from '../../../utils/lectureDocumentsAuto';
+import { exporterRisquesAuto } from '../../../utils/risquesAuto';
+import { useToast } from '../../../context/ToastContext';
 import { PiecesFlotteAuto, PiecesVehiculeAuto } from '../quotes/PiecesVehiculeAuto';
 import { ContractDocumentsModal } from './ContractDocumentsModal';
 import { ReleveCompteModal } from './ReleveCompteModal';
@@ -26,6 +28,7 @@ import { CourrierRenouvellementModal } from '../clients/CourrierRenouvellementMo
  * placer dans la page), mineneConnexes (IA et RC rattachées à une police Santé MINENE) et ouvrirReleve.
  */
 export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}) => {
+  const { success, error: toastError } = useToast();
   const contrat = contract || {};
   const id = contrat.idcontrat || idContrat;
   // Voyage : l'attestation d'assurance et d'assistance voyage est le seul document imprimé
@@ -108,6 +111,9 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
   const idContratFactureMinene = mineneConnexes?.Minene ? (contrat.raw?.idcontrat || id) : policeSanteMinene?.IdContrat;
 
   const imprimer = (cle, libelle, ouvrir) => ({ cle, libelle, action: 'Imprimer', ouvrir, fenetre: false });
+  const exporterVehicules = () => exporterRisquesAuto({ contrat: id })
+    .then(() => success('Le fichier Excel des véhicules a été téléchargé.'))
+    .catch((err) => toastError(err.message));
   // Courrier de renouvellement des branches hormis la Santé (modèle OREOLE « plus divers », 2026-12-01) : contrats en cours du
   // client renouvelés le même jour que celui-ci ; ni IA ou RC MINENE, ni contrat qui ne se renouvelle pas (règle du 2026-12-02,
   // production/contrats_renouvelables.py : Voyage annuel compris, Transport exclu sauf police annuelle hors GUCE ; sans cette
@@ -161,6 +167,8 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
     ...(contratAutoMono || contratAutoFlotte ? [
       { cle: 'pieces-vehicule', libelle: contratAutoFlotte ? 'Pièces des véhicules' : 'Pièces du véhicule', detail: resumePiecesVehicule,
         action: 'Consulter', ouvrir: () => setPiecesVehiculeOuvertes(true), fenetre: true },
+      { cle: 'excel-vehicules', libelle: contratAutoFlotte ? 'Excel des véhicules pour NSIA' : 'Excel du véhicule pour NSIA',
+        action: 'Exporter', ouvrir: exporterVehicules, fenetre: false },
     ] : []),
     ...(pieceJointe?.Presente ? [
       { cle: 'piece-jointe', libelle: 'Pièce jointe', detail: pieceJointe.Nom, action: 'Consulter', ouvrir: () => setPieceOuverte(true), fenetre: true },

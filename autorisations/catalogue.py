@@ -12,7 +12,7 @@ Pour un nouveau module : ajouter ses droits ici et ses routes dans garde.REGLES,
 MODULES = [
     ("cockpit", "Cockpit opérationnel"),
     ("tableau", "Tableau de bord"),
-    ("guide", "Guide de l'administration"),
+    ("guide", "Guides"),
     ("clients", "Clients"),
     ("devis", "Devis et production"),
     ("contrats", "Contrats et avenants"),
@@ -114,6 +114,30 @@ DROITS = [
     # Demande du 2026-11-24 : « le guide administratif doit être visible avec droit »
     ("guide.view", "Consulter le guide de l'administration",
      "Onglet « Guide de l'administration » : plan de l'espace Administration, limité aux écrans que les droits permettent.",
+     False, False, False),
+    # Guide d'utilisation par profil (demande du 2026-12-15 : « le guide pour chaque profil utilisateur où j'activerai avec les
+    # droits ») : un droit ouvre l'onglet, un droit par partie ; dans une partie, une consigne ne s'affiche qu'avec le droit de
+    # faire l'action décrite (frontend/src/pages/user/guide/contenuGuide.js). Ces droits n'ouvrent aucune route du serveur.
+    ("guide.utilisateur", "Consulter le guide de son profil",
+     "Onglet « Guide d'utilisation » : prise en main, puis les parties accordées ci-dessous, limitées à ce que le profil peut faire.",
+     False, False, False),
+    ("guide.clients", "Partie « Clients »", "Créer, modifier, regrouper un client, relevé de compte, courrier de renouvellement.",
+     False, False, False),
+    ("guide.commercial", "Partie « Suivi commercial »", "Prospects, étapes, relances et questionnaires.", False, False, False),
+    ("guide.devis", "Partie « Devis »", "Devis de chaque branche, imports, primes imposées, confirmation en contrat.",
+     False, False, False),
+    ("guide.contrats", "Partie « Contrats et avenants »",
+     "Documents, renouvellement, incorporation, retrait, résiliation, affaires antérieures.", False, False, False),
+    ("guide.caisse", "Partie « Caisse »", "Encaissement, chèques, corrections, états, ristournes.", False, False, False),
+    ("guide.finances", "Partie « Reversements et commissions »",
+     "Reversements aux compagnies, commissions du cabinet, apporteurs.", False, False, False),
+    ("guide.sinistres", "Partie « Sinistres »", "Déclaration, instruction, règlement.", False, False, False),
+    ("guide.sante", "Partie « Consommations santé et RAFAS »",
+     "Fiche d'un assuré, statistiques, anomalies, imports, régimes autofinancés.", False, False, False),
+    ("guide.documents", "Partie « Documents, dérogations et archives »",
+     "Classement des documents, demandes d'autorisation, éléments archivés.", False, False, False),
+    ("guide.pilotage", "Partie « Pilotage et états »", "Cockpit, tableau de bord, états, journal d'audit.", False, False, False),
+    ("guide.administration", "Partie « Administration »", "Utilisateurs, rôles, corrections, cabinet et tarifs.",
      False, False, False),
 
     ("clients.view", "Consulter les clients", "Liste, recherche, fiche et dossier 360° des clients.", False, False, False),
@@ -236,6 +260,8 @@ TOUS = [d[0] for d in DROITS]
 BLOCS_COCKPIT = [d[0] for d in DROITS if d[0].startswith("cockpit.") and d[0] != "cockpit.view"]
 BLOCS_TABLEAU = [d[0] for d in DROITS if d[0].startswith("tableau.") and d[0] != "tableau.view"]
 BLOCS_ECRANS = BLOCS_COCKPIT + BLOCS_TABLEAU
+# Guide d'utilisation : droit de l'onglet et droits de ses parties (le guide de l'administration garde le sien, guide.view)
+GUIDES_PROFIL = [d[0] for d in DROITS if d[0].startswith("guide.") and d[0] != "guide.view"]
 _VUES_METIER = [
     "clients.view", "devis.view", "contrats.view", "encaissements.view", "reversements.view", "commissions.view", "apporteurs.view",
     "sinistres.view", "approbations.view", "crm.view", "documents.view", "reporting.view", "tableau.view",

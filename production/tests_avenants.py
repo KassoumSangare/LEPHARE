@@ -26,7 +26,8 @@ def ligne(matricule, prime, taxe=0, fga=0, garanties=()):
 class RistourneTests(SimpleTestCase):
     """Ristourne d'un avenant (2026-12-15) : une part de la prime facturée, même si les lignes n'en font pas le total."""
 
-    def ristourne(self, entete, lignes, produit=8, jour=date(2026, 1, 1)):
+    # Avenant de la veille de l'effet : toute la période reste à courir
+    def ristourne(self, entete, lignes, produit=8, jour=date(2025, 12, 31)):
         with mock.patch.object(avenants, "_alias_immatriculation", return_value={}), \
                 mock.patch.object(avenants, "_lignes", side_effect=[[entete], lignes]):
             return avenants._ristournes(mock.MagicMock(), {**BASE, "idproduit": produit}, jour, [l["matricule"] for l in lignes])
@@ -51,9 +52,55 @@ class RistourneTests(SimpleTestCase):
                            [ligne("AA1", 101000, 14500, 1000, [[1, 100000], [3, 1000]])], produit=1)
         self.assertEqual((r["AA1"]["Ht"], r["AA1"]["Fga"]), (100000, 1000))
 
-    def test_part_restant_a_courir(self):
-        r = self.ristourne(contrat(36500), [ligne("", 0)], jour=date(2026, 12, 31))
-        self.assertEqual(r[""]["Ht"], 100)
+    def test_jour_de_l_avenant_du(self):
+        self.assertEqual(self.ristourne(contrat(36500), [ligne("", 0)], jour=date(2026, 12, 30))[""]["Ht"], 100)
+        self.assertEqual(self.ristourne(contrat(36500), [ligne("", 0)], jour=date(2026, 12, 31))[""]["Ht"], 0)
+
+
+class ModeleNsiaTests(SimpleTestCase):
+    """Avenant de résiliation NSIA remis par l'utilisateur le 2026-12-15 : effet 23/07/2026, échéance 31/12/2026."""
+
+    GARANTIES = {1: 51391, 3: 1000, 4: 3618, 5: 6825, 9: 12968, 10: 1593, 12: 797, 13: 797, 14: 4550, 15: 4550, 169: 7650}
+    COMPTANT = {1: -22668, 4: -1596, 5: -3010, 9: -5720, 14: -2007, 15: -2007, 169: -3374}
+
+    def calculer(self, accessoire=None, bareme=6000):
+        entete = contrat(95767, 8500, 14969, 1028, 1000)
+        entete["primettc"] = Decimal(120236)
+        detail = ligne("V1", 95739, 13882, 1028, [[i, p] for i, p in self.GARANTIES.items()])
+        objet = {"Matricule": "V1", "Vehicule": "", "IdContratDetail": 1, "IdContrat": 1}
+        base = {**BASE, "idproduit": 1, "flotte": False, "iddevis": 1, "idoffre": 3, "idcompagnie": 1, "taux_commission": 20}
+        curseur = mock.MagicMock()
+        curseur.fetchone.return_value = [Decimal(bareme)]
+        saisie = avenants._donnees({"Type": "RES", "DateEffet": "2026-07-23", "Ristourne": True, "Accessoire": accessoire})
+        with mock.patch.object(avenants, "_objets", return_value=[objet]), \
+                mock.patch.object(avenants, "_actes", return_value={"RES": {"Possible": True}}), \
+                mock.patch.object(avenants, "_alias_immatriculation", return_value={}), \
+                mock.patch.object(avenants, "taux_taxe_auto", return_value=Decimal("14.5")), \
+                mock.patch.object(avenants, "_lignes", side_effect=[[entete], [detail]]):
+            return avenants.calculer(curseur, base, saisie)
+
+    def test_montants_du_modele(self):
+        r = self.calculer()
+        self.assertEqual((r["JoursRestants"], r["JoursPeriode"]), (161, 365))
+        self.assertEqual((r["Accessoire"], r["Taxe"], r["Fga"]), (6000, -5189, -453))
+        garanties = r["Lignes"][0]["Garanties"]
+        self.assertEqual({i: garanties[i] for i in self.COMPTANT}, self.COMPTANT)
+        self.assertNotIn(3, garanties)
+        # 41 430 F chez NSIA, qui calcule sur des primes non arrondies
+        self.assertAlmostEqual(r["PrimeTtc"], -41430, delta=1)
+
+    def test_accessoire_saisi_garde(self):
+        self.assertEqual(self.calculer(accessoire=0)["Accessoire"], 0)
+        self.assertEqual(self.calculer(accessoire="2500")["Accessoire"], 2500)
+
+    def test_bareme_superieur_a_la_ristourne(self):
+        self.assertEqual(self.calculer(bareme=60000)["Accessoire"], 0)
+
+    def test_garanties_imprimees(self):
+        avenant = [{"idsousgarantie": 1, "primeannuelle": "0", "primenette": "-22668", "reductionbns": "0", "reductioncommerciale": "0"}]
+        origine = [{"idsousgarantie": 1, "primeannuelle": "73415", "primenette": "51391", "reductionbns": "30", "reductioncommerciale": "0"}]
+        self.assertEqual(avenants.garanties_au_modele(avenant, origine), [
+            {"idsousgarantie": 1, "primeannuelle": "73415", "primenette": "-22668", "reductionbns": "30", "reductioncommerciale": "0"}])
 
 
 class PostgreSQL11Tests(SimpleTestCase):

@@ -3,7 +3,7 @@ import { NavLink, useLocation } from 'react-router-dom';
 import { useAuth } from '../../context/AuthContext';
 import { ADMIN_MENU, entreeActive } from './adminMenu';
 import { moduleOuvert } from '../../utils/parametrage';
-import { DROIT_COCKPIT } from '../../utils/droits';
+import { DROIT_COCKPIT, DROIT_GUIDE } from '../../utils/droits';
 import {
   LayoutDashboard,
   ClipboardList,
@@ -49,7 +49,7 @@ import {
   UserPlus,
   Wallet,
   Archive,
-  ListChecks, SearchCheck, HeartPulse, HeartHandshake, Undo2,
+  ListChecks, SearchCheck, HeartPulse, HeartHandshake, Undo2, BookOpen,
 } from 'lucide-react';
 
 // Repère d'un menu déroulant : nombre de pages et chevron dans une pastille, qui se teinte et pivote à l'ouverture
@@ -375,6 +375,16 @@ export const Sidebar = ({ isOpen, onClose }) => {
             {peut('devis.view') && <NavLink to="/user/archives" className={({ isActive }) => `sidebar-nav-item ${isActive ? 'active' : ''}`}>
               <Archive size={16} className="nav-icon" />
               <span>Archives</span>
+            </NavLink>}
+
+            {/* 5. AIDE : guide du profil, activé dans Administration > Rôles */}
+            {peut(DROIT_GUIDE) && <div className="sidebar-section-header">
+              <span>Aide</span>
+            </div>}
+
+            {peut(DROIT_GUIDE) && <NavLink to="/user/guide" className={({ isActive }) => `sidebar-nav-item ${isActive ? 'active' : ''}`}>
+              <BookOpen size={16} className="nav-icon" />
+              <span>Guide d'utilisation</span>
             </NavLink>}
           </>
         )}

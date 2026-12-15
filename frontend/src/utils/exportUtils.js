@@ -987,6 +987,13 @@ const estAvenantIncorporation = (quote) => {
   return code === 'INC' || (code === 'MOD' && estDevisSante(quote));
 };
 const titreDevis = (numero) => `DEVIS N° ${numero || ''}`.trim();
+// Avenant de retrait, de résiliation ou de changement d'immatriculation : ses conditions particulières en portent le titre
+// (modèle NSIA « Avenant de RESILIATION », 2026-12-15)
+const TITRES_AVENANT = { RES: 'Avenant de RESILIATION', RET: 'Avenant de RETRAIT', CHI: 'Avenant de CHANGEMENT D’IMMATRICULATION' };
+const titreAvenantContrat = (quote) => {
+  const avenant = quote?.raw?.idavenant;
+  return (avenant && typeof avenant === 'object' && TITRES_AVENANT[String(avenant.CodeAvenant || '').trim()]) || '';
+};
 
 const printDocHeader = (quote, docTitle) => `
   ${printDocEntete(quote.compagnie)}
@@ -1105,7 +1112,7 @@ const buildConditionsParticulieres = (quote, cp) => {
     ${printDocHeader(quote, '')}
 
     <div class="titre-cp">
-      <div>${estImpressionContrat(quote) ? 'CONDITIONS PARTICULIÈRES' : titreDevis(quote.numerodevis)}</div>
+      <div>${estImpressionContrat(quote) ? (titreAvenantContrat(quote) || 'CONDITIONS PARTICULIÈRES') : titreDevis(quote.numerodevis)}</div>
       <div>ASSURANCE ${produit}</div>
     </div>
 
@@ -1283,7 +1290,7 @@ const buildConditionsParticulieresMono = (quote, cp, { contrat = false } = {}) =
       <div class="cpn-haut">
         ${logo ? `<img src="${logo}" alt="${compagnie}" class="cpn-logo" />` : `<div class="cpn-compagnie">${txt(compagnie)}</div>`}
       </div>
-      <div class="cpn-titre">${contrat ? 'Conditions Particulières' : titreDevis(txt(q.NumeroDevis || quote.numerodevis))}</div>
+      <div class="cpn-titre">${contrat ? (titreAvenantContrat(quote) || 'Conditions Particulières') : titreDevis(txt(q.NumeroDevis || quote.numerodevis))}</div>
 
       <div class="cpn-entete">
         <div class="cpn-cadre cpn-client">
@@ -1645,7 +1652,7 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
           <div class="cpf-nom">${t([q.TitreClient, q.NomClient].filter((x) => x && String(x).trim()).join(' '))}</div>
           <table class="cpf-refs"><tr><td class="l">Adresse</td><td>${t(q.AdresseClient)}</td></tr></table>
         </div>
-        <div class="cpf-titre">${contrat ? 'CONDITIONS PARTICULIERES' : titreDevis(t(q.NumeroDevis || quote.numerodevis))} : Liste des véhicules en Automobile</div>
+        <div class="cpf-titre">${contrat ? (titreAvenantContrat(quote) || 'CONDITIONS PARTICULIERES') : titreDevis(t(q.NumeroDevis || quote.numerodevis))} : Liste des véhicules en Automobile</div>
         <div class="cpf-droite">
           <table class="cpf-refs">
             <tr><td class="l">Quittance N°</td>${estAvenantIncorporation(quote)
@@ -1822,7 +1829,8 @@ const buildConditionsParticulieresMrh = (quote, { quittance, cp }, { contrat = f
     <style>${CP_MRH_STYLES}</style>
     ${alerteEcart}
     <div class="cpm">
-      ${contrat ? '' : `<div class="cpm-devis">${titreDevis(t(q.NumeroDevis || quote.numerodevis))}</div>`}
+      ${contrat ? (titreAvenantContrat(quote) && `<div class="cpm-devis">${titreAvenantContrat(quote)}</div>`)
+        : `<div class="cpm-devis">${titreDevis(t(q.NumeroDevis || quote.numerodevis))}</div>`}
       <div class="cpm-refs">
         <div class="cpm-cadre">
           <div class="cpm-cadre-titre">Références du Souscripteur</div>
@@ -4402,9 +4410,9 @@ export const printContratFacture = (contract) => {
 };
 
 // Conditions Particulières d'un contrat : même gabarit que le registre des devis
-export const printContratConditionsParticulieres = (contract) => {
+export const printContratConditionsParticulieres = async (contract, { fenetre = null } = {}) => {
   if (!contract) return;
-  printConditionsParticulieres(contratCommeDevis(contract), { contrat: true });
+  await printConditionsParticulieres(contratCommeDevis(contract), { contrat: true, fenetre });
 };
 
 /**
@@ -4412,9 +4420,9 @@ export const printContratConditionsParticulieres = (contract) => {
  * du devis puis les affiche dans l'aperçu d'impression (« Enregistrer au format PDF »).
  * L'aperçu est ouvert immédiatement au clic et rempli à la fin de l'appel API.
  */
-export const printConditionsParticulieres = async (quote, { contrat = false } = {}) => {
+export const printConditionsParticulieres = async (quote, { contrat = false, fenetre = null } = {}) => {
   if (!quote) return;
-  const title = `${contrat ? 'Conditions Particulieres' : 'Devis'} ${quote.numerodevis || quote.iddevis || ''}`.trim();
+  const title = `${contrat ? (titreAvenantContrat(quote) || 'Conditions Particulieres') : 'Devis'} ${quote.numerodevis || quote.iddevis || ''}`.trim();
   // Voyage (devis et contrat) : l'attestation d'assurance et d'assistance voyage est le seul document,
   // quelle que soit la compagnie (décisions des 2026-10-11 et 2026-10-12)
   if (estDevisVoyage(quote)) {
@@ -4443,7 +4451,7 @@ export const printConditionsParticulieres = async (quote, { contrat = false } = 
     const ids = contrat ? { idcontrat: quote.raw?.idcontrat || quote.iddevis || quote.id } : { iddevis: quote.iddevis || quote.id };
     if (await imprimerDocumentSante('cp', ids, fenetreSante)) return;
   }
-  const printWindow = fenetreSante || ouvrirApercuImpression();
+  const printWindow = fenetreSante || fenetre || ouvrirApercuImpression();
   if (printWindow) {
     printWindow.document.write('<p style="font-family:Arial;padding:20px;">Préparation des Conditions Particulières…</p>');
   }

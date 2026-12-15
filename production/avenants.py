@@ -16,7 +16,12 @@ Ristourne : pour chaque objet, chaque contrat de la période qui le porte (affai
 incorporation, modification, retrait déjà émis) compte pour la part de sa propre période qui reste à courir après la
 date de l'avenant (jours restants / jours de sa période) ; prime nette hors CEDEAO (montant légal fixe), FGA, taxe au
 même rapport (Automobile : taxe recalculée en une fois sur la prime nette et l'accessoire, taxe_auto.py). Commission
-du cabinet reprise au taux du contrat, donc négative. Accessoires (frais d'avenant) au choix, 0 par défaut.
+du cabinet reprise au taux du contrat, donc négative.
+
+Modèle NSIA (avenant de résiliation remis le 2026-12-15 : effet 23/07/2026, échéance 31/12/2026) : le jour de l'avenant
+reste dû (161 jours rendus sur 365), accessoires du barème de la compagnie d'après la ristourne (6 000 F), partagés avec
+le cabinet comme sur un contrat ; le montant proposé se corrige à l'écran. Document imprimé : les conditions
+particulières du contrat au titre de l'avenant (impressionsAvenants.js).
 
 Émission directe : devis d'avenant (sp_avenant_creation_devis_initial : numéro d'avenant, période), lignes des objets,
 confirmation par sp_confirmation_devis, quittance créée ici. sp_generation_quittance annulerait la quittance d'origine
@@ -53,6 +58,9 @@ CODES_PRIME = ("AFN", "REN", "RPP", "TRP", "INC", "MOD", "RET")
 CODES_HISTORIQUE = ("AFN", "REN", "RPP", "TRP", "INC", "MOD", "RET", "RES", "CHI", "ANL", "ANP")
 NATURE_RISTOURNE, NATURE_COMPTANT, STATUT_EN_COURS = "R", "C", 1
 MOTIF_MINIMUM = 5
+# Branches dont l'avenant avec ristourne porte les accessoires du barème (stdaccessoire) ; tarifs forfaitaires, Santé et
+# Voyage : aucun
+PRODUITS_ACCESSOIRE = (ID_PRODUIT_AUTO, ID_PRODUIT_MRH, 7, 8, 9)
 # Écart d'arrondi admis entre les lignes d'un contrat et sa prime facturée (TTC arrondie aux 5 F), plus 1 F par ligne
 TOLERANCE_ARRONDI = 5
 # Compléments de ligne recopiés avec la ligne (tables présentes selon les branches)
@@ -192,11 +200,11 @@ def _historique(cursor, base):
 
 # ------------------------------------------------------------------ montants de l'avenant
 def _fraction(effet, expiration, date_acte):
-    """Part de la période [effet, expiration] (jours inclus) qui reste à courir à partir de date_acte."""
+    """Part de la période [effet, expiration] (jours inclus) qui reste à courir après date_acte, jour dû."""
     total = (expiration - effet).days + 1
     if total <= 0:
         return ZERO
-    restant = (expiration - max(date_acte, effet)).days + 1
+    restant = (expiration - date_acte).days
     return Decimal(max(0, min(total, restant))) / Decimal(total)
 
 
@@ -305,19 +313,37 @@ def _taux_produit(cursor, base, date_acte):
         return None
 
 
+def _accessoire_bareme(cursor, base, prime, date_acte):
+    """Accessoires du barème de la compagnie pour une ristourne de prime ; aucun s'ils la dépassent (la ristourne
+    deviendrait une prime à payer)."""
+    if base["idproduit"] not in PRODUITS_ACCESSOIRE or prime <= 0:
+        return ZERO
+    cursor.execute("SELECT SUM(accessoire_compagnie + accessoire_intermediaire) FROM fn_get_accessoire(%s::numeric, %s, %s, %s, %s)",
+                   [prime, base["idproduit"], base["idoffre"] or 0, base["idcompagnie"], date_acte])
+    bareme = _franc(cursor.fetchone()[0])
+    return bareme if bareme < prime else ZERO
+
+
+def _part_cabinet(cursor, base, accessoire):
+    """Part du cabinet dans les accessoires, réglée sur la fiche de la compagnie ; toute à la compagnie sinon."""
+    cursor.execute("SELECT fn_lephare_part_accessoires_cabinet(%s)", [base["idcompagnie"]])
+    return _franc(accessoire * _d(cursor.fetchone()[0]) / 100)
+
+
 def _donnees(donnees):
-    """Saisie de l'écran : type, date, objets, ristourne, accessoires, nouvelle immatriculation, motif."""
+    """Saisie de l'écran : type, date, objets, ristourne, accessoires (vides : barème), nouvelle immatriculation, motif."""
     acte = str(donnees.get("Type") or "").upper()
     if acte not in LIBELLES:
         raise ErreurAvenant("Choisissez l'avenant : retrait, résiliation ou changement d'immatriculation.")
     date_acte = _date(donnees.get("DateEffet"))
     if not date_acte:
         raise ErreurAvenant("Saisissez la date d'effet de l'avenant.")
+    accessoire = donnees.get("Accessoire")
     try:
-        accessoire = _franc(donnees.get("Accessoire") or 0)
+        accessoire = None if accessoire in (None, "") else _franc(accessoire)
     except Exception as erreur:  # noqa: BLE001
         raise ErreurAvenant("Accessoires : montant invalide.") from erreur
-    if accessoire < 0:
+    if accessoire is not None and accessoire < 0:
         raise ErreurAvenant("Les accessoires de l'avenant ne peuvent pas être négatifs.")
     return {
         "Type": acte, "DateEffet": date_acte, "Accessoire": accessoire,
@@ -371,9 +397,10 @@ def calculer(cursor, base, saisie):
         ht = -_franc(cumul["Ht"]) if cumul else ZERO
         fga = -_franc(cumul["Fga"]) if cumul else ZERO
         taxe = -_franc(cumul["Taxe"]) if cumul else ZERO
-        # Garanties : la ristourne de la ligne répartie au prorata de leurs primes restant à courir (plus forts restes)
+        # Garanties : la ristourne de la ligne répartie au prorata de leurs primes restant à courir (plus forts restes) ;
+        # contrat sans prime par garantie (RC, MRP à prime imposée) : elles restent à 0, comme sur le contrat
         garanties = {}
-        if cumul and cumul["Garanties"]:
+        if cumul and any(cumul["Garanties"].values()):
             garanties = {idg: -part for idg, part in repartir(-ht, list(cumul["Garanties"].items())).items()}
         lignes.append({
             "Matricule": matricule, "Libelle": _libelle_objet(objet, base["idproduit"]),
@@ -381,9 +408,11 @@ def calculer(cursor, base, saisie):
             "PrimeNette": ht, "Fga": fga, "Taxe": taxe, "Garanties": garanties,
             "NouvelleImmatriculation": saisie["Immatriculation"] if acte == IMMATRICULATION else "",
         })
-    accessoire = saisie["Accessoire"]
     ht_total = sum((l["PrimeNette"] for l in lignes), ZERO)
     fga_total = sum((l["Fga"] for l in lignes), ZERO)
+    accessoire = saisie["Accessoire"]
+    if accessoire is None:
+        accessoire = _accessoire_bareme(cursor, base, -(ht_total + fga_total), date_acte)
     if auto:
         taxe = _franc((ht_total + accessoire) * taux_taxe_auto(cursor, date_acte) / 100)
     else:
@@ -397,7 +426,7 @@ def calculer(cursor, base, saisie):
         "PrimeNette": prime_nette, "Fga": fga_total, "Accessoire": accessoire, "Taxe": taxe,
         "PrimeTtc": prime_nette + accessoire + taxe,
         "Commission": _franc(ht_total * taux_commission / 100), "TauxCommission": taux_commission,
-        "JoursRestants": max(0, (echeance - date_acte).days + 1), "JoursPeriode": (echeance - debut).days + 1,
+        "JoursRestants": max(0, (echeance - date_acte).days), "JoursPeriode": (echeance - debut).days + 1,
     }
 
 
@@ -562,15 +591,16 @@ def emettre(cursor, utilisateur, base, saisie):
     if not id_devis:
         raise ErreurAvenant(message or "Le devis de l'avenant n'a pas pu être créé.")
     # En-tête : montants de l'avenant (le devis recopié portait les primes du contrat), prime imposée (rien ne les recalcule)
+    part_cabinet = _part_cabinet(cursor, base, calcul["Accessoire"])
     plusieurs = len(calcul["Lignes"]) > 1 and base["idproduit"] in (ID_PRODUIT_AUTO, ID_PRODUIT_IA)
     cursor.execute(
         """UPDATE stddevis SET primeannuelle = %s, primenette = %s, fga = %s, cedeao = 0, accessoire = %s, accessoirecompagnie = %s,
-                  accessoireintermediaire = 0, accessoiregestionnaire = 0, taxe = %s, primettc = %s, commissionintermediaire = 0,
+                  accessoireintermediaire = %s, accessoiregestionnaire = 0, taxe = %s, primettc = %s, commissionintermediaire = 0,
                   commissionaperiteur = 0, commissiongestionnaire = 0, primeimposee = true, motifannulation = %s,
                   flotte = (COALESCE(flotte, false) OR %s)
            WHERE iddevis = %s""",
-        [calcul["PrimeNette"], calcul["PrimeNette"], calcul["Fga"], calcul["Accessoire"], calcul["Accessoire"], calcul["Taxe"],
-         calcul["PrimeTtc"], saisie["Motif"][:250], plusieurs, id_devis],
+        [calcul["PrimeNette"], calcul["PrimeNette"], calcul["Fga"], calcul["Accessoire"], calcul["Accessoire"] - part_cabinet,
+         part_cabinet, calcul["Taxe"], calcul["PrimeTtc"], saisie["Motif"][:250], plusieurs, id_devis],
     )
     _ecrire_lignes(cursor, base, id_devis, calcul)
     # Confirmation sans la quittance d'URANUS (elle annulerait la quittance d'origine) : réglage lu par sp_generation_quittance
@@ -594,6 +624,28 @@ def emettre(cursor, utilisateur, base, saisie):
         "IdContrat": id_contrat, "IdDevis": id_devis, "NumeroAvenant": numero_avenant, "NumeroQuittance": numero_quittance,
         "Type": calcul["Type"], "Libelle": calcul["Libelle"], "PrimeTtc": _nombre(ttc), "NumeroPolice": base["numeropolice"],
     }
+
+
+# ------------------------------------------------------------------ impression
+def contrat_base_auto(cursor, id_contrat):
+    """Contrat modifié par un avenant Automobile mono (retrait, résiliation, changement d'immatriculation), sinon None."""
+    cursor.execute(
+        """SELECT NULLIF(c.idoldhist, 0) FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
+           WHERE c.idcontrat = %s AND c.idproduit = %s AND NOT COALESCE(c.flotte, FALSE) AND a.codeavenant = ANY(%s)""",
+        [id_contrat, ID_PRODUIT_AUTO, list(LIBELLES)])
+    ligne = cursor.fetchone()
+    return ligne[0] if ligne else None
+
+
+def garanties_au_modele(garanties, origine):
+    """Garanties imprimées d'un avenant (modèle NSIA) : prime annuelle et réductions du contrat modifié, prime comptant de
+    l'avenant (la ristourne). Les réductions ne se lisent pas sur une prime négative."""
+    par_garantie = {g["idsousgarantie"]: g for g in origine}
+    for g in garanties:
+        o = par_garantie.get(g["idsousgarantie"])
+        if o:
+            g.update({cle: o[cle] for cle in ("primeannuelle", "reductioncommerciale", "reductionbns") if cle in o})
+    return garanties
 
 
 # ------------------------------------------------------------------ vues
@@ -719,7 +771,7 @@ def document(request, pk):
                  AND cl.idclient = CASE WHEN TRIM(d.matricule) ~ '^0*[1-9][0-9]{0,17}$' THEN LTRIM(TRIM(d.matricule), '0')::bigint END
             WHERE d.idcontrat = %s ORDER BY d.idcontratdetail""", [pk])
     return Response({
-        "Type": e["codeavenant"], "Libelle": LIBELLES[e["codeavenant"]], "NumeroPolice": e["numeropolice"],
+        "Type": e["codeavenant"], "Libelle": LIBELLES[e["codeavenant"]], "IdProduit": e["idproduit"], "NumeroPolice": e["numeropolice"],
         "PoliceCompagnie": e["policecompagnie"], "NumeroAvenant": e["numeroavenant"], "Quittance": e["quittance"],
         "DateEmission": _iso(e["dateemission"]), "DateEffet": _iso(e["dateeffet"]), "Echeance": _iso(e["echeance"]),
         "Client": e["client"], "Adresse": e["adresse"], "Compagnie": e["compagnie"], "Produit": e["produit"],

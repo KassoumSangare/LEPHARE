@@ -35,6 +35,7 @@ from . import minene_connexes, minene_package
 from . import incorporation as incorporation_views
 from . import bns_auto
 from . import documents_auto
+from . import export_risques_auto
 from . import suppression as suppression_views
 from . import views_archives
 from . import periode_contrat as periode_contrat_views
@@ -696,6 +697,9 @@ urlpatterns = [
     path("auto/documents/contrat/<int:idcontrat>/", documents_auto.documents_contrat, name="auto-documents-contrat"),
     path("auto/documents/<int:pk>/fichier/", documents_auto.fichier_document, name="auto-documents-fichier"),
     path("auto/documents/<int:pk>/", documents_auto.retirer_document, name="auto-documents-retrait"),
+    # Véhicules d'un devis ou d'un contrat Automobile, mono ou flotte, au fichier Excel d'import de NSIA
+    path("auto/risques/devis/<int:iddevis>/", export_risques_auto.risques_devis, name="auto-risques-devis"),
+    path("auto/risques/contrat/<int:idcontrat>/", export_risques_auto.risques_contrat, name="auto-risques-contrat"),
     # Incorporation Automobile flotte : date d'effet distincte, échéance du contrat conservée
     path("incorporation/<int:pk>/", incorporation_views.incorporation, name="incorporation-flotte"),
     # Période et mode de tarification (prorata ou forfaitaire) d'un devis d'incorporation, pour l'écran Auto

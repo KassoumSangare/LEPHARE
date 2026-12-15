@@ -1,11 +1,12 @@
 import React, { useState, useEffect } from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useTheme } from '../../context/ThemeContext';
-import { Shield, LogOut, Compass, Settings, Menu, Sun, Moon, KeyRound } from 'lucide-react';
+import { Shield, LogOut, Compass, Settings, Menu, Sun, Moon, KeyRound, BookOpen } from 'lucide-react';
 import { useLocation, useNavigate } from 'react-router-dom';
 import { cashApi, cockpitApi } from '../../api/endpoints';
 import { ChangementMotDePasse } from '../securite/ChangementMotDePasse';
 import { premierEcranAdmin } from './adminMenu';
+import { DROIT_GUIDE } from '../../utils/droits';
 import { ClocheNotifications } from './ClocheNotifications';
 
 export const Navbar = ({ onToggleMobileSidebar }) => {
@@ -252,6 +253,18 @@ export const Navbar = ({ onToggleMobileSidebar }) => {
             </span>
           </div>
 
+          {/* Guide du profil, à portée dans les deux espaces */}
+          {peut(DROIT_GUIDE) && (
+            <button
+              type="button"
+              onClick={() => navigate('/user/guide')}
+              title="Guide d'utilisation"
+              aria-label="Guide d'utilisation"
+              style={{ background: 'transparent', border: 'none', color: 'var(--text-muted)', cursor: 'pointer', display: 'flex', alignItems: 'center', marginLeft: '0.2rem', padding: '0.15rem', borderRadius: '4px' }}
+            >
+              <BookOpen size={14} />
+            </button>
+          )}
           <button
             onClick={() => setChangementMotDePasse(true)}
             title="Changer mon mot de passe"

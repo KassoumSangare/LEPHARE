@@ -121,6 +121,7 @@ from .auteurs_saisie import signer_devis
 from .ayants_droit_minene import ayants_droit_police
 from .decaissements import SQL_REVERSE
 from .exceltopostgresql import export_excel
+from . import avenants as avenants_police
 from . import pieces_jointes
 from .import_assures import import_ia_insured, insert_new_assure
 from .periode_contrat import objets_periode, periode_a_date, periode_contrat
@@ -4132,7 +4133,14 @@ class GarantieSouscriteView(APIView):
 
 class GarantieSouscriteContratView(GarantieSouscriteView):
     def get(self, request, idcontrat):
-        return self.get_garantie(idcontrat, "CNT")
+        reponse = self.get_garantie(idcontrat, "CNT")
+        with connection.cursor() as cursor:
+            id_base = avenants_police.contrat_base_auto(cursor, idcontrat)
+        if id_base and reponse.status_code == status.HTTP_200_OK:
+            origine = self.get_garantie(id_base, "CNT")
+            if origine.status_code == status.HTTP_200_OK:
+                avenants_police.garanties_au_modele(reponse.data["Data"], origine.data["Data"])
+        return reponse
 
 
 class GarantieSouscriteDevisView(GarantieSouscriteView):

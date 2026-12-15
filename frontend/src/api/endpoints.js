@@ -1896,6 +1896,11 @@ export const documentsAutoApi = {
   fichier: async (id) => (await apiClient.get(`/auto/documents/${id}/fichier/`, { responseType: 'blob', timeout: 120000 })).data,
   telecharger: async (id, nom) => enregistrerFichier(await documentsAutoApi.fichier(id), nom),
   retirer: async (id) => (await apiClient.delete(`/auto/documents/${id}/`)).data,
+  // Véhicules au fichier Excel d'import de NSIA (production/export_risques_auto.py) : réponse entière, nom du fichier en en-tête
+  risques: async (cible) => apiClient.get(
+    cible?.contrat ? `/auto/risques/contrat/${cible.contrat}/` : `/auto/risques/devis/${cible?.devis}/`,
+    { responseType: 'blob', timeout: 120000 },
+  ),
 };
 
 // Reprise des affaires antérieures (production/views_reprise.py) : contrats et quittances des années passées

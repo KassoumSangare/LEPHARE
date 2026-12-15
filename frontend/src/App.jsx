@@ -8,7 +8,7 @@ import { ToastProvider } from './context/ToastContext';
 import AppLayout from './components/layout/AppLayout';
 
 import { premierEcranAdmin } from './components/layout/adminMenu';
-import { DROIT_COCKPIT } from './utils/droits';
+import { DROIT_COCKPIT, DROIT_GUIDE } from './utils/droits';
 
 const LoginPage = lazy(() => import('./pages/auth/LoginPage'));
 const UserDashboard = lazy(() => import('./pages/user/UserDashboard'));
@@ -99,6 +99,7 @@ const RenouvellementPage = lazy(() => import('./pages/user/contracts/Renouvellem
 const CrmPipelinePage = lazy(() => import('./pages/user/crm/CrmPipelinePage'));
 const Customer360Page = lazy(() => import('./pages/user/crm/Customer360Page'));
 const QuestionnairesPage = lazy(() => import('./pages/user/crm/QuestionnairesPage'));
+const GuideUtilisateurPage = lazy(() => import('./pages/user/guide/GuideUtilisateurPage'));
 const ClaimsListPage = lazy(() => import('./pages/user/claims/ClaimsListPage'));
 const ClaimDetailPage = lazy(() => import('./pages/user/claims/ClaimDetailPage'));
 const DocumentManagementPage = lazy(() => import('./pages/user/documents/DocumentManagementPage'));
@@ -137,6 +138,7 @@ const premierePageProduction = (peut) => [
   ['sinistres.view', '/user/claims'],
   ['documents.view', '/user/documents'],
   ['approbations.view', '/user/derogations'],
+  [DROIT_GUIDE, '/user/guide'],
 ].find(([droit]) => peut(droit))?.[1];
 
 const CockpitRoute = ({ children }) => {
@@ -257,6 +259,9 @@ function App() {
 
                 {/* ===== MODULE K – ARCHIVES (CONSERVATION CIMA) ===== */}
                 <Route path="/user/archives" element={<ArchivesPage />} />
+
+                {/* Guide d'utilisation : parties et consignes selon les droits du profil */}
+                <Route path="/user/guide" element={<GuideUtilisateurPage />} />
 
                 {/* ===== ESPACE ADMINISTRATION / DIRECTION (DIRECTEUR & ADMIN SEULEMENT) ===== */}
                 <Route path="/admin/guide" element={<AdminRoute><AdminGuidePage /></AdminRoute>} />

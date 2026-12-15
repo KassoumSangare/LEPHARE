@@ -429,6 +429,9 @@ REGLES = [
     R("POST", r"auto/documents/contrat/(?P<idcontrat>\d+)/?$", "contrats.update", objet="document_auto", cles=("idcontrat",)),
     R("GET", r"auto/documents/\d+/fichier/?$", _lecture_devis_ou_contrat),
     R("DELETE", r"auto/documents/(?P<pk>\d+)/?$", _modification_devis_ou_contrat, objet="document_auto", cles=("pk",)),
+    # Export Excel des véhicules au fichier d'import NSIA (production/export_risques_auto.py)
+    R("GET", r"auto/risques/devis/\d+/?$", "devis.view"),
+    R("GET", r"auto/risques/contrat/\d+/?$", "contrats.view"),
     # ---- contrats
     R("GET", r"renouvellement/\d+/?$", "contrats.view"),
     R("GET", r"courrier-renouvellement/?$", "clients.view"),

@@ -17,20 +17,25 @@ export const definirDroits = (liste) => {
  * tous ces droits et au moins un droit du préfixe en plus ; sans aucun bloc, l'écran serait vide et son onglet n'est pas
  * proposé.
  */
-export const aLeDroit = (exigence) => {
+export const aLeDroit = (exigence) => exigenceSatisfaite(exigence, droitsCourants);
+
+/** Même règle sur un autre ensemble de droits (Set) : ceux d'un rôle, dans le guide d'utilisation par profil. */
+export const exigenceSatisfaite = (exigence, droits) => {
   if (!exigence || (Array.isArray(exigence) && exigence.length === 0)) return true;
   if (typeof exigence === 'object' && !Array.isArray(exigence)) {
     const tous = exigence.tous || [];
-    return tous.every((code) => droitsCourants.has(code))
-      && (!exigence.blocs || [...droitsCourants].some((code) => code.startsWith(exigence.blocs) && !tous.includes(code)));
+    return tous.every((code) => droits.has(code))
+      && (!exigence.blocs || [...droits].some((code) => code.startsWith(exigence.blocs) && !tous.includes(code)));
   }
   const liste = Array.isArray(exigence) ? exigence : [exigence];
-  return liste.some((code) => droitsCourants.has(code));
+  return liste.some((code) => droits.has(code));
 };
 
 // Onglets du cockpit et du tableau de bord : droit de l'écran et au moins un de ses blocs (Administration > Rôles)
 export const DROIT_COCKPIT = { tous: ['cockpit.view'], blocs: 'cockpit.' };
 export const DROIT_TABLEAU = { tous: ['tableau.view'], blocs: 'tableau.' };
+// Guide d'utilisation : onglet ouvert profil par profil, puis un droit par partie (pages/user/guide/contenuGuide.js)
+export const DROIT_GUIDE = 'guide.utilisateur';
 
 /** Exigence lisible pour l'écran « Accès non autorisé ». */
 export const libelleExigence = (exigence) => {
@@ -73,6 +78,7 @@ const DROITS_ECRANS_PRODUCTION = [
   ['/user/rafas', 'rafas.view'],
   ['/user/documents', 'documents.view'],
   ['/user/archives', 'devis.view'],
+  ['/user/guide', DROIT_GUIDE],
 ];
 
 export const droitDeLaRoute = (pathname, menuAdmin = []) => {

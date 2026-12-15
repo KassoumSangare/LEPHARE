@@ -20,6 +20,8 @@ import {
   printFactureOreoleMinene,
 } from '../../../utils/exportUtils';
 import { imprimerDocumentSante } from '../../../utils/impressionsSante';
+import { exporterRisquesAuto } from '../../../utils/risquesAuto';
+import { useToast } from '../../../context/ToastContext';
 import { formatDate } from '../../../utils/dateUtils';
 import { aLeDroit } from '../../../utils/droits';
 import { CourrierRenouvellementModal } from '../clients/CourrierRenouvellementModal';
@@ -181,6 +183,17 @@ export const ViewQuoteModal = ({
       .catch(() => { if (actif) setPiecesAuto(null); });
     return () => { actif = false; };
   }, [isOpen, idDevisBase, brancheDevis, piecesAutoOuvertes]);
+
+  // Automobile, mono et flotte : véhicules au fichier Excel d'import de NSIA
+  const { success, error: toastError } = useToast();
+  const [exportVehicules, setExportVehicules] = useState(false);
+  const exporterVehicules = () => {
+    setExportVehicules(true);
+    exporterRisquesAuto({ devis: idDevisBase })
+      .then(() => success('Le fichier Excel des véhicules a été téléchargé.'))
+      .catch((err) => toastError(err.message))
+      .finally(() => setExportVehicules(false));
+  };
 
   // Devis Santé MINENE et ses devis IA et RC chef de famille liés : le package, émis ensemble à la confirmation de l'un des trois
   const [packageMinene, setPackageMinene] = useState(null);
@@ -940,6 +953,20 @@ export const ViewQuoteModal = ({
               >
                 <Download size={15} />
                 <span>{downloadingAttestation ? 'Téléchargement…' : 'Télécharger Excel'}</span>
+              </button>
+            )}
+
+            {brancheDevis === 'Auto' && idDevisBase > 0 && (
+              <button
+                type="button"
+                className="btn btn-secondary"
+                onClick={exporterVehicules}
+                disabled={exportVehicules}
+                aria-busy={exportVehicules}
+                style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}
+              >
+                <Download size={15} />
+                <span>{exportVehicules ? 'Téléchargement…' : flotteAuto ? 'Excel des véhicules pour NSIA' : 'Excel du véhicule pour NSIA'}</span>
               </button>
             )}
 

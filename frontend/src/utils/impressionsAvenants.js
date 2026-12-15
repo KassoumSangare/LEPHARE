@@ -1,22 +1,21 @@
 import { contractApi } from '../api/endpoints';
 import { ouvrirApercuImpression } from './apercuImpression';
-import { numberToFrenchWords } from './exportUtils';
+import { numberToFrenchWords, printContratConditionsParticulieres } from './exportUtils';
 import { espaceSignatureManuscrite, logoCabinetEntete, nomCabinet, villeSignature } from './parametrage';
 
 /* =========================================================================
    AVENANT IMPRIMÉ : RETRAIT, RÉSILIATION, CHANGEMENT D'IMMATRICULATION (production/avenants.py, 2026-11-19)
    L'avenant signé par le souscripteur et la compagnie matérialise le changement ; une résiliation à l'échéance
    n'a pas d'autre pièce. Montants négatifs = ristourne due au souscripteur.
+   Avec ristourne (modèle NSIA « Avenant de RESILIATION » remis le 2026-12-15) : conditions particulières de l'avenant,
+   garanties avec leur prime comptant négative, accessoires et total net.
    ========================================================================= */
 
 const e = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const f = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/[  ]/g, ' ');
 const jma = (iso) => (iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '');
-const veille = (iso) => {
-  const d = new Date(`${String(iso).slice(0, 10)}T00:00:00`);
-  d.setDate(d.getDate() - 1);
-  return `${String(d.getDate()).padStart(2, '0')}/${String(d.getMonth() + 1).padStart(2, '0')}/${d.getFullYear()}`;
-};
+// Branches imprimées aux conditions particulières : Automobile, MRH, MRP, RC, Dommages
+const PRODUITS_CP = [1, 4, 7, 8, 9];
 
 const TITRES = { RET: 'AVENANT DE RETRAIT', RES: 'AVENANT DE RÉSILIATION', CHI: 'AVENANT DE CHANGEMENT D’IMMATRICULATION' };
 
@@ -49,7 +48,7 @@ const texteAvenant = (d) => {
   const police = `la police n° <b>${e(d.NumeroPolice)}</b>${d.PoliceCompagnie && d.PoliceCompagnie !== 'RAS' ? ` (police compagnie ${e(d.PoliceCompagnie)})` : ''}`;
   if (d.Type === 'RES') {
     const echeance = d.Echeance && d.DateEffet > d.Echeance;
-    return `Il est convenu que ${police} est résiliée ${echeance ? `à son échéance du <b>${jma(d.Echeance)}</b>` : `à compter du <b>${jma(d.DateEffet)}</b>, les garanties cessant le ${veille(d.DateEffet)} à minuit`}.`
+    return `Il est convenu que ${police} est résiliée ${echeance ? `à son échéance du <b>${jma(d.Echeance)}</b>` : `à compter du <b>${jma(d.DateEffet)}</b>`}.`
       + (d.PrimeTtc < 0 ? ' La portion de prime afférente à la période restant à courir jusqu’à l’échéance est ristournée au souscripteur.'
         : ' La résiliation ne donne lieu à aucune ristourne.');
   }
@@ -117,6 +116,10 @@ ${STYLES}</style></head><body>${contenu}</body></html>`);
   ecrire('<p>Préparation de l’avenant…</p>');
   try {
     const d = await contractApi.documentAvenant(idContrat);
+    if (d.PrimeTtc < 0 && PRODUITS_CP.includes(Number(d.IdProduit))) {
+      await printContratConditionsParticulieres(await contractApi.getContractDetail(idContrat), { fenetre });
+      return;
+    }
     ecrire(corps(d), `${TITRES[d.Type]} ${d.NumeroPolice}`);
   } catch (err) {
     ecrire(`<p style="color:#b91c1c">${e(err?.response?.data?.error || 'Avenant indisponible pour le moment.')}</p>`);
