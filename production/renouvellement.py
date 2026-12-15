@@ -21,8 +21,12 @@ avenant REN).
 - Changement de compagnie (demande du 2026-12-10) : IdCompagnie au POST, parmi les compagnies où le cabinet a un code ; le devis
   passe à cette compagnie et sera confirmé sous une nouvelle police (production/changement_compagnie.py). Une police déjà
   renouvelée chez une autre compagnie ne se renouvelle plus.
+- Individuelle Accidents de groupe avec la liste Excel de la nouvelle période (demande du 2026-12-15) : POST multipart, la préparation
+  en JSON dans « Donnees » et la liste dans « FichierExcel » (production/renouvellement_ia.py).
 """
 
+import json
+from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 
 from django.db import DatabaseError, connection, transaction
@@ -32,6 +36,7 @@ from rest_framework.authentication import BasicAuthentication
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
 
+from autorisations.rbac import a_le_droit
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 from sante.formules_minene import reporter_reglages
 
@@ -288,7 +293,7 @@ def _objets(cursor, base, date_effet):
                 "Explication": dv[4], "AgeMois": dv[1], "IdOffre": l["idoffre"], "CodeCategorie": l["codecategorie"],
             })
         else:
-            objet.update({"Assure": l["assure"], "DateNaissance": _iso(l["datenaissance"])})
+            objet.update({"Assure": l["assure"], "DateNaissance": _iso(l["datenaissance"]), "IdContratDetail": l["idcontratdetail"]})
         objets.append(objet)
     return objets
 
@@ -407,6 +412,14 @@ def renouvellement(request, pk):
                 encours = _devis_en_cours(cursor, base)
                 for d in encours:
                     d["DateEffet"], d["PrimeTtc"] = _iso(d["DateEffet"]), float(d["PrimeTtc"] or 0)
+                objets, import_assures = _objets(cursor, base, effet), False
+                if base["idproduit"] == ID_PRODUIT_IA:
+                    from .anti_doublons.appariement import personnes_du_contrat
+                    from .renouvellement_ia import import_possible, marquer_doublons
+
+                    assures = personnes_du_contrat(cursor, [o["IdContratDetail"] for o in objets])
+                    import_assures = import_possible(base, assures) and a_le_droit(request.user, "imports.excel")
+                    marquer_doublons(assures, objets)
                 return Response({
                     "Contrat": {
                         "IdContrat": base["idcontrat"], "IdDevis": base["iddevis"], "NumeroPolice": base["numeropolice"],
@@ -419,16 +432,28 @@ def renouvellement(request, pk):
                     # Compagnies possibles pour la nouvelle période (changement d'assureur : nouvelle police à la confirmation)
                     "Compagnies": compagnies_possibles(cursor, base["idintermediaire"]),
                     "Periode": {"DateEffet": _iso(effet), "DateExpiration": _iso(expiration)},
-                    "Objets": _objets(cursor, base, effet),
+                    "Objets": objets,
                     "Retraits": _retraits(cursor, base),
+                    # Individuelle Accidents de groupe : liste Excel des assurés de la nouvelle période
+                    "ImportAssures": import_assures,
                     "DevisEnCours": encours,
                     "EtatMensuel": _etat_mensuel(cursor, base),
                 })
 
-        donnees = request.data
+        donnees, fichier = request.data, request.FILES.get("FichierExcel")
+        if fichier:
+            from .renouvellement_ia import fichier_temporaire
+
+            if not a_le_droit(request.user, "imports.excel"):
+                raise ErreurRenouvellement("Votre rôle ne permet pas d'importer un fichier Excel.")
+            try:
+                donnees = json.loads(donnees.get("Donnees") or "{}")
+            except ValueError as erreur:
+                raise ErreurRenouvellement("Préparation du renouvellement illisible.") from erreur
         exclure = {str(m).strip() for m in (donnees.get("Exclure") or []) if str(m).strip()}
         valeurs = {str(k).strip(): v for k, v in (donnees.get("ValeursVenales") or {}).items()}
-        with transaction.atomic(), connection.cursor() as cursor:
+        bilan_import = None
+        with fichier_temporaire(fichier) if fichier else nullcontext() as chemin, transaction.atomic(), connection.cursor() as cursor:
             base = _contrat_base(cursor, pk)
             _verifier_renouvelable(cursor, base)
             etat = _etat_mensuel(cursor, base)
@@ -455,8 +480,17 @@ def renouvellement(request, pk):
             changement = id_compagnie != base["idcompagnie"]
             if changement and id_compagnie not in {c["IdCompagnie"] for c in compagnies_possibles(cursor, base["idintermediaire"])}:
                 raise ErreurRenouvellement("Cette compagnie n'est pas proposée : le cabinet n'y a pas de code pour numéroter la police.")
-            objets = {o["Matricule"] for o in _objets(cursor, base, effet)}
-            if objets and exclure >= objets:
+            objets = {o["Matricule"]: o for o in _objets(cursor, base, effet)}
+            if fichier:
+                from .anti_doublons.appariement import personnes_du_contrat
+                from .renouvellement_ia import import_possible
+
+                assures = personnes_du_contrat(cursor, [o["IdContratDetail"] for o in objets.values()]) if base["idproduit"] == ID_PRODUIT_IA else []
+                if not import_possible(base, assures):
+                    raise ErreurRenouvellement("Cette police ne se renouvelle pas avec une liste d'assurés.")
+            # Liste Excel : elle peut remplacer tous les assurés
+            tous_retires = bool(objets) and exclure >= set(objets)
+            if tous_retires and not fichier:
                 raise ErreurRenouvellement("Tous les objets assurés sont retirés : rien à renouveler.")
             cursor.execute("SELECT idavenant FROM stdavenant WHERE codeavenant = 'REN'")
             id_avenant = cursor.fetchone()[0]
@@ -549,10 +583,16 @@ def renouvellement(request, pk):
             # sans nouveau calcul au tarif ; une ligne dont les capitaux ou l'offre changent repart au tarif (production/ia_montants_imposes.py)
             # (autre compagnie : pas de montants imposés de l'ancienne, primes recalculées depuis les lignes puis à l'écran)
             if base["idproduit"] == ID_PRODUIT_IA:
-                if changement:
-                    _finaliser(cursor, id_devis)
-                else:
-                    _reconduire_montants_ia(cursor, base, id_devis)
+                if not tous_retires:
+                    if changement:
+                        _finaliser(cursor, id_devis)
+                    else:
+                        _reconduire_montants_ia(cursor, base, id_devis)
+                # Liste Excel de la nouvelle période : un assuré du contrat garde sa ligne, aux capitaux et primes du fichier
+                if fichier:
+                    from .renouvellement_ia import importer_dans_le_devis
+
+                    bilan_import = importer_dans_le_devis(cursor, assures, id_devis, chemin, request.user.id)
             # RC chef de famille MINENE : renouvelée seule, sans la Santé ni l'IA (règle du 2026-12-09) ; le devis sortait à 0 F, il est
             # tarifé sur les adhérents de la police Santé. Échec : devis gardé, tarifé de nouveau à la confirmation (message rendu)
             if base["idproduit"] == ID_PRODUIT_RC:
@@ -570,7 +610,7 @@ def renouvellement(request, pk):
             "IdDevis": id_devis, "NumeroDevis": numero, "Module": MODULES.get(base["idproduit"]),
             "ChangementCompagnie": changement, "Compagnie": compagnie,
             "Retires": sorted(set(retires)), "Message": message,
-            "DateEffet": _iso(effet), "DateExpiration": _iso(expiration),
+            "DateEffet": _iso(effet), "DateExpiration": _iso(expiration), "Import": bilan_import,
         }, status=status.HTTP_201_CREATED)
     except ErreurRenouvellement as erreur:
         return Response({"error": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)

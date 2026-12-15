@@ -98,6 +98,7 @@ const valeurs = (c) => {
     primeNette: r.primenette ?? null,
     primeTtc: r.primettc ?? null,
     statut: c.statut_portefeuille,
+    saisiPar: c.saisi_par,
     // Ni Voyage non annuel ni Transport (hors police annuelle hors GUCE) : pas de renouvellement (production/contrats_renouvelables.py)
     seRenouvelle: r.se_renouvelle !== false,
   };
@@ -491,7 +492,7 @@ export const ContractListPage = () => {
         </div>
 
         {chargement ? (
-          <SqueletteTableau colonnes={7} lignes={8} libelle="Chargement des contrats…" />
+          <SqueletteTableau colonnes={8} lignes={8} libelle="Chargement des contrats…" />
         ) : erreur ? (
           <div className="portefeuille-etat erreur etat-anime" role="alert">
             <AlertCircle size={34} />
@@ -526,6 +527,7 @@ export const ContractListPage = () => {
                     {enteteTri('produit', 'Produit · Compagnie')}
                     {enteteTri('echeance', 'Effet → Échéance')}
                     {enteteTri('prime', 'Prime TTC', 'right')}
+                    <th>Saisi par</th>
                     <th>Statut</th>
                     <th style={{ textAlign: 'right' }}>Actions</th>
                   </tr>
@@ -570,6 +572,9 @@ export const ContractListPage = () => {
                         <td data-label="Prime TTC" style={{ textAlign: 'right' }}>
                           <div className="portefeuille-montant">{montant(v.primeTtc)}</div>
                           <div className="portefeuille-secondaire">Nette {montant(v.primeNette)}</div>
+                        </td>
+                        <td data-label="Saisi par">
+                          <div className="portefeuille-auteur">{v.saisiPar || '-'}</div>
                         </td>
                         <td data-label="Statut">
                           {statutInfo ? (

@@ -525,6 +525,20 @@ class PieceJointeSerializer(serializers.ModelSerializer):
         return super().create(validated_data)
 
 
+class DevisListSerializer(serializers.ListSerializer):
+    """Liste de devis : les auteurs de la page sont lus en une fois (voir DevisSerializer.get_saisi_par)."""
+
+    def to_representation(self, data):
+        from .auteurs_saisie import auteurs_devis
+
+        elements = list(data.all() if isinstance(data, Manager) else data)
+        self.child._auteurs = auteurs_devis(elements)
+        try:
+            return [self.child.to_representation(element) for element in elements]
+        finally:
+            self.child._auteurs = None
+
+
 class DevisSerializer(serializers.ModelSerializer):
     offreboisee = serializers.SerializerMethodField()
     piece_jointe_info = PieceJointeSerializer(
@@ -532,10 +546,13 @@ class DevisSerializer(serializers.ModelSerializer):
     )
     duree_terme_jours = serializers.ReadOnlyField()
     libelle_categorie = serializers.SerializerMethodField()
+    # Nom de la personne qui a saisi le devis, vide s'il n'a jamais été enregistré (production/auteurs_saisie.py)
+    saisi_par = serializers.SerializerMethodField()
 
     class Meta:
         model = Devis
         fields = "__all__"
+        list_serializer_class = DevisListSerializer
         read_only_fields = [
             "date_creation",
             "date_modification",
@@ -544,6 +561,12 @@ class DevisSerializer(serializers.ModelSerializer):
             "duree_terme_jours",
         ]
         depth = 1
+
+    def get_saisi_par(self, obj):
+        from .auteurs_saisie import auteurs_devis
+
+        lus = getattr(self, "_auteurs", None)
+        return (auteurs_devis([obj]) if lus is None else lus).get(obj.pk, {}).get("saisi_par", "")
 
     def get_libelle_categorie(self, obj):
         # Annoté par DevisViewSet.get_queryset ; calculé à la demande sinon
@@ -606,18 +629,22 @@ class TarifEcranSerializer(serializers.ModelSerializer):
 
 
 class ContratListSerializer(serializers.ListSerializer):
-    """Liste de contrats : les assurés de la page sont lus en une seule requête (voir ContratSerializer.to_representation)."""
+    """Liste de contrats : les assurés et les auteurs de la page sont lus en une fois (voir ContratSerializer.to_representation)."""
 
     def to_representation(self, data):
+        from .auteurs_saisie import auteurs_contrats
+
         elements = list(data.all() if isinstance(data, Manager) else data)
         ids = {c.idassure for c in elements if getattr(c, "idassure", None)}
         self.child._assures = {
             a["pk"]: a for a in Client.objects.filter(pk__in=ids).values("pk", "DateNaissance", "CniPat")
         } if ids else {}
+        self.child._auteurs = auteurs_contrats(elements)
         try:
             return [self.child.to_representation(element) for element in elements]
         finally:
             self.child._assures = None
+            self.child._auteurs = None
 
 
 class ContratSerializer(serializers.ModelSerializer):
@@ -698,6 +725,11 @@ class ContratSerializer(serializers.ModelSerializer):
                 if assure:
                     representation["datenaissanceassure"] = assure["DateNaissance"]
                     representation["numeroidentificationassure"] = assure["CniPat"]
+            # saisi_par, confirme_par : qui a saisi l'affaire et qui a confirmé le devis (production/auteurs_saisie.py)
+            from .auteurs_saisie import auteurs_contrats
+
+            lus = getattr(self, "_auteurs", None)
+            representation.update((auteurs_contrats([instance]) if lus is None else lus).get(instance.pk, {}))
             if instance.id_police_pegas:
                 representation["numeropolice"] = representation[
                     "id_police_pegas"

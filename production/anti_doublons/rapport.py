@@ -42,6 +42,8 @@ class ConfigurationImport:
     autoriser_reimport_meme_fichier: bool = False
     generer_numero_assure_auto: bool = True
     seuil_similarite: int = 60
+    # Renouvellement avec fichier (production/renouvellement_ia.py) : absents déjà choisis à la préparation, offre suivant les capitaux
+    renouvellement: bool = False
 
 
 # =====================================================================

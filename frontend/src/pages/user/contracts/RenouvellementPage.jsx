@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate, useParams, Link, useLocation } from 'react-router-dom';
-import { ArrowLeft, RefreshCw, Loader2, CalendarRange, ListChecks, AlertTriangle, ExternalLink, Info, FileSpreadsheet } from 'lucide-react';
+import { ArrowLeft, RefreshCw, Loader2, CalendarRange, ListChecks, AlertTriangle, ExternalLink, Info, FileSpreadsheet, Upload, X } from 'lucide-react';
 import { contractApi } from '../../../api/endpoints';
 import { AmountInput } from '../../../components/common/AmountInput';
 import { messageErreurApi } from '../../../utils/financeUtils';
@@ -11,11 +11,22 @@ import { useToast } from '../../../context/ToastContext';
 // les garanties et la tarification. production/renouvellement.py
 // Demande du 2026-12-10 : l'assuré peut changer d'assureur au renouvellement (AMSA puis NSIA) ; une autre compagnie donne une
 // nouvelle police, numérotée dans sa série à la confirmation (production/changement_compagnie.py).
+// Demande du 2026-12-15 : police Individuelle Accidents de groupe renouvelée avec la liste Excel de la nouvelle période. La liste est
+// comparée aux assurés de la police avant toute écriture : chacun garde sa fiche et sa ligne, personne n'est enregistré deux fois.
 
 const montant = (v) => (v === null || v === undefined ? '-' : `${Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/[  ]/g, ' ')} F`);
 const dateFr = (v) => (v ? String(v).slice(0, 10).split('-').reverse().join('/') : '-');
 const ageTexte = (mois) => (mois === null || mois === undefined ? '' : `${Math.floor(mois / 12)} an${Math.floor(mois / 12) > 1 ? 's' : ''}${mois % 12 ? ` ${mois % 12} mois` : ''}`);
 const LIBELLE_AVENANT = { AFN: 'Affaire nouvelle', REN: 'Renouvellement', INC: 'Incorporation', MOD: 'Modification', RET: 'Retrait', ANL: 'Annulation', ANP: 'Annulation' };
+// Liste Excel : les cas à regarder d'abord
+const STATUTS_LISTE = {
+  verifier: { libelle: 'À vérifier', badge: 'amber', rang: 0 },
+  DOUBLON: { libelle: 'En double dans le fichier', badge: 'amber', rang: 1 },
+  DOUBLE_POLICE: { libelle: 'En double sur la police', badge: 'amber', rang: 1 },
+  ABSENT: { libelle: 'Absent du fichier', badge: 'slate', rang: 2 },
+  NOUVEAU: { libelle: 'Nouveau', badge: 'blue', rang: 3 },
+  RECONDUIT: { libelle: 'Reconduit', badge: 'emerald', rang: 4 },
+};
 const cellule = { padding: '0.55rem 0.6rem', borderTop: '1px solid var(--border-subtle)', verticalAlign: 'top', fontSize: '0.84rem' };
 const entete = { padding: '0.55rem 0.6rem', fontSize: '0.7rem', textTransform: 'uppercase', letterSpacing: '0.04em', color: 'var(--text-muted)', textAlign: 'left', whiteSpace: 'nowrap' };
 
@@ -24,7 +35,7 @@ export const RenouvellementPage = () => {
   const navigate = useNavigate();
   // Ouvert depuis les Affaires antérieures : Retour ramène à cette liste
   const retour = useLocation().state?.retour;
-  const { success, error: toastError } = useToast();
+  const { success, error: toastError, info } = useToast();
   const [donnees, setDonnees] = useState(null);
   const [erreur, setErreur] = useState('');
   const [periode, setPeriode] = useState({ DateEffet: '', DateExpiration: '' });
@@ -33,6 +44,8 @@ export const RenouvellementPage = () => {
   const [idCompagnie, setIdCompagnie] = useState('');
   const [chargement, setChargement] = useState(false);
   const [envoi, setEnvoi] = useState(false);
+  const [liste, setListe] = useState(null); // { fichier, analyse } : liste Excel de la nouvelle période
+  const [analyseEnCours, setAnalyseEnCours] = useState('');
 
   const charger = async (dates = {}) => {
     setChargement(true);
@@ -41,6 +54,9 @@ export const RenouvellementPage = () => {
       const d = await contractApi.preparerRenouvellement(id, dates);
       setDonnees(d);
       setPeriode(d.Periode);
+      // Personne inscrite deux fois sur la police : la seconde n'est pas reconduite, sauf si on la recoche
+      const doubles = (d.Objets || []).filter((o) => o.EnDouble).map((o) => o.Matricule);
+      if (doubles.length) setExclus(new Set(doubles));
       setIdCompagnie((c) => c || String(d.Contrat?.IdCompagnie || ''));
       // Valeur vénale proposée : celle du tableau de dépréciation à la nouvelle date d'effet, sinon celle du contrat
       setValeurs(Object.fromEntries((d.Objets || []).filter((o) => o.ValeurVenaleContrat !== undefined)
@@ -76,8 +92,50 @@ export const RenouvellementPage = () => {
   const modifiees = useMemo(() => objets.filter((o) => auto && !exclus.has(o.Matricule)
     && Number(valeurs[o.Matricule]) !== Number(o.ValeurVenaleContrat)).length, [objets, valeurs, exclus, auto]);
 
+  const analyse = liste?.analyse;
+  const bilan = useMemo(() => {
+    const compte = (filtre) => (analyse?.Personnes || []).filter(filtre).length;
+    return {
+      reconduits: compte((p) => p.Statut === 'RECONDUIT'), verifier: compte((p) => p.Motif), nouveaux: compte((p) => p.Statut === 'NOUVEAU'),
+      doublons: compte((p) => p.Statut === 'DOUBLON') + (analyse?.EnDouble?.length || 0), absents: analyse?.Absents?.length || 0,
+    };
+  }, [analyse]);
+  // Assurés de la police et personnes du fichier dans un même tableau, les cas à regarder en premier
+  const lignesListe = useMemo(() => {
+    if (!analyse) return [];
+    const parMatricule = new Map(objets.map((o) => [o.Matricule, o]));
+    const horsFichier = (statut) => (m) => {
+      const o = parMatricule.get(m);
+      return { cle: m, Matricule: m, Assure: o.Assure, DateNaissance: o.DateNaissance, Statut: statut, etat: STATUTS_LISTE[statut] };
+    };
+    return [
+      ...analyse.Personnes.map((p, i) => ({ ...p, cle: `f${i}`, etat: STATUTS_LISTE[p.Motif ? 'verifier' : p.Statut] })),
+      ...analyse.EnDouble.filter((m) => parMatricule.has(m)).map(horsFichier('DOUBLE_POLICE')),
+      ...analyse.Absents.filter((m) => parMatricule.has(m)).map(horsFichier('ABSENT')),
+    ].sort((a, b) => a.etat.rang - b.etat.rang);
+  }, [analyse, objets]);
+
+  const choisirListe = async (fichier) => {
+    if (!fichier) return;
+    setAnalyseEnCours(fichier.name);
+    try {
+      const a = await contractApi.analyserListeRenouvellement(id, fichier, { dateEffet: periode.DateEffet, dateExpiration: periode.DateExpiration });
+      setListe({ fichier, analyse: a });
+      setExclus(new Set([...a.Absents, ...a.EnDouble]));
+    } catch (err) {
+      toastError(`Liste non lue : ${messageErreurApi(err)}`);
+    } finally {
+      setAnalyseEnCours('');
+    }
+  };
+  const retirerListe = () => {
+    setListe(null);
+    setExclus(new Set(objets.filter((o) => o.EnDouble).map((o) => o.Matricule)));
+  };
+  const rienARenouveler = !retenus.length && !bilan.nouveaux;
+
   const creer = async () => {
-    if (!retenus.length) { toastError('Gardez au moins un objet assuré.'); return; }
+    if (rienARenouveler) { toastError('Gardez au moins un objet assuré.'); return; }
     setEnvoi(true);
     try {
       const r = await contractApi.creerRenouvellement(id, {
@@ -86,8 +144,16 @@ export const RenouvellementPage = () => {
         Exclure: [...exclus],
         ValeursVenales: auto ? Object.fromEntries(retenus.map((o) => [o.Matricule, Number(valeurs[o.Matricule]) || 0])) : {},
         IdCompagnie: Number(idCompagnie) || undefined,
-      });
-      success(r.ChangementCompagnie
+      }, liste?.fichier);
+      if (r.Import) {
+        const b = r.Import;
+        success(`Devis de renouvellement ${r.NumeroDevis} créé : ${b.Assures} assuré${b.Assures > 1 ? 's' : ''} dont ${b.Nouveaux} nouveau${b.Nouveaux > 1 ? 'x' : ''}, prime TTC ${montant(b.PrimeTtc)}.`);
+        b.Avertissements.slice(0, 4).forEach((a) => info(a));
+        const gardes = analyse.Absents.filter((m) => !exclus.has(m)).length;
+        if (!gardes && b.PrimeTtcFichier > 0 && Math.abs(b.PrimeTtc - b.PrimeTtcFichier) > 1) {
+          toastError(`Écart de primes : TTC du devis ${montant(b.PrimeTtc)}, total TTC du fichier ${montant(b.PrimeTtcFichier)}.`);
+        }
+      } else success(r.ChangementCompagnie
         ? `Devis de renouvellement ${r.NumeroDevis} créé chez ${r.Compagnie} : enregistrez-le pour le tarifer, puis confirmez-le ; la nouvelle police est attribuée à la confirmation.`
         : `Devis de renouvellement ${r.NumeroDevis} créé (police ${contrat.NumeroPolice}) : vérifiez-le, enregistrez-le pour le tarifer, puis confirmez-le en contrat.`);
       if (r.Module) navigate(`/user/quotes/${r.Module}?edit=${r.IdDevis}&renouvellement=1`);
@@ -209,15 +275,85 @@ export const RenouvellementPage = () => {
             </div>
           </div>
 
+          {donnees.ImportAssures && (
+            <div className="glass-panel renouv-liste">
+              <div className="renouv-liste-tete">
+                <FileSpreadsheet size={26} aria-hidden="true" />
+                <div>
+                  <h2>Liste Excel des assurés de la nouvelle période</h2>
+                  {liste && <span className="renouv-liste-nom">{liste.fichier.name}</span>}
+                </div>
+                <label className={`btn ${liste ? 'btn-secondary' : 'btn-primary'}`} aria-disabled={Boolean(analyseEnCours) || envoi}>
+                  {analyseEnCours ? <Loader2 size={16} className="spin" /> : <Upload size={16} />}
+                  {analyseEnCours ? 'Lecture du fichier…' : (liste ? 'Changer de fichier' : 'Choisir le fichier')}
+                  <input type="file" accept=".xlsx,.xls" disabled={Boolean(analyseEnCours) || envoi}
+                    onChange={(e) => { choisirListe(e.target.files?.[0]); e.target.value = ''; }} />
+                </label>
+                {liste && (
+                  <button type="button" className="btn btn-secondary" onClick={retirerListe} disabled={envoi}><X size={15} /> Retirer</button>
+                )}
+              </div>
+              {analyse && (
+                <div className="renouv-liste-bilan" key={liste.fichier.name + liste.fichier.lastModified}>
+                  <span className="emerald"><strong>{bilan.reconduits}</strong> reconduit{bilan.reconduits > 1 ? 's' : ''}</span>
+                  <span className="blue"><strong>{bilan.nouveaux}</strong> nouveau{bilan.nouveaux > 1 ? 'x' : ''}</span>
+                  <span><strong>{bilan.absents}</strong> absent{bilan.absents > 1 ? 's' : ''} du fichier</span>
+                  {bilan.verifier > 0 && <span className="amber"><strong>{bilan.verifier}</strong> à vérifier</span>}
+                  {bilan.doublons > 0 && <span className="amber"><strong>{bilan.doublons}</strong> en double, compté{bilan.doublons > 1 ? 's' : ''} une fois</span>}
+                  {analyse.TotalTtc > 0 && <span><strong>{montant(analyse.TotalTtc)}</strong> TTC</span>}
+                </div>
+              )}
+              {analyse && (analyse.Erreurs.length > 0 || analyse.Avertissements.length > 0 || (bilan.reconduits === 0 && objets.length > 0)) && (
+                <ul className="renouv-liste-alertes">
+                  {analyse.Erreurs.map((e) => <li key={e} className="erreur"><AlertTriangle size={14} /> {e}</li>)}
+                  {bilan.reconduits === 0 && objets.length > 0 && <li><AlertTriangle size={14} /> Aucun assuré de la police ne figure dans ce fichier.</li>}
+                  {analyse.Avertissements.map((a) => <li key={a}><AlertTriangle size={14} /> {a}</li>)}
+                </ul>
+              )}
+            </div>
+          )}
+
           <div className="glass-panel" style={{ padding: '1rem 1.25rem', marginBottom: '1rem' }}>
             <h2 style={{ fontSize: '1rem', fontWeight: 700, margin: '0 0 0.35rem', display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
-              <ListChecks size={17} /> {auto ? 'Véhicules' : (familles ? 'Familles' : 'Assurés')} à renouveler ({retenus.length} / {objets.length})
+              <ListChecks size={17} /> {auto ? 'Véhicules' : (familles ? 'Familles' : 'Assurés')} à renouveler ({analyse ? retenus.length + bilan.nouveaux : `${retenus.length} / ${objets.length}`})
             </h2>
             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '0 0 0.75rem' }}>
               Liste de la police à ce jour : {auto ? 'véhicules' : (familles ? 'familles (adhérent et ayants droit, avec leur couverture)' : 'assurés')} de l'affaire nouvelle ou du dernier renouvellement, incorporations et modifications de l'année comprises, retraits écartés.
               Décochez ceux qui ne sont pas reconduits ; les nouveaux s'ajoutent ensuite dans le devis.
               {auto && ' Valeur vénale : tableau de dépréciation à la nouvelle date d\'effet, modifiable.'}
             </p>
+            {analyse ? (
+              <div style={{ overflowX: 'auto' }}>
+                <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: 760 }}>
+                  <thead>
+                    <tr>
+                      <th style={entete}>Renouveler</th><th style={entete}>Assuré</th><th style={entete}>Date de naissance</th>
+                      <th style={entete}>Fichier</th><th style={{ ...entete, textAlign: 'right' }}>Prime TTC du fichier</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {lignesListe.map((l) => {
+                      const absent = l.Statut === 'ABSENT';
+                      const retenu = absent ? !exclus.has(l.Matricule) : !['DOUBLON', 'DOUBLE_POLICE'].includes(l.Statut);
+                      return (
+                        <tr key={l.cle} style={{ opacity: retenu ? 1 : 0.55 }}>
+                          <td style={cellule}>
+                            <input type="checkbox" checked={retenu} disabled={!absent || envoi} onChange={() => basculer(l.Matricule)} aria-label={`Renouveler ${l.Assure}`} />
+                          </td>
+                          <td style={{ ...cellule, fontWeight: 700 }}>{l.Assure}</td>
+                          <td style={{ ...cellule, whiteSpace: 'nowrap' }}>{dateFr(l.DateNaissance)}</td>
+                          <td style={cellule}>
+                            <span className={`badge badge-${l.etat.badge}`}>{l.etat.libelle}</span>
+                            {l.Motif && <div style={{ fontSize: '0.76rem', color: 'var(--text-secondary)', marginTop: 3 }}>{l.Motif}</div>}
+                          </td>
+                          <td style={{ ...cellule, textAlign: 'right', whiteSpace: 'nowrap' }}>{l.PrimeTtc > 0 && retenu ? montant(l.PrimeTtc) : '-'}</td>
+                        </tr>
+                      );
+                    })}
+                  </tbody>
+                </table>
+              </div>
+            ) : (
             <div style={{ overflowX: 'auto' }}>
               <table style={{ width: '100%', borderCollapse: 'collapse', minWidth: auto ? 1100 : 700 }}>
                 <thead>
@@ -268,7 +404,10 @@ export const RenouvellementPage = () => {
                             </td>
                           </>
                         ) : (
-                          <><td style={cellule}>{o.Assure}</td><td style={cellule}>{dateFr(o.DateNaissance)}</td></>
+                          <>
+                            <td style={cellule}>{o.Assure}{o.EnDouble && <span className="badge badge-amber" style={{ marginLeft: 8 }}>En double</span>}</td>
+                            <td style={cellule}>{dateFr(o.DateNaissance)}</td>
+                          </>
                         )}
                         <td style={cellule}>{LIBELLE_AVENANT[o.Avenant] || o.Avenant}<div style={{ fontSize: '0.74rem', color: 'var(--text-muted)' }}>{dateFr(o.Depuis)}</div></td>
                       </tr>
@@ -277,6 +416,7 @@ export const RenouvellementPage = () => {
                 </tbody>
               </table>
             </div>
+            )}
             {(donnees.Retraits || []).length > 0 && (
               <div style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: '0.65rem' }}>
                 Retirés en cours de période (non reconduits) : {donnees.Retraits.map((r) => `${r.Matricule} (${LIBELLE_AVENANT[r.Avenant] || r.Avenant} du ${dateFr(r.Date)})`).join(', ')}.
@@ -286,11 +426,11 @@ export const RenouvellementPage = () => {
 
           <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '1rem', flexWrap: 'wrap' }}>
             <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
-              <Info size={14} /> {retenus.length} {libelleObjets}{retenus.length > 1 ? 's' : ''} reconduit{familles ? 'e' : ''}{retenus.length > 1 ? 's' : ''}{exclus.size ? `, ${exclus.size} retiré${familles ? 'e' : ''}${exclus.size > 1 ? 's' : ''}` : ''}{modifiees ? `, ${modifiees} valeur${modifiees > 1 ? 's' : ''} vénale${modifiees > 1 ? 's' : ''} mise${modifiees > 1 ? 's' : ''} à jour` : ''}.
+              <Info size={14} /> {retenus.length} {libelleObjets}{retenus.length > 1 ? 's' : ''} reconduit{familles ? 'e' : ''}{retenus.length > 1 ? 's' : ''}{exclus.size ? `, ${exclus.size} retiré${familles ? 'e' : ''}${exclus.size > 1 ? 's' : ''}` : ''}{bilan.nouveaux ? `, ${bilan.nouveaux} nouveau${bilan.nouveaux > 1 ? 'x' : ''}` : ''}{modifiees ? `, ${modifiees} valeur${modifiees > 1 ? 's' : ''} vénale${modifiees > 1 ? 's' : ''} mise${modifiees > 1 ? 's' : ''} à jour` : ''}.
             </span>
-            <button type="button" className="btn btn-primary" onClick={creer} disabled={envoi || !retenus.length}
+            <button type="button" className="btn btn-primary" onClick={creer} disabled={envoi || Boolean(analyseEnCours) || rienARenouveler || Boolean(analyse?.Erreurs?.length)}
               style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, padding: '0.6rem 1.2rem' }}>
-              {envoi ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} Créer le devis de renouvellement
+              {envoi ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} {envoi && liste ? 'Création et import de la liste…' : 'Créer le devis de renouvellement'}
             </button>
           </div>
           </>)}

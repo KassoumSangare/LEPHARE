@@ -117,6 +117,7 @@ from .database import (
     save_quotation_voyage,
     unarchive_quote,
 )
+from .auteurs_saisie import signer_devis
 from .ayants_droit_minene import ayants_droit_police
 from .decaissements import SQL_REVERSE
 from .exceltopostgresql import export_excel
@@ -2413,7 +2414,7 @@ class CreerDevisIAMineneView(APIView):
         if adherent_principal.datenaissanceadherent:
             devis_data["DateNaissance"] = adherent_principal.datenaissanceadherent
 
-        (error, result_list) = save_quotation_ia(devis_data)
+        (error, result_list) = save_quotation_ia(devis_data, request.user.id)
         if not result_list:
             return Response({"Status": "Erreur", "message": "Erreur lors de la création du devis IA."}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -3080,7 +3081,7 @@ def create_quotation(request):
     return stored_procedure_result(
         request,
         EnregistrementDevisAutoSerializer,
-        save_quotation,
+        lambda donnees: save_quotation(donnees, request.user.id),
         QuotationInsertionSerializer,
     )
     # enregistrementdevis_data = JSONParser().parse(request)
@@ -3209,7 +3210,7 @@ def create_quotation_ia(request):
         data=enregistrementdevis_ia_data
     )
     if enregistrementdevis_ia_serializer.is_valid():
-        (error, queryset) = save_quotation_ia(enregistrementdevis_ia_data)
+        (error, queryset) = save_quotation_ia(enregistrementdevis_ia_data, request.user.id)
         data_insertion_serializer = QuotationIaInsertionSerializer(
             queryset, many=True
         )
@@ -3267,7 +3268,7 @@ def create_quotation_voyage(request):
     )
     if enregistrementdevis_voyage_serializer.is_valid():
         (err, queryset) = save_quotation_voyage(
-            enregistrementdevis_voyage_data
+            enregistrementdevis_voyage_data, request.user.id
         )
         if not err and queryset:
             enregistrer_terme_devis(
@@ -5132,6 +5133,7 @@ class DevisMRHViewSet(viewsets.ViewSet):
                         ]
                     },
                 )
+                signer_devis(id_devis, request.user.id)
 
                 from .models import Devis  # Import local
 

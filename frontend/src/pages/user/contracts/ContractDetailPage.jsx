@@ -401,6 +401,16 @@ export const ContractDetailPage = () => {
                 {dateLisible(contract.date_derniere_modification || contract.DateMaj || contract.date_maj || contract.date_emission || contract.date_effet || '-')}
               </span>
             </div>
+            <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+              <span className="text-muted">Saisi par :</span>
+              <strong style={{ color: '#e2e8f0' }}>{contract.saisi_par || 'Non enregistré'}</strong>
+            </div>
+            {contract.confirme_par && contract.confirme_par !== contract.saisi_par && (
+              <div style={{ display: 'flex', justifyContent: 'space-between' }}>
+                <span className="text-muted">Confirmé par :</span>
+                <strong style={{ color: '#e2e8f0' }}>{contract.confirme_par}</strong>
+              </div>
+            )}
           </div>
         </div>
 

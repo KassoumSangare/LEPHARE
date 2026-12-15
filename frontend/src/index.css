@@ -2109,6 +2109,7 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .portefeuille-principal, .portefeuille-secondaire { max-width: 15rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .portefeuille-principal { font-weight: 500; color: var(--text-primary); }
 .portefeuille-secondaire { font-size: 0.74rem; color: var(--text-muted); margin-top: 0.1rem; }
+.portefeuille-auteur { max-width: 11rem; font-size: 0.8rem; color: var(--text-secondary); }
 .portefeuille-periode-cellule { display: flex; align-items: center; gap: 0.35rem; font-family: var(--font-mono); font-size: 0.78rem; color: var(--text-secondary); white-space: nowrap; }
 .portefeuille-periode-cellule svg { color: var(--text-muted); flex: none; }
 .portefeuille-periode-cellule .proche, .portefeuille-delai.proche { color: var(--accent-amber); font-weight: 700; }
@@ -5807,3 +5808,33 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   font: inherit; font-weight: 600; color: var(--text-primary); cursor: pointer;
 }
 .ia-retires button:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+
+/* Renouvellement Individuelle Accidents : liste Excel de la nouvelle période (RenouvellementPage.jsx) */
+.renouv-liste { padding: 1rem 1.25rem; margin-bottom: 1rem; }
+.renouv-liste-tete { display: flex; align-items: center; gap: 0.75rem; flex-wrap: wrap; }
+.renouv-liste-tete > svg { color: var(--primary-500); flex: none; }
+.renouv-liste-tete > div { flex: 1 1 260px; min-width: 0; }
+.renouv-liste-tete h2 { margin: 0; font-size: 1rem; font-weight: 700; }
+.renouv-liste-tete .btn { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; }
+.renouv-liste-tete label.btn { position: relative; cursor: pointer; }
+.renouv-liste-tete label.btn input { position: absolute; width: 1px; height: 1px; opacity: 0; }
+.renouv-liste-tete label.btn:focus-within { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.renouv-liste-nom { font-size: 0.82rem; color: var(--text-secondary); overflow-wrap: anywhere; }
+.renouv-liste-bilan { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.85rem; }
+.renouv-liste-bilan span {
+  padding: 0.35rem 0.75rem; border-radius: 99px; border: 1px solid var(--border-subtle); background: var(--bg-surface-elevated);
+  font-size: 0.82rem; color: var(--text-secondary); font-variant-numeric: tabular-nums;
+  animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards;
+}
+.renouv-liste-bilan span:nth-child(2) { animation-delay: 40ms; }
+.renouv-liste-bilan span:nth-child(3) { animation-delay: 80ms; }
+.renouv-liste-bilan span:nth-child(n + 4) { animation-delay: 120ms; }
+.renouv-liste-bilan strong { color: var(--text-primary); }
+.renouv-liste-bilan .emerald { border-color: color-mix(in srgb, var(--accent-emerald) 45%, transparent); }
+.renouv-liste-bilan .blue { border-color: color-mix(in srgb, var(--primary-500) 45%, transparent); }
+.renouv-liste-bilan .amber { border-color: color-mix(in srgb, var(--accent-amber) 55%, transparent); }
+.renouv-liste-alertes { list-style: none; margin: 0.75rem 0 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; font-size: 0.84rem; color: var(--accent-amber); }
+.renouv-liste-alertes li { display: flex; align-items: flex-start; gap: 0.4rem; }
+.renouv-liste-alertes svg { flex: none; margin-top: 0.15rem; }
+.renouv-liste-alertes .erreur { color: var(--accent-rose); }
+@media (prefers-reduced-motion: reduce) { .renouv-liste-bilan span { animation: none; } }

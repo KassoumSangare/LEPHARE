@@ -15,6 +15,19 @@ import logging
 from datetime import datetime
 from decimal import Decimal, InvalidOperation
 from django.db import connection, transaction, IntegrityError
+from ..auteurs_saisie import signer_devis
+from .appariement import (
+    NIVEAUX_SOUSCRIPTEUR,
+    MEME_PERSONNE,
+    apparier,
+    cle_matricule,
+    doublons_du_fichier,
+    motif_a_verifier,
+    personne_du_fichier,
+    personnes_du_devis,
+    personnes_du_souscripteur,
+    personnes_nees_le,
+)
 from .detection_collision import detecter_collision
 from .utils import normaliser_texte
 from .rapport import (
@@ -116,6 +129,23 @@ def _reprendre_assure_existant(assure_existant, assure_data, numero_ligne, rappo
         rapport.avertissements.append(
             f"Ligne {numero_ligne} - {assure_data['Nom']} {assure_data.get('Prenoms', '')} : ayants droit remplacés par "
             f"ceux du fichier (avant : {ancienne})"
+        )
+
+
+def _proteger_fiche_sans_cle(id_client, naissance):
+    """Fiche sans clé anti-doublon (reprise d'URANUS, doublon archivé) : trg_clients_cle_unique la recalcule à la moindre mise à jour, refusée
+    quand une autre fiche de la même personne la porte déjà. Elle reçoit alors la clé de la fusion de fiches (customer/fusion.py)."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            r"""
+            UPDATE stdclient c SET cle_unique = 'CLIENT-' || c.idclient
+            WHERE c.idclient = %s AND COALESCE(TRIM(c.cle_unique), '') = '' AND EXISTS (
+                SELECT 1 FROM stdclient x WHERE x.idclient <> c.idclient AND x.cle_unique =
+                    CASE WHEN COALESCE(TRIM(c.cnipat), '') <> '' THEN 'CNI-' || UPPER(TRIM(REGEXP_REPLACE(c.cnipat, '\s+', '', 'g')))
+                         ELSE 'COMP-' || LOWER(TRIM(COALESCE(c.nom, ''))) || '|' || LOWER(TRIM(COALESCE(c.prenoms, ''))) || '|'
+                              || COALESCE(COALESCE(c.datenaissance::date, %s::date)::text, '') END)
+            """,
+            [id_client, naissance],
         )
 
 
@@ -269,6 +299,59 @@ def _controler_primes(id_devis, assures_inscrits, rapport, imposes=()):
     return {cle: float(v) if isinstance(v, Decimal) else v for cle, v in totaux.items()}
 
 
+def _nom(assure_data):
+    return f"{assure_data.get('Nom') or ''} {assure_data.get('Prenoms') or ''}".strip()
+
+
+def _reconnaitre(assures, id_devis, id_souscripteur):
+    """Personnes du fichier déjà enregistrées (appariement.py), avant toute écriture : celles du devis ({rang: (personne, motif)}), puis du
+    souscripteur ({rang: personne}), puis de la base entière ({rang: personne}, à comparer encore à la fiche) ; doublons du fichier
+    ({rang: rang de la première ligne}) ; personnes du devis que le fichier ne cite pas."""
+    personnes = [personne_du_fichier(a) for a in assures]
+    doublons = doublons_du_fichier(personnes)
+    with connection.cursor() as cursor:
+        du_devis = personnes_du_devis(cursor, id_devis) if id_devis else []
+        trouvees = apparier(personnes, du_devis, ecartees=doublons)
+        reconnus = {i: (du_devis[k], motif_a_verifier(personnes[i], du_devis[k], niveau)) for i, (k, niveau) in trouvees.items()}
+        vus = {p["IdClient"] for p in du_devis}
+        reste = set(doublons) | set(reconnus)
+        connues = [p for p in personnes_du_souscripteur(cursor, id_souscripteur) if p["IdClient"] not in vus] if id_souscripteur else []
+        # Sans date de naissance commune, un nom d'un seul mot ne suffit pas hors de la police
+        connues = [p for p in connues if p["Dates"] or len(p["Mots"]) > 1]
+        du_souscripteur = {i: connues[k] for i, (k, _n) in apparier(personnes, connues, NIVEAUX_SOUSCRIPTEUR, reste).items()}
+        reste |= set(du_souscripteur)
+        vus |= {p["IdClient"] for p in du_souscripteur.values()}
+        fiches = [p for p in personnes_nees_le(cursor, [d for i, p in enumerate(personnes) if i not in reste for d in p["Dates"]])
+                  if p["IdClient"] not in vus]
+        de_la_base = {i: fiches[k] for i, (k, _n) in apparier(personnes, fiches, (MEME_PERSONNE,), reste).items()}
+    cites = {p["IdClient"] for p, _motif in reconnus.values()}
+    absents = [p for p in du_devis if p["IdClient"] not in cites]
+    return reconnus, du_souscripteur, de_la_base, doublons, absents
+
+
+def _completer_depuis_le_devis(assure_data, personne):
+    """Ligne du fichier sans capital, offre ou date de naissance (simple liste de noms) : ceux de l'assuré au contrat sont gardés."""
+    if not (_montant(assure_data.get("CapitalDeces")) or _montant(assure_data.get("CapitalInfirmite"))):
+        for cle in ("CapitalDeces", "CapitalInfirmite", "CapitalTraitement"):
+            assure_data[cle] = _montant(personne.get(cle))
+    if not int(assure_data.get("Offre") or 0):
+        assure_data["Offre"] = personne.get("IdOffre") or 0
+    if not assure_data.get("DateNaissance") and personne["Dates"]:
+        assure_data["DateNaissance"] = min(personne["Dates"])
+
+
+def _offre_selon_capitaux(assure_data, id_offre):
+    """Renouvellement : capitaux du fichier différents de ceux du forfait CGA de l'an dernier -> offre CGA spécifique, aux primes du fichier
+    (dans l'écran, l'utilisateur la choisit lui-même)."""
+    from ..import_assures import CAPITAUX_FORFAIT_CGA, OFFRE_CGA_SPECIFIQUE
+
+    offre = int(assure_data.get("Offre") or 0) or id_offre
+    capital = _montant(assure_data.get("CapitalDeces"))
+    if (offre in CAPITAUX_FORFAIT_CGA and capital > 0 and capital != CAPITAUX_FORFAIT_CGA[offre]
+            and _montant(assure_data.get("PrimeHT")) > 0 and _montant(assure_data.get("PrimeTTC")) > 0):
+        assure_data["Offre"] = OFFRE_CGA_SPECIFIQUE
+
+
 def calculer_hash_fichier(filepath: str) -> str:
     """Calcule le hash SHA256 d'un fichier"""
     import hashlib
@@ -308,18 +391,62 @@ def traiter_assures(assures, request_post_data, config, rapport):
     )
     
     id_devis = 0
+    from customer.models import Client
 
     # Lignes déjà au devis avant l'import (renouvellement : assurés du contrat), par matricule : un assuré connu du fichier y est mis à jour
     lignes_existantes = {}
     if id_devis_initial:
         with connection.cursor() as cursor:
-            cursor.execute("SELECT TRIM(matricule), iddevisdetail FROM stddevisdetail WHERE iddevis = %s", [id_devis_initial])
-            lignes_existantes = dict(cursor.fetchall())
+            cursor.execute("SELECT matricule, iddevisdetail FROM stddevisdetail WHERE iddevis = %s", [id_devis_initial])
+            lignes_existantes = {cle_matricule(m): detail for m, detail in cursor.fetchall()}
+
+    # Personnes déjà enregistrées, cherchées sur tout le fichier avant d'écrire : chacune garde sa fiche et sa ligne, sans doublon
+    id_souscripteur = int(request_post_data.get("IdClient") or 0)
+    reconnus, du_souscripteur, de_la_base, doublons, absents = _reconnaitre(assures, id_devis_initial, id_souscripteur)
+    for rang, (personne, _motif) in reconnus.items():
+        _completer_depuis_le_devis(assures[rang], personne)
+    for rang, personne in du_souscripteur.items():
+        if not assures[rang].get("DateNaissance") and personne["Dates"]:
+            assures[rang]["DateNaissance"] = min(personne["Dates"])
+    sans_date = [f"ligne {i} ({_nom(a)})" for i, a in enumerate(assures, 1) if not a.get("DateNaissance") and i - 1 not in doublons]
+    if sans_date:
+        raise ErreurPrimesImport("Date de naissance manquante : " + ", ".join(sans_date[:5]) + (" ..." if len(sans_date) > 5 else "")
+                                 + ". Aucun assuré n'a été importé : complétez le fichier.")
+    if config.renouvellement:
+        for assure_data in assures:
+            _offre_selon_capitaux(assure_data, int(request_post_data.get("IdOffre") or 0))
 
     # ✅ AMÉLIORATION 1 : Cache local des clés uniques traitées dans ce fichier
     cles_traitees_fichier = set()
     # Assurés inscrits au devis (ligne, client, données du fichier) : contrôle des primes
     assures_inscrits = []
+
+    def inscrire_connu(idx, assure_data, assure_existant, cle_unique, precision):
+        """Personne déjà enregistrée inscrite au devis avec sa fiche (un assuré écarté manquait au devis, un assuré recréé faisait un doublon).
+        « Mettre à jour » (mode de l'écran) reprend aussi sa fonction et ses ayants droit depuis le fichier ; « créer seulement » ne touche
+        pas la fiche."""
+        logger.info(f"  → Assuré existant repris (ID: {assure_existant.IdClient})")
+        if not (assure_existant.cle_unique or "").strip():
+            _proteger_fiche_sans_cle(assure_existant.IdClient, assure_data.get("DateNaissance"))
+        if config.mode_import == ModeImport.METTRE_A_JOUR:
+            _reprendre_assure_existant(assure_existant, assure_data, idx, rapport, id_souscripteur)
+        # Adresse absente du fichier : celle de la fiche (l'offre MINENE la réécrit sur la fiche)
+        if not assure_data.get("AdresseGeographique"):
+            assure_data["AdresseGeographique"] = assure_existant.Adresse2 or ""
+        cles_traitees_fichier.add(cle_unique)
+        id_devis = enregistrer_devis_ia(entete_devis, assure_data, assure_existant.IdClient, lignes_existantes)
+        entete_devis["IdDevis"] = id_devis
+        assures_inscrits.append((idx, assure_existant.IdClient, assure_data))
+        rapport.assures_mis_a_jour.append(AssureResultat(
+            nom=assure_data['Nom'],
+            prenoms=assure_data.get('Prenoms', ''),
+            cle_unique=cle_unique,
+            numero_ligne=idx,
+            action='MIS_A_JOUR',
+            id_client=assure_existant.IdClient,
+            message=f"Assuré déjà connu repris dans le devis {id_devis} ({precision})"
+        ))
+        return id_devis
 
     with transaction.atomic():
         for idx, assure_data in enumerate(assures, 1):
@@ -331,6 +458,32 @@ def traiter_assures(assures, request_post_data, config, rapport):
                 cle_unique = obtenir_cle_unique_assure(assure_data)
                 logger.debug(f"[{idx}/{len(assures)}] Clé: {cle_unique[:50]}...")
                 
+                if idx - 1 in doublons:
+                    premiere = doublons[idx - 1]
+                    rapport.assures_ignores.append(AssureResultat(
+                        nom=assure_data['Nom'],
+                        prenoms=assure_data.get('Prenoms', ''),
+                        cle_unique=cle_unique,
+                        numero_ligne=idx,
+                        action='IGNORE',
+                        id_client=None,
+                        message=f"Doublon dans le fichier (même personne qu'à la ligne {premiere + 1})"
+                    ))
+                    rapport.avertissements.append(f"{_nom(assure_data)} figure deux fois dans le fichier : inscrit(e) une seule fois.")
+                    transaction.savepoint_commit(point_de_reprise)
+                    continue
+
+                # Personne déjà au devis (renouvellement : assuré du contrat) ou déjà assurée par ce souscripteur
+                if config.mode_import in (ModeImport.CREER_SEULEMENT, ModeImport.METTRE_A_JOUR):
+                    personne, motif = reconnus.get(idx - 1) or (du_souscripteur.get(idx - 1), "")
+                    if personne:
+                        id_devis = inscrire_connu(idx, assure_data, Client.objects.get(pk=personne["IdClient"]), cle_unique,
+                                                  motif or "même personne")
+                        if motif:
+                            rapport.avertissements.append(f"{_nom(assure_data)}, reconnu(e) au contrat, {motif} : à vérifier.")
+                        transaction.savepoint_commit(point_de_reprise)
+                        continue
+
                 # ✅ AMÉLIORATION 2 : Vérifier d'abord dans le cache local
                 if cle_unique in cles_traitees_fichier:
                     logger.warning(f"  → Doublon dans le fichier (clé: {cle_unique[:30]}...)")
@@ -345,8 +498,11 @@ def traiter_assures(assures, request_post_data, config, rapport):
                     ))
                     continue
                 
-                # Vérifier si existe déjà en base
+                # Vérifier si existe déjà en base : par sa clé, sinon par son nom complet et sa date de naissance (fiche sans clé, numéro généré,
+                # nom et prénoms découpés autrement)
                 assure_existant = assure_existe_deja(cle_unique)
+                if not assure_existant and idx - 1 in de_la_base:
+                    assure_existant = Client.objects.get(pk=de_la_base[idx - 1]["IdClient"])
                 
                 if assure_existant:
                     # ─── ASSURÉ EXISTANT EN BASE ───
@@ -363,29 +519,7 @@ def traiter_assures(assures, request_post_data, config, rapport):
                         # Gérer TOUS les modes d'import
                         
                         if config.mode_import in (ModeImport.CREER_SEULEMENT, ModeImport.METTRE_A_JOUR):
-                            # L'assuré déjà connu est inscrit au devis avec sa fiche existante (un
-                            # assuré écarté manquait au devis, un assuré recréé faisait un doublon).
-                            # « Mettre à jour » (mode de l'écran) reprend aussi sa fonction et ses
-                            # ayants droit depuis le fichier ; « créer seulement » ne touche pas la fiche.
-                            logger.info(f"  → Assuré existant repris (ID: {assure_existant.IdClient})")
-                            if config.mode_import == ModeImport.METTRE_A_JOUR:
-                                _reprendre_assure_existant(
-                                    assure_existant, assure_data, idx, rapport,
-                                    int(request_post_data.get("IdClient") or 0),
-                                )
-                            cles_traitees_fichier.add(cle_unique)
-                            id_devis = enregistrer_devis_ia(entete_devis, assure_data, assure_existant.IdClient, lignes_existantes)
-                            entete_devis["IdDevis"] = id_devis
-                            assures_inscrits.append((idx, assure_existant.IdClient, assure_data))
-                            rapport.assures_mis_a_jour.append(AssureResultat(
-                                nom=assure_data['Nom'],
-                                prenoms=assure_data.get('Prenoms', ''),
-                                cle_unique=cle_unique,
-                                numero_ligne=idx,
-                                action='MIS_A_JOUR',
-                                id_client=assure_existant.IdClient,
-                                message=f"Assuré déjà connu repris dans le devis {id_devis} (similarité: {score:.1f}%)"
-                            ))
+                            id_devis = inscrire_connu(idx, assure_data, assure_existant, cle_unique, f"similarité: {score:.1f}%")
                             transaction.savepoint_commit(point_de_reprise)
                             continue  # ✅ Passer au suivant
                         
@@ -468,8 +602,9 @@ def traiter_assures(assures, request_post_data, config, rapport):
                 
                 # ✅ AMÉLIORATION 5 : Gérer IntegrityError (race condition ou trigger)
                 try:
-                    # Créer l'assuré
-                    assure = insert_new_assure(assure_data)
+                    # Créer l'assuré (point de reprise propre : après un refus de la base, la suite reste possible)
+                    with transaction.atomic():
+                        assure = insert_new_assure(assure_data)
                     
                     # ✅ Ajouter au cache local
                     cles_traitees_fichier.add(cle_unique)
@@ -487,17 +622,9 @@ def traiter_assures(assures, request_post_data, config, rapport):
                         # Réessayer de vérifier si l'assuré existe maintenant
                         assure_existant = assure_existe_deja(cle_unique)
                         if assure_existant:
-                            rapport.assures_ignores.append(AssureResultat(
-                                nom=assure_data['Nom'],
-                                prenoms=assure_data.get('Prenoms', ''),
-                                cle_unique=cle_unique,
-                                numero_ligne=idx,
-                                action='IGNORE',
-                                id_client=assure_existant.IdClient,
-                                message="Créé par un autre processus (race condition)"
-                            ))
-                            # Ajouter au cache quand même
-                            cles_traitees_fichier.add(cle_unique)
+                            # Créé entre-temps par un autre import : repris (ignoré, il manquait au devis)
+                            id_devis = inscrire_connu(idx, assure_data, assure_existant, cle_unique, "créé par un autre import")
+                            transaction.savepoint_commit(point_de_reprise)
                             continue
                     
                     # Autre erreur IntegrityError (CNI, etc.)
@@ -531,6 +658,8 @@ def traiter_assures(assures, request_post_data, config, rapport):
                 transaction.savepoint_commit(point_de_reprise)
 
             except ValidationError as e:
+                # Refus de la base pendant une écriture de l'ORM : la transaction redevient utilisable au point de reprise de la ligne
+                transaction.set_rollback(False)
                 transaction.savepoint_rollback(point_de_reprise)
                 logger.error(f"  ✗ Erreur validation ligne {idx}: {e}")
                 rapport.erreurs.append(
@@ -539,6 +668,7 @@ def traiter_assures(assures, request_post_data, config, rapport):
                 )
             
             except Exception as e:
+                transaction.set_rollback(False)
                 transaction.savepoint_rollback(point_de_reprise)
                 logger.error(f"  ✗ Erreur ligne {idx}: {e}", exc_info=True)
                 rapport.erreurs.append(
@@ -553,6 +683,9 @@ def traiter_assures(assures, request_post_data, config, rapport):
 
         # Contrôles du fichier contre le devis obtenu : primes de chaque assuré (une prime nulle
         # refuse tout l'import), puis acte, période et souscripteur (avertissements)
+        if absents and not config.renouvellement:
+            rapport.avertissements.insert(0, f"{len(absents)} assuré(s) du devis absent(s) du fichier, gardé(s) : "
+                                          + ", ".join(p["Nom"] for p in absents[:5]) + (" ..." if len(absents) > 5 else "") + ".")
         if id_devis and assures_inscrits:
             imposes = _garder_montants_fichier(id_devis, assures_inscrits, rapport)
             rapport.totaux_fichier = _controler_primes(id_devis, assures_inscrits, rapport, imposes)
@@ -670,10 +803,12 @@ def importer_assures_anti_doublons(
             )
             
             rapport.id_devis = id_devis
+            if not int(request_post_data.get("IdDevis") or 0):
+                signer_devis(id_devis, user_id)
             
             # Déterminer statut final
             if len(rapport.erreurs) > 0:
-                if len(rapport.assures_nouveaux) > 0:
+                if rapport.assures_nouveaux or rapport.assures_mis_a_jour:
                     rapport.statut = StatutImport.PARTIEL
                 else:
                     rapport.statut = StatutImport.ECHOUE

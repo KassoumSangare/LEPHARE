@@ -35,6 +35,7 @@ from configuration_api.parametrage import valeur_parametre
 from core.date_parser import date_emission_du_jour
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 
+from .auteurs_saisie import signer_devis
 from .database import enregistrer_terme_devis
 
 ID_INTERMEDIAIRE = 1
@@ -184,7 +185,7 @@ def _controler(cursor, saisie):
     return id_avenant
 
 
-def enregistrer_devis_voyage(donnees):
+def enregistrer_devis_voyage(donnees, id_utilisateur=None):
     saisie = _lire_saisie(donnees)
     with transaction.atomic(), connection.cursor() as cursor:
         id_avenant = _controler(cursor, saisie)
@@ -261,6 +262,8 @@ def enregistrer_devis_voyage(donnees):
                 "le devis n'a pas été enregistré."
             )
         enregistrer_terme_devis(id_devis, saisie["id_terme"])
+        if not saisie["id_devis"]:
+            signer_devis(id_devis, id_utilisateur)
 
     return {
         "ObjectId": id_devis,
@@ -280,7 +283,7 @@ def enregistrer_devis_voyage(donnees):
 def enregistrer_devis_voyage_vue(request):
     """POST /api/devisvoyage/enregistrement/ (IdDevis > 0 : modification)"""
     try:
-        resultat = enregistrer_devis_voyage(request.data)
+        resultat = enregistrer_devis_voyage(request.data, request.user.id)
     except ErreurDevisVoyage as erreur:
         return Response({"error": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
     except Exception as erreur:  # message de la base (RAISE EXCEPTION de la procédure)

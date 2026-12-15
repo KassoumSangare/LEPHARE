@@ -29,6 +29,7 @@ from . import views_suivi_commercial, views_tableau_de_bord
 from . import views_transport_hors_guce as transport_hors_guce
 from . import avenants as avenants_views
 from . import renouvellement as renouvellement_views
+from . import renouvellement_ia
 from . import courrier_renouvellement
 from . import minene_connexes, minene_package
 from . import incorporation as incorporation_views
@@ -682,6 +683,8 @@ urlpatterns = [
     path("avenants/historique/<int:pk>/", avenants_views.historique, name="avenants-historique"),
     # Renouvellement LE PHARE : préparation (GET) et devis de renouvellement sous la même police (POST)
     path("renouvellement/<int:pk>/", renouvellement_views.renouvellement, name="renouvellement-contrat"),
+    # Individuelle Accidents : liste Excel de la nouvelle période comparée aux assurés de la police, sans écriture
+    path("renouvellement/<int:pk>/fichier-ia/", renouvellement_ia.analyser_fichier, name="renouvellement-fichier-ia"),
     # Courriers de renouvellement : destinataire et polices du client à une même échéance (modèles OREOLE du 2026-12-01)
     path("courrier-renouvellement/", courrier_renouvellement.courrier_renouvellement, name="courrier-renouvellement"),
     # BNS Automobile de l'assuré selon son ancienneté sans sinistre (production/bns_auto.py)

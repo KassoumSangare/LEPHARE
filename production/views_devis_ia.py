@@ -37,6 +37,7 @@ from .ia_montants_imposes import (
 
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 
+from .auteurs_saisie import signer_devis
 from .incorporation import _verifier_periode_devis, controler_assure_incorpore
 from .database import enregistrer_terme_devis, id_duree_pour_procedure
 from .import_assures import insert_new_assure
@@ -487,6 +488,8 @@ def enregistrer_devis_ia_complet(request):
     try:
         with transaction.atomic():
             resultat = _enregistrer(request.data)
+            if not int(request.data.get("IdDevis") or 0):
+                signer_devis(resultat["devis_id"], request.user.id)
     except ErreurDevisIa as exc:
         return Response({"error": str(exc)}, status=status.HTTP_400_BAD_REQUEST)
     except KeyError as exc:

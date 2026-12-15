@@ -243,6 +243,9 @@ class ImportAssuresAPIView(APIView):
             if not msg_parts:
                 return "Import terminé : aucun changement"
             
+            if rapport.erreurs:
+                return (f"Import partiel : {', '.join(msg_parts)}, {len(rapport.erreurs)} ligne(s) refusée(s). "
+                        f"Première erreur : {rapport.erreurs[0]}")
             return "Import réussi : " + ", ".join(msg_parts)
 
 

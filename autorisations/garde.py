@@ -359,6 +359,8 @@ REGLES = [
     # Vie : liste AFA ou état des cotisations Retraite complémentaire, lus et contrôlés sans écriture
     R("POST", r"afa/(import|retraite)/analyse/?$", "imports.excel", lecture=True),
     R("POST", r"mrh/import/analyse/?$", "imports.excel", lecture=True),
+    # Renouvellement IA : liste de la nouvelle période comparée à la police, sans écriture (production/renouvellement_ia.py)
+    R("POST", r"renouvellement/\d+/fichier-ia/?$", "imports.excel", lecture=True),
     # Oreole Santé : calcul et lecture du classeur sans écriture, devis liés, émission groupée
     R("POST", r"oreole/apercu/?$", "devis.view", lecture=True),
     # Cartes d'assurance : vérification de l'historique sans écriture ; carte facturée sur une police émise : l'avenant sort aussitôt

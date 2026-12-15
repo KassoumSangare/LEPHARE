@@ -15,6 +15,7 @@ from typing import Dict, List, Optional, Tuple
 import pandas as pd
 from django.db import connection, transaction
 
+from .auteurs_saisie import signer_devis
 from .iautils import unpack_ia_quotation_post_data
 
 """
@@ -37,6 +38,9 @@ SEXE_FEMININ = 2
 # Codes des offres IA CGA
 OFFRE_CGA_4K = 156  # CGA - CAPITAL: 4M FCFA
 OFFRE_CGA_2K = 154  # CGA - CAPITAL: 2M FCFA
+OFFRE_CGA_SPECIFIQUE = 155  # CGA aux capitaux et primes du fichier
+# Capital décès des offres CGA au forfait
+CAPITAUX_FORFAIT_CGA = {OFFRE_CGA_2K: 2000000, OFFRE_CGA_4K: 4000000}
 # Codes des offres IA CI ENERGIES
 OFFRE_CI_EN_100K = 166
 OFFRE_CI_EN_75K = 165
@@ -176,7 +180,8 @@ def nettoyer_chaine(valeur: str, mise_en_majuscule: bool = True) -> str:
     Returns:
         str: La chaîne nettoyée
     """
-    if valeur is None or str(valeur).strip() == "":
+    # Cellule Excel vide : pandas rend NaN, qui devenait le texte « NAN » (ayant droit « NAN » à la place des bénéficiaires désignés)
+    if valeur is None or str(valeur).strip() == "" or (isinstance(valeur, float) and valeur != valeur):
         return ""
 
     # Suppression des espaces multiples et normalisation
@@ -202,7 +207,8 @@ def valider_date(date_valeur, champ: str = "Date") -> Optional[datetime.date]:
     Raises:
         ValidationError: Si la date n'est pas au format attendu
     """
-    if date_valeur is None or str(date_valeur).strip() == "":
+    # Cellule vide : pandas rend NaN ou NaT (la personne peut être au contrat avec sa date ; sinon l'import est refusé en la nommant)
+    if date_valeur is None or str(date_valeur).strip().lower() in ("", "nan", "nat"):
         return None
     from .iautils import convert_to_date
 
@@ -1300,6 +1306,8 @@ def import_ia_insured(
         id_devis = enregistrer_assures(
             assures=assures, request_post_data=request_post_data
         )
+        if not id_devis_initial:
+            signer_devis(id_devis, user_id)
 
         logger.info(f"Import terminé avec succès. ID devis: {id_devis}")
 

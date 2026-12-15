@@ -311,6 +311,7 @@ export const ViewQuoteModal = ({
               </div>
               <div style={{ fontSize: '0.78rem', color: 'var(--text-muted)' }}>
                 Branche : <strong>{quote.branche || 'Général'}</strong> • Émis le {formatDate(quote.date_emission)}
+                {quote.saisi_par && <> • Saisi par <strong>{quote.saisi_par}</strong></>}
                 {(quote.date_derniere_modification || quote.DateMaj || quote.date_maj) && (
                   <span style={{ marginLeft: '0.5rem', color: '#93c5fd' }}>
                     • Modifié le : <strong>{quote.date_derniere_modification || quote.DateMaj || quote.date_maj}</strong>

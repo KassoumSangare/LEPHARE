@@ -526,7 +526,13 @@ export const QuoteListPage = () => {
       header: 'Émission',
       accessor: 'date_emission',
       sortable: true,
-      render: (row) => <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>{formatDateTime(row.date_emission)}</div>,
+      // Personne qui a saisi le devis sous la date, comme au Registre des avenants : une colonne de plus cachait le statut
+      render: (row) => (
+        <div style={{ fontSize: '0.8rem', color: 'var(--text-secondary)' }}>
+          {formatDateTime(row.date_emission)}
+          {row.saisi_par && <div style={{ fontSize: '0.74rem', marginTop: '0.1rem' }}>par <strong>{row.saisi_par}</strong></div>}
+        </div>
+      ),
     },
     {
       header: 'Expiration',
@@ -860,9 +866,9 @@ export const QuoteListPage = () => {
           <DataTable
             columns={columns}
             data={quotesAffiches}
-            // N° de devis (et ceux des trois polices d'un package Oreole Santé), assuré, compagnie, branche, catégorie
+            // N° de devis (et ceux des trois polices d'un package Oreole Santé), assuré, compagnie, branche, catégorie, auteur
             texteRecherche={(row) => [
-              row.numerodevis, row.client_nom, row.nomcomplet, row.souscripteur, row.nomassure, row.compagnie, row.branche, row.produit, row.categorie,
+              row.numerodevis, row.client_nom, row.nomcomplet, row.souscripteur, row.nomassure, row.compagnie, row.branche, row.produit, row.categorie, row.saisi_par,
               ...(row.oreole ? ['Oreole Santé', ...Object.values(row.oreole.Produits).map((p) => p.NumeroDevis)] : []),
             ].filter(Boolean).join(' ')}
             searchPlaceholder="Rechercher par n° devis, assuré, compagnie ou branche..."

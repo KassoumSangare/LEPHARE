@@ -18,6 +18,7 @@ from configuration_api.models import Banque, ModeEncaissement
 from customer.models import Client
 from uranus.settings import MAX_LIMIT_FOR_SEARCH
 
+from .auteurs_saisie import signer_devis
 from .iautils import convert_to_date, unpack_ia_quotation_post_data
 from .incorporation import (
     _verifier_periode_devis,
@@ -318,7 +319,7 @@ def save_contract(input_data):
 
 
 # Save quotation IA
-def save_quotation_ia(input_data):
+def save_quotation_ia(input_data, user_id=None):
     error_occured = False
     sql_output = None
     save_quotation_arg = unpack_ia_quotation_post_data(input_data)
@@ -350,6 +351,8 @@ def save_quotation_ia(input_data):
                 OutputMessage=row[2],
             )
             data_insertion_result_list.append(sql_output)
+            if not int(input_data.get("IdDevis") or 0):
+                signer_devis(row[0], user_id)
 
             # Si l'utilisateur a saisi un accessoire manuel, le persister
             # pour éviter le recalcul lors de la confirmation du devis.
@@ -464,7 +467,7 @@ def save_insured_ia(input_data):
 
 #########################################################################
 # save quotation (Travel Insurance)
-def save_quotation_voyage(input_data):
+def save_quotation_voyage(input_data, user_id=None):
     sql_output = None
     error_occured = False
     IdIntermediaire = int(input_data["IdIntermediaire"])
@@ -586,6 +589,8 @@ def save_quotation_voyage(input_data):
             )
             connection.commit()
             row = cursor.fetchone()
+            if not IdDevis:
+                signer_devis(row[0], user_id)
             sql_output = DataInsertionResult(
                 ObjectId=row[0], OutputMessage=row[1]
             )
@@ -1189,7 +1194,7 @@ def save_quotation_globaledebanque(user_id, input_data):
 
 
 # Save quotation
-def save_quotation(input_data):
+def save_quotation(input_data, user_id=None):
     print(input_data)
     error_occurred = False
     sql_output = None
@@ -1464,6 +1469,8 @@ def save_quotation(input_data):
                 from .reduction_flotte import marquer_bareme
 
                 marquer_bareme(cursor, row[0], row[1])
+            if not IdDevis:
+                signer_devis(row[0], user_id)
             sql_output = QuotationInsertionResult(
                 IdDevis=row[0],
                 IdDevisDetail=row[1],

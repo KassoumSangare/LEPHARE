@@ -712,6 +712,8 @@ export const normalizeDevis = (bq) => {
     intermediaire: libelleIntermediaire(bq.intermediaire, bq.idintermediaire),
     // Catégorie(s) CIMA issues des tarifs du détail (plusieurs possibles pour une flotte, séparées par « / »)
     categorie: bq.libelle_categorie || null,
+    // Personne qui a saisi le devis, vide si elle n'a pas été enregistrée (production/auteurs_saisie.py)
+    saisi_par: bq.saisi_par || '',
     raw: bq,
   };
 };
@@ -1840,6 +1842,9 @@ export const normalizeContrat = (bc) => {
     intermediaire: libelleIntermediaire(bc.idintermediaire, bc.intermediaire),
     // Même règle que les devis : un contrat IA, Voyage, Transport… n'est plus présenté (ni imprimé) comme un contrat Auto
     branche: bc.branche || brancheDuProduit(produitNom),
+    // Personne qui a saisi l'affaire, et celle qui a confirmé le devis en contrat (production/auteurs_saisie.py)
+    saisi_par: bc.saisi_par || '',
+    confirme_par: bc.confirme_par || '',
     details: bc.details || {},
     raw: bc,
   };
@@ -2005,7 +2010,22 @@ export const contractApi = {
   preparerRenouvellement: async (idContrat, { dateEffet, dateExpiration } = {}) => (await apiClient.get(`/renouvellement/${idContrat}/`, {
     params: { date_effet: dateEffet || undefined, date_expiration: dateExpiration || undefined },
   })).data,
-  creerRenouvellement: async (idContrat, donnees) => (await apiClient.post(`/renouvellement/${idContrat}/`, donnees)).data,
+  // fichier : liste Excel des assurés de la nouvelle période (Individuelle Accidents de groupe), importée dans le devis créé
+  creerRenouvellement: async (idContrat, donnees, fichier = null) => {
+    if (!fichier) return (await apiClient.post(`/renouvellement/${idContrat}/`, donnees)).data;
+    const formulaire = new FormData();
+    formulaire.append('Donnees', JSON.stringify(donnees));
+    formulaire.append('FichierExcel', fichier);
+    return (await apiClient.post(`/renouvellement/${idContrat}/`, formulaire, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 300000 })).data;
+  },
+  // Cette liste comparée aux assurés de la police, rien n'est enregistré (production/renouvellement_ia.py)
+  analyserListeRenouvellement: async (idContrat, fichier, { dateEffet, dateExpiration } = {}) => {
+    const formulaire = new FormData();
+    formulaire.append('FichierExcel', fichier);
+    if (dateEffet) formulaire.append('DateEffet', dateEffet);
+    if (dateExpiration) formulaire.append('DateExpiration', dateExpiration);
+    return (await apiClient.post(`/renouvellement/${idContrat}/fichier-ia/`, formulaire, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 })).data;
+  },
   // Suppression définitive, par habilitation (production/suppression.py) ; avecDevis : le devis part aussi
   preparerSuppression: async (id) => (await apiClient.get(`/contrat/${id}/suppression/`)).data,
   supprimer: async (id, motif, { avecDevis = false } = {}) => (await apiClient.delete(`/contrat/${id}/suppression/`, {

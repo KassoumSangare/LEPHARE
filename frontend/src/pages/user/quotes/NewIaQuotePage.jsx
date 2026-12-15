@@ -635,6 +635,7 @@ export const NewIaQuotePage = () => {
             garantiesEnregistrees: garantiesLigne.length ? garantiesLigne : null,
           };
           assure.origine = renouvellementParam ? null : empreinteLigne(assure);
+          assure.empreinteChargee = empreinteLigne(assure);
           return assure;
         }));
         if (!actif) return;
@@ -1120,7 +1121,9 @@ export const NewIaQuotePage = () => {
 
   // Import d'une liste d'assurés (fichier Excel aux formats d'URANUS) dans le devis groupe : le
   // serveur crée le devis s'il n'existe pas, ses totaux sont recalculés, puis il est rouvert
-  const assuresNonEnregistres = enteteModifiee || retires.length > 0 || assures.some((a) => !a.IdDevisDetail || empreinteLigne(a) !== a.origine);
+  // Devis de renouvellement qui vient d'être ouvert : ses assurés sont déjà au devis, l'import ne demande pas de l'enregistrer d'abord
+  const assuresNonEnregistres = enteteModifiee || retires.length > 0
+    || assures.some((a) => !a.IdDevisDetail || empreinteLigne(a) !== (a.empreinteChargee ?? a.origine));
   const handleImportAssures = async () => {
     if (!fichierImport) { toastError('Choisissez le fichier Excel des assurés.'); return; }
     if (!souscripteurId) { toastError('Choisissez d\'abord le souscripteur.'); return; }

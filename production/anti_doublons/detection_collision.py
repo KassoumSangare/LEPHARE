@@ -64,31 +64,21 @@ def detecter_collision(assure_data: dict, assure_existant) -> tuple:
             valeur_nouvelle = normaliser_texte(str(valeur_nouvelle) if valeur_nouvelle else "")
             valeur_existante = normaliser_texte(str(valeur_existante) if valeur_existante else "")
         
-        # CORRECTION : Comparer si AU MOINS UNE valeur est présente
-        if valeur_nouvelle or valeur_existante:
+        # Renseigné d'un seul côté : rien à comparer. Compté pour moitié, un téléphone connu en base et absent du fichier (cas des listes
+        # d'assurés) suffisait à faire passer la personne pour un homonyme, recréé à chaque import (2026-12-15)
+        if valeur_nouvelle and valeur_existante:
             points_totaux += poids
-            
-            if valeur_nouvelle and valeur_existante:
-                # Les deux sont présents
-                if valeur_nouvelle == valeur_existante:
-                    # Identiques : ajouter les points
-                    points_obtenus += poids
-                    logger.debug(f"  ✓ {champ_import}: identique ({valeur_nouvelle})")
-                else:
-                    # Différents : pas de points
-                    differences[champ_import] = {
-                        'nouvelle': valeur_nouvelle,
-                        'existante': valeur_existante
-                    }
-                    logger.debug(f"  ✗ {champ_import}: différent ('{valeur_nouvelle}' vs '{valeur_existante}')")
+            if valeur_nouvelle == valeur_existante:
+                # Identiques : ajouter les points
+                points_obtenus += poids
+                logger.debug(f"  ✓ {champ_import}: identique ({valeur_nouvelle})")
             else:
-                # Un seul est présent : pénalité partielle (50% des points)
-                points_obtenus += poids * 0.5
+                # Différents : pas de points
                 differences[champ_import] = {
-                    'nouvelle': valeur_nouvelle or "[vide]",
-                    'existante': valeur_existante or "[vide]"
+                    'nouvelle': valeur_nouvelle,
+                    'existante': valeur_existante
                 }
-                logger.debug(f"  ~ {champ_import}: partiellement renseigné")
+                logger.debug(f"  ✗ {champ_import}: différent ('{valeur_nouvelle}' vs '{valeur_existante}')")
     
     # Calculer le score en pourcentage
     if points_totaux > 0:
