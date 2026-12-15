@@ -125,7 +125,8 @@ def contrat_base_periode(cursor, id_contrat, jour=None):
     2026-12-11 : « tant que la date d'échéance du contrat n'est pas encore arrivée, on doit pouvoir faire des incorporations sans
     impacter le contrat déjà émis pour l'année N+1 ») : l'affaire nouvelle ou le renouvellement lui-même, sinon, pour un avenant, celui
     dont la période contient sa date d'effet. Période suivante déjà émise (même police ou autre compagnie) : la période du contrat
-    reste ouverte jusqu'à son échéance (jour compris) ; échue, l'avenant se fait sur le contrat en cours de la police, comme avant.
+    reste ouverte jusqu'à son échéance (jour compris) ; échue, l'avenant se fait sur le contrat en cours de la police, même s'il est
+    déjà renouvelé lui aussi.
     Dernière période de la police : _contrat_base, inchangé. sp_avenant_creation_devis_initial v8 (migration production 0254) place
     l'avenant dans la même période."""
     jour = jour or timezone.localdate()
@@ -150,7 +151,15 @@ def contrat_base_periode(cursor, id_contrat, jour=None):
     """, [police, base["dateeffet"], base["dateeffet"], base["idcontrat"]])
     ailleurs = renouvelee_ailleurs(cursor, police, base["dateeffet"])
     if (not suivante and not ailleurs) or jour > base["dateexpiration"]:
-        # Dernière période, ou période échue : le contrat en cours de la police, comme avant (renouvelée ailleurs : refusé)
+        # Période échue : celle qui couvre le jour, si son propre renouvellement est déjà émis
+        en_cours = [] if not suivante or jour <= base["dateexpiration"] else _lignes(cursor, f"""
+            SELECT c.idcontrat FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
+            WHERE c.numeropolice = %s AND a.codeavenant IN {CODES_BASE} AND COALESCE(c.idcontratannulation, 0) = 0
+              AND %s BETWEEN c.dateeffet::date AND c.dateexpiration::date
+            ORDER BY c.dateeffet DESC, c.idcontrat DESC LIMIT 1""", [police, jour])
+        if en_cours:
+            return contrat_base_periode(cursor, en_cours[0]["idcontrat"], jour)
+        # Dernière période, ou police échue : comme avant (renouvelée ailleurs : refusé)
         return _contrat_base(cursor, id_contrat)
     if _lignes(cursor, """
             SELECT 1 FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant

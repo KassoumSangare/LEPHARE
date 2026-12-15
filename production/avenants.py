@@ -23,6 +23,11 @@ reste dû (161 jours rendus sur 365), accessoires du barème de la compagnie d'a
 le cabinet comme sur un contrat ; le montant proposé se corrige à l'écran. Document imprimé : les conditions
 particulières du contrat au titre de l'avenant (impressionsAvenants.js).
 
+Contrat déjà renouvelé (demande du 2026-12-15, règle de l'incorporation du 2026-12-11) : l'avenant porte sur la période du
+contrat ouvert, jusqu'à son échéance (renouvellement.contrat_base_periode) ; objets, primes et changements de plaque de cette
+période seulement. Le renouvellement émis n'est jamais modifié : l'acte s'y refait depuis sa fiche s'il doit s'y appliquer.
+Pas de résiliation « à l'échéance » d'un contrat renouvelé : à cette date, c'est le renouvellement qui se résilie.
+
 Émission directe : devis d'avenant (sp_avenant_creation_devis_initial : numéro d'avenant, période), lignes des objets,
 confirmation par sp_confirmation_devis, quittance créée ici. sp_generation_quittance annulerait la quittance d'origine
 pour un retrait ou une résiliation (règle d'URANUS faite pour l'annulation) : la quittance d'origine reste due, la
@@ -44,7 +49,8 @@ from rest_framework.response import Response
 
 from . import vie_offres
 from .recalcul_contrat import repartir
-from .renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _contrat_base, _date, _iso, _lignes
+from .renouvellement import (AUTHENTIFICATION, CODES_BASE, ErreurRenouvellement, _date, _iso, _lignes, avenants_par_periode,
+                             contrat_base_periode)
 from .taxe_auto import ID_PRODUIT_AUTO, taux_taxe_auto
 
 logger = logging.getLogger(__name__)
@@ -91,14 +97,16 @@ def _cle(matricule):
 
 # ------------------------------------------------------------------ contrat et police
 def _base(cursor, id_contrat):
-    """Contrat de base de la période (affaire nouvelle ou renouvellement) ; refus si la police est annulée ou résiliée."""
+    """Contrat de base de la période du contrat ouvert (affaire nouvelle ou renouvellement) ; refus si elle est annulée ou
+    résiliée. suivant : contrat de la période d'après déjà émis sous la même police, sinon None ; limite : dernier jour où un
+    avenant reste dans la période (échéance, ou veille du contrat suivant s'il commence avant)."""
     ligne = _lignes(cursor, "SELECT COALESCE(idcontratannulation, 0) AS annule FROM stdcontrat WHERE idcontrat = %s", [id_contrat])
     if not ligne:
         raise ErreurAvenant("Contrat introuvable.")
     if ligne[0]["annule"]:
         raise ErreurAvenant("Contrat annulé ou résilié : aucun avenant n'est possible.")
     try:
-        base = _contrat_base(cursor, id_contrat)
+        base = contrat_base_periode(cursor, id_contrat)
     except ErreurRenouvellement as erreur:
         raise ErreurAvenant(str(erreur).replace("elle ne peut pas être renouvelée", "aucun avenant n'est possible")) from erreur
     complement = _lignes(cursor, """
@@ -106,7 +114,28 @@ def _base(cursor, id_contrat):
                (SELECT idoffre FROM stdcontratdetail x WHERE x.idcontrat = c.idcontrat ORDER BY x.idcontratdetail LIMIT 1) AS idoffre
         FROM stdcontrat c WHERE c.idcontrat = %s""", [base["idcontrat"]])[0]
     base.update(complement)
+    suivant = _lignes(cursor, f"""
+        SELECT c.idcontrat, c.dateeffet::date AS dateeffet, c.dateexpiration::date AS dateexpiration
+        FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
+        WHERE c.numeropolice = %s AND a.codeavenant IN {CODES_BASE} AND COALESCE(c.idcontratannulation, 0) = 0
+          AND (c.dateeffet::date > %s OR (c.dateeffet::date = %s AND c.idcontrat > %s))
+        ORDER BY c.dateeffet, c.idcontrat LIMIT 1""", [base["numeropolice"], base["dateeffet"], base["dateeffet"], base["idcontrat"]])
+    base["suivant"] = suivant[0] if suivant else None
+    base["limite"] = base["dateexpiration"]
+    if suivant and base["limite"]:
+        base["limite"] = min(base["limite"], suivant[0]["dateeffet"] - timedelta(days=1))
     return base
+
+
+def _autres_periodes(cursor, base):
+    """Autres périodes non échues de la police (contrat en cours, renouvellement déjà émis) : l'acte s'y fait séparément."""
+    return [{"IdContrat": l["idcontrat"], "DateEffet": _iso(l["dateeffet"]), "DateExpiration": _iso(l["dateexpiration"])}
+            for l in _lignes(cursor, f"""
+        SELECT c.idcontrat, c.dateeffet::date AS dateeffet, c.dateexpiration::date AS dateexpiration
+        FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
+        WHERE c.numeropolice = %s AND a.codeavenant IN {CODES_BASE} AND COALESCE(c.idcontratannulation, 0) = 0
+          AND c.idcontrat <> %s AND c.dateexpiration::date >= %s
+        ORDER BY c.dateeffet, c.idcontrat""", [base["numeropolice"], base["idcontrat"], timezone.localdate()])]
 
 
 def _package_oreole(cursor, id_devis):
@@ -119,23 +148,28 @@ def _package_oreole(cursor, id_devis):
 
 
 def _objets(cursor, base):
-    """Objets en vigueur de la police (fn_liste_objets_assures : incorporations comprises, retraits écartés), libellés."""
-    return _lignes(cursor, """
+    """Objets en vigueur de la période (incorporations comprises, retraits écartés), libellés. Bornés à la période du contrat
+    (fn_liste_objets_assures_periode) : fn_liste_objets_assures lit toujours la dernière de la police, renouvellement compris."""
+    if avenants_par_periode(cursor):
+        source, bornes = "fn_liste_objets_assures_periode(%s, %s, %s)", [base["dateeffet"], base["limite"]]
+    else:
+        source, bornes = "fn_liste_objets_assures(%s)", []
+    return _lignes(cursor, f"""
         SELECT l.matricule AS "Matricule", l.idcontrat AS "IdContrat", l.idcontratdetail AS "IdContratDetail",
                c.dateeffet::date AS "DateEffet", TRIM(a.libelleavenant) AS "Mouvement",
                d.primenette AS "PrimeNette", d.taxeenregistrement AS "Taxe", d.fga AS "Fga",
                NULLIF(TRIM(COALESCE(m.libellemarque, '') || ' ' || COALESCE(d.modelevehicule, '')), '') AS "Vehicule",
                NULLIF(TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')), '') AS "Personne",
                NULLIF(TRIM(COALESCE(d.assure, '')), '') AS "Assure", NULLIF(TRIM(COALESCE(d.observation, '')), '') AS "Observation"
-        FROM fn_liste_objets_assures(%s) l
+        FROM {source} l
         JOIN stdcontratdetail d ON d.idcontratdetail = l.idcontratdetail
         JOIN stdcontrat c ON c.idcontrat = l.idcontrat
         JOIN stdavenant a ON a.idavenant = c.idavenant
         LEFT JOIN stdmarque m ON m.idmarque = d.idmarque
         LEFT JOIN stdclient cl ON c.idproduit IN (2, 10)
-             AND cl.idclient = CASE WHEN l.matricule ~ '^0*[1-9][0-9]{0,17}$' THEN LTRIM(l.matricule, '0')::bigint END
+             AND cl.idclient = CASE WHEN l.matricule ~ '^0*[1-9][0-9]{{0,17}}$' THEN LTRIM(l.matricule, '0')::bigint END
         ORDER BY l.matricule
-    """, [base["numeropolice"]])
+    """, [base["numeropolice"], *bornes])
 
 
 def _libelle_objet(objet, id_produit):
@@ -213,9 +247,10 @@ def _alias_immatriculation(cursor, base):
     cursor.execute(
         """SELECT TRIM(COALESCE(d.oldmatricule, '')), TRIM(COALESCE(d.matricule, ''))
            FROM stdcontratdetail d JOIN stdcontrat c ON c.idcontrat = d.idcontrat JOIN stdavenant a ON a.idavenant = c.idavenant
-           WHERE c.numeropolice = %s AND a.codeavenant = 'CHI' AND COALESCE(c.idcontratannulation, 0) = 0 AND c.dateeffet::date >= %s
+           WHERE c.numeropolice = %s AND a.codeavenant = 'CHI' AND COALESCE(c.idcontratannulation, 0) = 0
+             AND c.dateeffet::date BETWEEN %s AND %s
            ORDER BY c.dateeffet, c.idcontrat""",
-        [base["numeropolice"], base["dateeffet"]],
+        [base["numeropolice"], base["dateeffet"], base["limite"]],
     )
     alias = {}
     for ancienne, nouvelle in cursor.fetchall():
@@ -263,7 +298,7 @@ def _ristournes(cursor, base, date_acte, matricules):
         FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
         WHERE c.numeropolice = %s AND COALESCE(c.idcontratannulation, 0) = 0 AND a.codeavenant IN {CODES_PRIME}
           AND c.dateeffet::date BETWEEN %s AND %s
-    """, [base["numeropolice"], base["dateeffet"], base["dateexpiration"]])
+    """, [base["numeropolice"], base["dateeffet"], base["limite"]])
     resultat = {m: {"Ht": ZERO, "Fga": ZERO, "Taxe": ZERO, "Garanties": {}} for m in matricules}
     for contrat in contrats:
         fraction = _fraction(contrat["effet"], contrat["expiration"], date_acte)
@@ -362,10 +397,14 @@ def calculer(cursor, base, saisie):
     if not actes[acte]["Possible"]:
         raise ErreurAvenant(actes[acte]["Raison"])
     debut, echeance = base["dateeffet"], base["dateexpiration"]
-    fin = echeance + timedelta(days=1) if acte == RESILIATION else echeance
+    suivant = base["suivant"]
+    fin = echeance + timedelta(days=1) if acte == RESILIATION and not suivant else base["limite"]
+    if suivant and date_acte > fin:
+        raise ErreurAvenant(f"La police est déjà renouvelée au {suivant['dateeffet']:%d/%m/%Y} : après le {fin:%d/%m/%Y}, l'avenant se "
+                            "fait depuis la fiche du contrat renouvelé.")
     if not debut <= date_acte <= fin:
         raise ErreurAvenant(f"La date d'effet doit être comprise entre le {debut:%d/%m/%Y} et le {fin:%d/%m/%Y}"
-                            + (" (lendemain de l'échéance : résiliation à l'échéance)." if acte == RESILIATION else "."))
+                            + (" (lendemain de l'échéance : résiliation à l'échéance)." if acte == RESILIATION and not suivant else "."))
     par_matricule = {o["Matricule"]: o for o in objets}
     if acte == RETRAIT:
         choisis = [m for m in dict.fromkeys(saisie["Objets"]) if m in par_matricule]
@@ -590,6 +629,10 @@ def emettre(cursor, utilisateur, base, saisie):
     id_devis, message = cursor.fetchone()
     if not id_devis:
         raise ErreurAvenant(message or "Le devis de l'avenant n'a pas pu être créé.")
+    # La procédure choisit elle-même le contrat de la période d'après la date : jamais un autre que celui calculé ici
+    cursor.execute("SELECT idoldhist FROM stddevis WHERE iddevis = %s", [id_devis])
+    if cursor.fetchone()[0] != base["iddevis"]:
+        raise ErreurAvenant("L'avenant porterait sur une autre période de la police : il n'a pas été émis.")
     # En-tête : montants de l'avenant (le devis recopié portait les primes du contrat), prime imposée (rien ne les recalcule)
     part_cabinet = _part_cabinet(cursor, base, calcul["Accessoire"])
     plusieurs = len(calcul["Lignes"]) > 1 and base["idproduit"] in (ID_PRODUIT_AUTO, ID_PRODUIT_IA)
@@ -654,6 +697,7 @@ def _contrat_json(base):
         "IdContrat": base["idcontrat"], "NumeroPolice": base["numeropolice"], "Client": base["client"], "Compagnie": base["compagnie"],
         "Produit": base["produit"], "IdProduit": base["idproduit"], "Flotte": bool(base["flotte"]),
         "DateEffet": _iso(base["dateeffet"]), "DateExpiration": _iso(base["dateexpiration"]), "PrimeTtc": _nombre(base["primettc"]),
+        "DateLimite": _iso(base["limite"]), "Renouvele": _iso(base["suivant"]["dateeffet"]) if base["suivant"] else None,
     }
 
 
@@ -678,6 +722,7 @@ def avenants(request, pk):
                         "DateEffet": _iso(o["DateEffet"]), "PrimeNette": _nombre(o["PrimeNette"]), "IdContrat": o["IdContrat"],
                     } for o in objets],
                     "Historique": _historique(cursor, base),
+                    "AutresPeriodes": _autres_periodes(cursor, base),
                     "DateDuJour": _iso(timezone.localdate()),
                 })
         saisie = _donnees(request.data or {})

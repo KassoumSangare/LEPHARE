@@ -620,7 +620,7 @@ SQL_POLICES = f"""
       AND {SQL_MINENE} AND c.dateeffet::date <= %(arrete)s AND c.dateexpiration::date >= %(arrete)s
       AND NOT EXISTS (SELECT 1 FROM stdcontrat r JOIN stdavenant ar ON ar.idavenant = r.idavenant
                       WHERE TRIM(r.numeropolice) = TRIM(c.numeropolice) AND ar.codeavenant = 'RES'
-                        AND COALESCE(r.idcontratannulation, 0) = 0 AND r.dateeffet::date <= %(arrete)s)
+                        AND COALESCE(r.idcontratannulation, 0) = 0 AND r.dateeffet::date BETWEEN c.dateeffet::date AND %(arrete)s)
     ORDER BY TRIM(c.numeropolice), c.dateeffet DESC, c.idcontrat DESC
 """
 

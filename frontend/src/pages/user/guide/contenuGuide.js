@@ -90,6 +90,7 @@ export const PARTIES_GUIDE = [
         lien: '/user/clients',
         etapes: [
           'Tapez son nom, son matricule, son téléphone ou sa pièce dans la recherche.',
+          'Une personne sans fiche, citée sur un contrat ou un devis, sort sous la liste : assuré, conjoint, enfant, conducteur, bénéficiaire.',
           '« Fiche » ouvre son dossier : coordonnées, contrats, devis en cours, primes émises.',
           '« Imprimer la fiche » en sort une copie.',
         ],
@@ -624,7 +625,7 @@ export const PARTIES_GUIDE = [
           'Saisissez la date et le motif, puis lisez la ristourne calculée.',
           "« Émettre l'avenant », puis imprimez-le.",
         ],
-        retenir: 'Une police résiliée ne se renouvelle plus.',
+        retenir: 'Une police résiliée ne se renouvelle plus. Déjà renouvelée : la résiliation porte sur la période ouverte, le renouvellement reste.',
       },
       {
         cle: 'contrat-registre',

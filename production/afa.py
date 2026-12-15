@@ -321,7 +321,8 @@ def _polices_vie(cursor, id_client):
         WHERE c.idclient = %s AND c.idproduit = %s AND COALESCE(c.idcontratannulation, 0) = 0
           AND a.codeavenant IN ('AFN', 'REN', 'RPP', 'TRP')
           AND NOT EXISTS (SELECT 1 FROM stdcontrat r JOIN stdavenant ra ON ra.idavenant = r.idavenant
-                          WHERE r.numeropolice = c.numeropolice AND ra.codeavenant = 'RES' AND COALESCE(r.idcontratannulation, 0) = 0)
+                          WHERE r.numeropolice = c.numeropolice AND ra.codeavenant = 'RES' AND COALESCE(r.idcontratannulation, 0) = 0
+                            AND r.dateeffet >= c.dateeffet)
         ORDER BY c.numeropolice, c.dateeffet DESC, c.idcontrat DESC
         """,
         [id_client, ID_PRODUIT_VIE],

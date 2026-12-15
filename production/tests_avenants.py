@@ -9,7 +9,8 @@ from django.test import SimpleTestCase
 
 from . import avenants
 
-BASE = {"idproduit": 8, "numeropolice": "P1", "dateeffet": date(2026, 1, 1), "dateexpiration": date(2026, 12, 31)}
+BASE = {"idproduit": 8, "numeropolice": "P1", "dateeffet": date(2026, 1, 1), "dateexpiration": date(2026, 12, 31),
+        "limite": date(2026, 12, 31), "suivant": None}
 
 
 def contrat(prime, accessoire=0, taxe=0, fga=0, cedeao=0):
@@ -101,6 +102,59 @@ class ModeleNsiaTests(SimpleTestCase):
         origine = [{"idsousgarantie": 1, "primeannuelle": "73415", "primenette": "51391", "reductionbns": "30", "reductioncommerciale": "0"}]
         self.assertEqual(avenants.garanties_au_modele(avenant, origine), [
             {"idsousgarantie": 1, "primeannuelle": "73415", "primenette": "-22668", "reductionbns": "30", "reductioncommerciale": "0"}])
+
+
+class PoliceRenouveleeTests(SimpleTestCase):
+    """Avenant sur la période en cours d'une police déjà renouvelée (demande du 2026-12-15) : borné à cette période, le
+    renouvellement émis n'est pas touché."""
+
+    SUIVANT = {"idcontrat": 20, "dateeffet": date(2027, 1, 1), "dateexpiration": date(2027, 12, 31)}
+    CONTRAT = {"idcontrat": 10, "iddevis": 100, "numeropolice": "P1", "idproduit": 1, "dateeffet": date(2026, 1, 1),
+               "dateexpiration": date(2026, 12, 31)}
+
+    def base(self, suivant):
+        reponses = [[{"annule": 0}], [{"taux_commission": 20, "idintermediaire": 1, "idoffre": 3}], [suivant] if suivant else []]
+        with mock.patch.object(avenants, "contrat_base_periode", return_value=dict(self.CONTRAT)) as periode, \
+                mock.patch.object(avenants, "_lignes", side_effect=reponses):
+            resultat = avenants._base(mock.Mock(), 10)
+        self.assertEqual(periode.call_args.args[1], 10)
+        return resultat
+
+    def test_periode_du_contrat_ouvert(self):
+        base = self.base(self.SUIVANT)
+        self.assertEqual((base["idcontrat"], base["suivant"]["idcontrat"], base["limite"]), (10, 20, date(2026, 12, 31)))
+        base = self.base(None)
+        self.assertEqual((base["suivant"], base["limite"]), (None, date(2026, 12, 31)))
+
+    def test_contrat_suivant_commence_avant_l_echeance(self):
+        self.assertEqual(self.base({**self.SUIVANT, "dateeffet": date(2026, 12, 1)})["limite"], date(2026, 11, 30))
+
+    def test_objets_de_la_periode_seulement(self):
+        for migration, fonction, parametres in (
+                (True, "fn_liste_objets_assures_periode(%s, %s, %s)", ["P1", date(2026, 1, 1), date(2026, 12, 31)]),
+                (False, "fn_liste_objets_assures(%s)", ["P1"])):
+            with mock.patch.object(avenants, "avenants_par_periode", return_value=migration), \
+                    mock.patch.object(avenants, "_lignes", return_value=[]) as lignes:
+                avenants._objets(mock.Mock(), BASE)
+            self.assertIn(fonction, lignes.call_args.args[1])
+            self.assertIn("{0,17}", lignes.call_args.args[1])
+            self.assertEqual(lignes.call_args.args[2], parametres)
+
+    def refus(self, jour, suivant, acte="RES"):
+        base = {**BASE, "suivant": suivant}
+        saisie = avenants._donnees({"Type": acte, "DateEffet": jour, "Objets": ["V1"]})
+        with mock.patch.object(avenants, "_objets", return_value=[{"Matricule": "V1"}]), \
+                mock.patch.object(avenants, "_actes", return_value={acte: {"Possible": True}}), \
+                self.assertRaises(avenants.ErreurAvenant) as refus:
+            avenants.calculer(mock.Mock(), base, saisie)
+        return str(refus.exception)
+
+    def test_dates_hors_de_la_periode(self):
+        # Résiliation au lendemain de l'échéance : possible sans renouvellement, sinon elle porterait sur l'année suivante
+        self.assertIn("déjà renouvelée au 01/01/2027", self.refus("2027-01-01", self.SUIVANT))
+        self.assertIn("déjà renouvelée au 01/01/2027", self.refus("2027-02-01", self.SUIVANT, "RET"))
+        self.assertIn("entre le 01/01/2026 et le 01/01/2027 (lendemain de l'échéance", self.refus("2027-01-02", None))
+        self.assertIn("entre le 01/01/2026 et le 31/12/2026.", self.refus("2025-12-31", self.SUIVANT))
 
 
 class PostgreSQL11Tests(SimpleTestCase):

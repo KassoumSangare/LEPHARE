@@ -277,6 +277,8 @@ export const customerApi = {
     const res = await apiClient.get(`/clientrecherche/${term}`);
     return extractData(res);
   },
+  // GET /api/client/personnes/?q= : personnes nommées sur un contrat, un devis ou un certificat, clientes ou non
+  searchPersonnes: async (nom) => (await apiClient.get('/client/personnes/', { params: { q: nom } })).data,
   // GET /api/clientrestreint/
   getClientsRestreint: async () => {
     const res = await apiClient.get('/clientrestreint/');

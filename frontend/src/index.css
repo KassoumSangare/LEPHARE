@@ -2352,6 +2352,10 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .avenant-resume { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 0.85rem; padding: 1rem 1.15rem; }
 .avenant-resume span { display: block; color: var(--text-muted); font-size: 0.72rem; }
 .avenant-resume strong { display: block; overflow: hidden; color: var(--text-primary); font-size: 0.85rem; text-overflow: ellipsis; white-space: nowrap; }
+.avenant-periode { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0; border: 0; background: none; color: var(--primary-500); font: inherit; font-size: 0.85rem; font-weight: 700; cursor: pointer; }
+.avenant-periode svg { transition: transform 0.18s ease; }
+.avenant-periode:hover { text-decoration: underline; }
+.avenant-periode:hover svg { transform: translateX(3px); }
 .avenant-actes { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .avenant-acte {
   display: inline-flex; align-items: center; gap: 0.5rem; padding: 0.65rem 1rem; border: 1px solid var(--border-subtle);
@@ -5926,4 +5930,68 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 @media (prefers-reduced-motion: reduce) {
   .guide-consigne, .guide-activation { animation: none; }
   .guide-interrupteur, .guide-interrupteur span, .guide-ecran svg, .guide-puces button, .guide-temoin { transition: none; }
+}
+
+/* ---- Personnes citées sur les contrats et devis (clients/PersonnesCitees.jsx) */
+.pc-renvoi {
+  display: inline-flex; align-items: center; gap: 0.35rem; padding: 0.4rem 0.8rem; border-radius: 999px; cursor: pointer;
+  border: 1px solid color-mix(in srgb, var(--primary-500) 35%, transparent); background: color-mix(in srgb, var(--primary-500) 10%, transparent);
+  color: var(--primary-500); font: inherit; font-size: 0.8rem; font-weight: 700;
+  transition: background-color var(--mouvement-rapide), transform var(--mouvement-rapide);
+  animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards;
+}
+.pc-renvoi svg { transition: transform 0.18s ease; }
+button.pc-renvoi:hover { background: color-mix(in srgb, var(--primary-500) 18%, transparent); }
+button.pc-renvoi:hover svg { transform: translateY(2px); }
+.pc-renvoi.pc-attente { cursor: default; color: var(--text-muted); border-color: var(--border-subtle); background: none; }
+.pc-section { padding: 1.5rem; scroll-margin-top: 5rem; transition: opacity var(--mouvement-normal); animation: mouvement-apparait var(--mouvement-lent) var(--courbe-entree) backwards; }
+.pc-section[aria-busy="true"] { opacity: 0.6; }
+.pc-titre { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem 0.6rem; margin-bottom: 1rem; color: var(--primary-500); }
+.pc-titre h2 { margin: 0; font-size: 1.05rem; font-weight: 700; color: var(--text-primary); }
+.pc-titre .pc-detail { margin-left: auto; }
+.pc-detail { font-size: 0.775rem; color: var(--text-muted); }
+.pc-liste { display: flex; flex-direction: column; gap: 0.75rem; }
+.pc-personne {
+  border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-surface-elevated); padding: 0.85rem 1rem;
+  transition: border-color var(--mouvement-normal), box-shadow var(--mouvement-normal);
+  animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards;
+}
+.pc-personne:nth-child(2) { animation-delay: 30ms; }
+.pc-personne:nth-child(3) { animation-delay: 60ms; }
+.pc-personne:nth-child(4) { animation-delay: 90ms; }
+.pc-personne:nth-child(n+5) { animation-delay: 120ms; }
+.pc-personne:hover { border-color: var(--border-medium); box-shadow: var(--shadow-sm); }
+.pc-personne header { display: flex; align-items: center; flex-wrap: wrap; gap: 0.35rem 0.65rem; }
+.pc-personne h3 { margin: 0; font-size: 0.95rem; font-weight: 700; color: var(--text-primary); }
+.pc-fiche { margin-left: auto; padding: 0.3rem 0.6rem; font-size: 0.75rem; }
+.pc-personne ul { list-style: none; margin: 0.65rem 0 0; padding: 0; }
+.pc-citation {
+  display: grid; grid-template-columns: 9.5rem minmax(0, 1.5fr) minmax(0, 1.2fr) minmax(0, 1fr); gap: 0.25rem 1rem; align-items: center;
+  padding: 0.5rem 0; border-top: 1px solid var(--border-subtle); font-size: 0.825rem; color: var(--text-secondary);
+  animation: mouvement-fondu var(--mouvement-normal) ease-out backwards;
+}
+.pc-citation > div { display: flex; flex-direction: column; align-items: flex-start; gap: 0.1rem; min-width: 0; }
+.pc-role { justify-self: start; }
+.pc-numero { font-family: var(--font-mono); font-weight: 700; color: var(--text-primary); overflow-wrap: anywhere; }
+.pc-lien { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0; border: 0; background: none; text-align: left; cursor: pointer; font: inherit; font-weight: 600; color: var(--primary-500); overflow-wrap: anywhere; }
+.pc-lien.pc-numero { font-family: var(--font-mono); font-weight: 700; }
+.pc-lien:hover { text-decoration: underline; }
+.pc-periode { align-items: flex-end !important; text-align: right; }
+.pc-suite { display: inline-flex; align-items: center; gap: 0.3rem; margin-top: 0.4rem; padding: 0.2rem 0; border: 0; background: none; cursor: pointer; font: inherit; font-size: 0.775rem; font-weight: 700; color: var(--text-secondary); }
+.pc-suite svg { transition: transform var(--mouvement-normal) var(--courbe-entree); }
+.pc-suite.ouverte svg { transform: rotate(180deg); }
+.pc-suite:hover { color: var(--primary-500); }
+.pc-erreur { margin: 0; font-size: 0.825rem; font-weight: 600; color: var(--accent-rose); }
+@media (max-width: 900px) {
+  .pc-citation { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); align-items: start; }
+  .pc-periode { align-items: flex-start !important; text-align: left; }
+  .pc-titre .pc-detail { margin-left: 0; }
+}
+@media (max-width: 560px) {
+  .pc-citation { grid-template-columns: minmax(0, 1fr); }
+  .pc-fiche { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .pc-renvoi, .pc-section, .pc-personne, .pc-citation { animation: none; transition: none; }
+  .pc-renvoi svg, .pc-suite svg { transition: none; }
 }

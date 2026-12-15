@@ -13,7 +13,8 @@ from configuration_api.models import Profession, Qualite, SecteurActivite, Statu
 from .activite import annotations_activite, dernieres_operations, dossier_client, synthese_commerciale
 from .serializers import ClientSerializer
 from .models import STATUT_ARCHIVE, Client, ClientNettoyage
-from django.db.models import OuterRef, Q, Subquery
+from .personnes import mots_cherches, nom_normalise_orm, rechercher
+from django.db.models import Case, IntegerField, OuterRef, Q, Subquery, Value, When
 import re
 import phonenumbers as pn
 from core.views import ResultsOnlyPagination
@@ -116,6 +117,12 @@ class ClientViewSet(viewsets.ModelViewSet):
         serializer.save()
         serializer.instance.refresh_from_db(fields=["cle_unique"])
 
+    @action(detail=False, methods=["get"], url_path="personnes")
+    def personnes(self, request):
+        """GET /api/client/personnes/?q=<nom> : personnes nommées sur un contrat, un devis ou un certificat, clientes ou non,
+        et fiches archivées (customer/personnes.py)."""
+        return Response(rechercher(request.query_params.get("q") or ""))
+
     @action(detail=True, methods=["get"], url_path="fiche")
     def fiche(self, request, pk=None):
         """Données de la fiche client imprimable : identité avec les libellés des
@@ -179,6 +186,20 @@ class ClientRechercheView(APIView):
         permissions.IsAuthenticated,
     ]
 
+    @staticmethod
+    def _par_nom(criteria):
+        """Chaque mot tapé se retrouve dans le nom ou les prénoms, sans tenir compte des accents ni de l'ordre. Les fiches dont
+        le nom contient la saisie viennent d'abord : les écrans ne montrent que les premières."""
+        clients = Client.objects.exclude(IdClient=0)
+        mots = mots_cherches(criteria)
+        if not mots:
+            return clients.filter(Nom__icontains=criteria)
+        clients = clients.annotate(nom_recherche=nom_normalise_orm())
+        for mot in mots:
+            clients = clients.filter(nom_recherche__contains=mot)
+        return clients.annotate(rang_recherche=Case(When(Nom__icontains=criteria, then=Value(0)), default=Value(1), output_field=IntegerField())
+                                ).order_by("rang_recherche", "Nom", "Prenoms")
+
     def get(self, request, champrecherche):
         criteria = str(champrecherche).strip()
         if valid_email_address(criteria):
@@ -195,14 +216,12 @@ class ClientRechercheView(APIView):
                     & ~Q(IdClient=0)
                 )
             else:
-                clientrecherche = Client.objects.filter(
-                    Q(Nom__icontains=criteria) & ~Q(IdClient=0)
-                )
+                clientrecherche = self._par_nom(criteria)
         # Une fiche sans contrat archivée reste trouvable (à réutiliser plutôt qu'à recréer en
         # double) ; un doublon regroupé non : tout est passé sur sa fiche de référence
         regroupes = ClientNettoyage.objects.filter(decision=ClientNettoyage.REGROUPE).values("idclient")
         clientrecherche = clientrecherche.exclude(Q(Statut=STATUT_ARCHIVE) & Q(IdClient__in=Subquery(regroupes)))
-        if clientrecherche:
+        if not clientrecherche.query.order_by:
             clientrecherche = clientrecherche.order_by("Nom", "Prenoms")
 
         serializer = ClientSerializer(clientrecherche, many=True)

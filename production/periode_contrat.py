@@ -92,12 +92,13 @@ def periode_contrat(cursor, id_contrat):
 
 def objets_periode(cursor, periode):
     """Objets assurés de la période (véhicules d'une flotte) : une ligne par matricule, la plus récente, du contrat de
-    base et des avenants de la période (incorporations comprises), sans les objets retirés ou annulés depuis ; comme
+    base et des avenants de la période (incorporations comprises), sans les objets retirés ou annulés depuis ni les anciennes
+    immatriculations ; comme
     fn_liste_objets_assures, mais bornée à la période du contrat et non à la période en cours de la police."""
     return [l["idcontratdetail"] for l in _lignes(cursor, """
         SELECT L.idcontratdetail FROM (
             SELECT DISTINCT ON (TRIM(COALESCE(cd.matricule, ''))) TRIM(COALESCE(cd.matricule, '')) AS matricule,
-                   cd.idcontratdetail, c.dateeffet AS date_ligne
+                   cd.idcontratdetail, c.idcontrat, c.dateeffet AS date_ligne
             FROM stdcontratdetail cd JOIN stdcontrat c ON c.idcontrat = cd.idcontrat
             WHERE c.idcontrat = ANY(%(contrats)s)
             ORDER BY TRIM(COALESCE(cd.matricule, '')), c.dateeffet DESC, c.idcontrat DESC, cd.idcontratdetail DESC
@@ -107,6 +108,12 @@ def objets_periode(cursor, periode):
                           WHERE sr.numeropolice = %(police)s AND ar.codeavenant IN ('ANL', 'ANP', 'RET', 'RES')
                             AND TRIM(COALESCE(sd.matricule, '')) = L.matricule AND L.matricule <> ''
                             AND sr.dateeffet >= L.date_ligne AND sr.dateeffet::date <= %(fin)s)
+          -- Changement d'immatriculation : la nouvelle plaque remplace l'ancienne, comme fn_liste_objets_assures v3
+          AND NOT EXISTS (SELECT 1 FROM stdcontratdetail sd JOIN stdcontrat sr ON sr.idcontrat = sd.idcontrat
+                          JOIN stdavenant ar ON ar.idavenant = sr.idavenant
+                          WHERE sr.idcontrat = ANY(%(contrats)s) AND ar.codeavenant = 'CHI'
+                            AND TRIM(COALESCE(sd.oldmatricule, '')) = L.matricule AND L.matricule <> ''
+                            AND sr.dateeffet >= L.date_ligne AND sr.idcontrat <> L.idcontrat)
         ORDER BY L.idcontratdetail""",
         {"contrats": periode["Contrats"], "police": periode["NumeroPolice"], "fin": periode["DateExpiration"]})]
 

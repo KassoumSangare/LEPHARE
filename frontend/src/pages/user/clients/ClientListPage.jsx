@@ -3,6 +3,7 @@ import { DataTable } from '../../../components/common/DataTable';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { Modal } from '../../../components/common/Modal';
 import { EditClientModal } from './EditClientModal';
+import { PersonnesCitees, RenvoiPersonnesCitees, usePersonnesCitees } from './PersonnesCitees';
 import { dataStore } from '../../../api/dataStore';
 import { customerApi, configRefApi, secteurActiviteApi, professionApi, sanitizeClientForApi, normalizeClient } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
@@ -17,8 +18,13 @@ import { messageErreurClient, qualitesSelonPersonne, ribIncomplet } from '../../
 // Champs jamais modifiés depuis la fenêtre de modification : identifiants attribués et soldes
 const CHAMPS_CLIENT_NON_MODIFIABLES = ['Matricule', 'numero_assure', 'cle_unique', 'Solde', 'Avoir', 'CreeCie', 'IdCategorie', 'IdProfil'];
 
+const texteDuClient = (c) => [c.nomcomplet, c.codeclient, c.Matricule, c.numero_assure, c.mobile, c.Telephone, c.Mobile, c.Fixe, c.email, c.CniPat, c.profession]
+  .filter(Boolean).join(' ');
+
 export const ClientListPage = () => {
   const { user } = useAuth();
+  const [recherche, setRecherche] = useState('');
+  const citees = usePersonnesCitees(recherche);
   const [clients, setClients] = useState([]);
   const [loading, setLoading] = useState(true);
   const [isModalOpen, setIsModalOpen] = useState(false);
@@ -710,8 +716,13 @@ export const ClientListPage = () => {
           data={clients}
           loading={loading}
           searchPlaceholder="Rechercher par nom, matricule, téléphone, pièce ou profession..."
+          texteRecherche={texteDuClient}
+          onRecherche={setRecherche}
+          actions={<RenvoiPersonnesCitees etat={citees} cible="personnes-citees" />}
         />
       </div>
+
+      <PersonnesCitees etat={citees} id="personnes-citees" />
 
       {/* New Client Modal Exhaustif */}
       <Modal isOpen={isModalOpen} onClose={closeCreateModal} title="Enregistrement d'un Nouveau Client" size="large">

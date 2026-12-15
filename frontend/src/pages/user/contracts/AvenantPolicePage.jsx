@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, Ban, Car, FileSignature, Loader2, Search, UserMinus } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Ban, Car, FileSignature, Loader2, Search, UserMinus } from 'lucide-react';
 import { contractApi } from '../../../api/endpoints';
 import { MontantSaisi } from '../../../components/common/MontantSaisi';
 import { useToast } from '../../../context/ToastContext';
@@ -12,6 +12,7 @@ import { imprimerAvenantPolice } from '../../../utils/impressionsAvenants';
    AVENANTS DE LA POLICE (production/avenants.py, demande du 2026-11-19)
    Retrait d'objets (flotte Automobile, polices de groupe), résiliation, changement d'immatriculation.
    Les montants viennent du serveur (simulation, rien n'est écrit) ; l'émission crée l'avenant et sa quittance.
+   Police déjà renouvelée : l'avenant porte sur la période du contrat ouvert, l'autre période s'ouvre par son lien.
    ========================================================================= */
 
 const ACTES = {
@@ -53,6 +54,11 @@ export const AvenantPolicePage = () => {
 
   useEffect(() => {
     let actif = true;
+    // Passage d'une période à l'autre de la police : même écran, autre contrat
+    setPrep(null);
+    setErreurChargement('');
+    setType('');
+    setDateEffet('');
     contractApi.preparerAvenant(id)
       .then((p) => {
         if (!actif) return;
@@ -60,7 +66,7 @@ export const AvenantPolicePage = () => {
         const demande = String(params.get('type') || '').toUpperCase();
         const possible = ORDRE.filter((code) => p.Actes?.[code]?.Possible);
         setType(possible.includes(demande) ? demande : possible[0] || '');
-        const { DateEffet: debut, DateExpiration: fin } = p.Contrat;
+        const { DateEffet: debut, DateLimite: fin } = p.Contrat;
         setDateEffet(p.DateDuJour < debut ? debut : p.DateDuJour > fin ? fin : p.DateDuJour);
       })
       .catch((e) => { if (actif) setErreurChargement(messageErreurApi(e)); });
@@ -79,6 +85,8 @@ export const AvenantPolicePage = () => {
   }, [type]);
 
   const aEcheance = type === 'RES' && contrat && dateEffet > contrat.DateExpiration;
+  // Déjà renouvelée : pas de résiliation « à l'échéance », elle porterait sur le contrat suivant
+  const dateMax = contrat && (type === 'RES' && !contrat.Renouvele ? lendemain(contrat.DateExpiration) : contrat.DateLimite);
   const payload = useMemo(() => ({
     Type: type,
     DateEffet: dateEffet,
@@ -119,11 +127,14 @@ export const AvenantPolicePage = () => {
     const r = calcul.resultat;
     if (!r) { toastError(calcul.erreur || 'Les montants de l’avenant ne sont pas encore calculés.'); return; }
     const ttc = Number(r.PrimeTtc) || 0;
+    const suite = contrat.Renouvele
+      ? ` Le renouvellement du ${dateFr(contrat.Renouvele)} n’est pas modifié : refaites l’avenant sur cette période s’il doit s’y appliquer.`
+      : type === 'RES' ? ' La police ne pourra plus être renouvelée.' : '';
     const incidence = ttc < 0 ? `Ristourne de ${montant(-ttc)} TTC au client.` : ttc > 0 ? `Prime de ${montant(ttc)} TTC.` : 'Sans incidence financière.';
     if (!(await confirmer({
       ton: type === 'RES' ? 'danger' : 'attention',
       titre: `Émettre l’avenant de ${ACTES[type].libelle.toLowerCase()} ?`,
-      message: `Police ${contrat.NumeroPolice}, effet le ${dateFr(dateEffet)}. ${incidence}${type === 'RES' ? ' La police ne pourra plus être renouvelée.' : ''}`,
+      message: `Police ${contrat.NumeroPolice}, effet le ${dateFr(dateEffet)}. ${incidence}${suite}`,
       confirmer: 'Émettre l’avenant',
       annuler: 'Revenir à la saisie',
     }))) return;
@@ -161,6 +172,14 @@ export const AvenantPolicePage = () => {
             <div><span>Souscripteur</span><strong title={contrat.Client}>{contrat.Client}</strong></div>
             <div><span>{contrat.Produit}</span><strong title={contrat.Compagnie}>{contrat.Compagnie}</strong></div>
             <div><span>Période</span><strong>{dateFr(contrat.DateEffet)} au {dateFr(contrat.DateExpiration)}</strong></div>
+            {(prep.AutresPeriodes || []).map((p) => (
+              <div key={p.IdContrat}>
+                <span>{p.DateEffet > contrat.DateEffet ? 'Déjà renouvelée' : 'Période en cours'}</span>
+                <button type="button" className="avenant-periode" onClick={() => navigate(`/user/contracts/${p.IdContrat}/avenant?type=${type}`)}>
+                  {dateFr(p.DateEffet)} au {dateFr(p.DateExpiration)} <ArrowRight size={14} aria-hidden="true" />
+                </button>
+              </div>
+            ))}
           </section>
 
           <nav className="avenant-actes" role="tablist" aria-label="Avenant">
@@ -186,10 +205,10 @@ export const AvenantPolicePage = () => {
                   <label className="avenant-champ">
                     <span>{ACTES[type].date} *</span>
                     <input type="date" className="form-control" value={dateEffet} min={contrat.DateEffet}
-                      max={type === 'RES' ? lendemain(contrat.DateExpiration) : contrat.DateExpiration}
+                      max={dateMax}
                       onChange={(e) => setDateEffet(e.target.value)} />
                   </label>
-                  {type === 'RES' && (
+                  {type === 'RES' && !contrat.Renouvele && (
                     <div className="avenant-champ avenant-echeance">
                       <span>Échéance</span>
                       <button type="button" className={`btn btn-secondary${aEcheance ? ' actif' : ''}`} onClick={() => setDateEffet(lendemain(contrat.DateExpiration))}>

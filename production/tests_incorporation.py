@@ -134,6 +134,17 @@ class PeriodeRenouveleeTests(SimpleTestCase):
         self.assertEqual(resultat["idcontrat"], 20)
         derniere.assert_called_once()
 
+    def test_periode_echue_sur_le_contrat_en_cours_deja_renouvele(self):
+        from . import renouvellement as r
+        # Fiche de 2025 ouverte fin 2026, 2027 déjà émis : la période de 2026, pas celle de 2027
+        ancienne = {**self.BASE_N, "idcontrat": 5, "dateeffet": date(2025, 1, 1), "dateexpiration": date(2025, 12, 31)}
+        reponses = [[{**self.CONTRAT, "dateeffet": date(2025, 1, 1)}], [ancienne], [self.BASE_N1], [{"idcontrat": 10}],
+                    [self.CONTRAT], [self.BASE_N], [self.BASE_N1], []]
+        with mock.patch.object(r, "_lignes", side_effect=reponses), mock.patch.object(r, "renouvelee_ailleurs", return_value=None), \
+                mock.patch.object(r, "avenants_par_periode", return_value=True), mock.patch.object(r, "_contrat_base") as derniere:
+            self.assertEqual(r.contrat_base_periode(mock.Mock(), 5, jour=date(2026, 12, 15))["idcontrat"], 10)
+        derniere.assert_not_called()
+
     def test_renouvelee_chez_une_autre_compagnie_ouverte_jusqu_a_l_echeance(self):
         resultat, derniere, _ = self.appeler(date(2026, 12, 11), suivante=False, ailleurs={"police": "Q1"})
         self.assertEqual(resultat["idcontrat"], 10)

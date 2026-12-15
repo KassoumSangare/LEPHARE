@@ -46,8 +46,9 @@ export const Champ = ({ label, requis, aide, erreur, children, large }) => (
   </div>
 );
 
-// demande : { texte, n } pour lancer une recherche depuis l'écran (bandeau du questionnaire prospect) ; n la relance
-export const RechercheClient = ({ label, personne, onChoisir, onNouveau, erreur, demande }) => {
+// demande : { texte, n } pour lancer une recherche depuis l'écran (bandeau du questionnaire prospect) ; n la relance.
+// onSaisie : texte tapé, pour un écran qui cherche aussi ailleurs que dans les fiches clients
+export const RechercheClient = ({ label, personne, onChoisir, onNouveau, erreur, demande, onSaisie }) => {
   const [terme, setTerme] = useState(personne?.Nom || '');
   const [resultats, setResultats] = useState([]);
   const [ouvert, setOuvert] = useState(false);
@@ -89,7 +90,7 @@ export const RechercheClient = ({ label, personne, onChoisir, onNouveau, erreur,
             type="text"
             className="form-control"
             value={terme}
-            onChange={(e) => { setTerme(e.target.value); if (!e.target.value) onChoisir(null); }}
+            onChange={(e) => { setTerme(e.target.value); onSaisie?.(e.target.value); if (!e.target.value) onChoisir(null); }}
             onFocus={() => resultats.length && setOuvert(true)}
             placeholder="Rechercher un client…"
             style={{ paddingRight: '2.2rem' }}

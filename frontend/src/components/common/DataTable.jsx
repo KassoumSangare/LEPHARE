@@ -16,7 +16,8 @@ const texteDe = (noeud) => {
   return '';
 };
 
-const sansAccents = (texte) => String(texte || '').normalize('NFD').replace(/[̀-ͯ]/g, '').toLowerCase().trim();
+// Accents, majuscules, apostrophes et traits d'union indifférents : « nguessan » trouve « N'GUESSAN », « jean-paul » « JEAN PAUL »
+const sansAccents = (texte) => String(texte || '').normalize('NFD').replace(/[̀-ͯ'’‘`´]/g, '').replace(/-/g, ' ').toLowerCase().trim();
 
 // Valeur comparable : date JJ/MM/AAAA -> AAAAMMJJ, montant « 1 234 567 FCFA » ou « 35 % » -> nombre
 const MOTIF_DATE = /^(\d{2})[/-](\d{2})[/-](\d{4})/;
@@ -52,6 +53,8 @@ export const DataTable = ({
   // Texte cherché pour une ligne (facultatif) : la recherche porte alors sur lui, sans tenir compte des accents ni des
   // majuscules, chaque mot tapé devant s'y trouver
   texteRecherche,
+  // Saisie transmise à l'écran (facultatif) : il cherche aussi ailleurs que dans ces lignes
+  onRecherche,
 }) => {
   const [searchTerm, setSearchTerm] = useState('');
   const [currentPage, setCurrentPage] = useState(1);
@@ -149,6 +152,7 @@ export const DataTable = ({
                 onChange={(e) => {
                   setSearchTerm(e.target.value);
                   setCurrentPage(1);
+                  onRecherche?.(e.target.value);
                 }}
               />
             </div>
