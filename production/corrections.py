@@ -221,7 +221,8 @@ def anomalies(user):
 ACTIONS_CORRECTION = {
     "contrats.admin_update": "Contrat corrigé", "contrats.delete": "Contrat supprimé", "devis.delete": "Devis supprimé",
     "encaissements.cancel": "Encaissement annulé", "encaissements.correction": "Encaissement corrigé",
-    "encaissements.cheque.reutilisation": "Chèque annulé réutilisé", "clients.merge": "Fiches clients fusionnées",
+    "encaissements.cheque.reutilisation": "Chèque annulé réutilisé", "encaissements.cheque.retablissement": "Chèque rétabli",
+    "reversements.paiement_correction": "Paiement d'un bordereau corrigé", "clients.merge": "Fiches clients fusionnées",
     "reversements.cancel": "Bordereau de reversement annulé", "commissions.cancel": "Commission annulée",
     "apporteurs.cancel": "Commission d'apporteur annulée", "archives.restore": "Élément restauré",
     "corrections.cheque_solde": "Solde d'un chèque recalculé", "corrections.contrat_realignement": "Quittance et devis réalignés",

@@ -130,7 +130,7 @@ export const Detail = ({ libelle, valeur, serie, secondaire }) => (
 // seulement s'ils ont un montant ; le cumul des réclamations en retrait, sous les réclamées
 export const aideResteAPercevoir = (exercice) => (
   `Commission des contrats ${exercice} pas encore reçue, selon où en est la prime : pas encore encaissée, encaissée mais pas encore reversée `
-  + 'à la compagnie, reversée avec la commission à réclamer, réclamée mais pas encore payée.'
+  + 'à la compagnie, réglée directement à la compagnie sans bordereau émis, reversée avec la commission à réclamer, réclamée mais pas encore payée.'
 );
 
 export const lignesResteAPercevoir = (ca, exercice) => {
@@ -149,8 +149,10 @@ export const lignesResteAPercevoir = (ca, exercice) => {
   const montant = (...cles) => cles.reduce((s, cle) => s + (r[cle]?.Montant || 0), 0);
   return [
     <Detail libelle="Primes pas encore encaissées" valeur={francs(montant('AEncaisser'))} />,
-    // Onglets « Quittances à reverser » et bordereaux « À payer à la compagnie » de l'écran des reversements
-    <Detail libelle="Primes encaissées à reverser" valeur={francs(montant('AReverser', 'ADirect', 'BordereauxAPayer'))} />,
+    // Écran des reversements : primes détenues par le cabinet (à reverser, ou bordereau « À payer à la compagnie »), puis primes
+    // réglées à l'ordre de la compagnie, dont le bordereau de réclamation de commission est à émettre
+    <Detail libelle="Primes encaissées à reverser" valeur={francs(montant('AReverser', 'BordereauxAPayer'))} />,
+    montant('ADirect') !== 0 && <Detail libelle="Primes réglées à la compagnie" valeur={francs(montant('ADirect'))} />,
     <Detail libelle="Commissions à réclamer" valeur={francs(montant('AReclamer'))} />,
     <Detail libelle="Réclamées, pas encore payées" valeur={francs(montant('Reclamees'))} />,
     cumul,

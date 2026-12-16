@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from datetime import datetime
+from datetime import date, datetime
 from decimal import Decimal
 from itertools import chain
 from typing import cast
@@ -2802,6 +2802,87 @@ def _controler_reste_du(liste_quittance):
             )
 
 
+# Premier jour où l'ordre du règlement se saisit à la caisse (migration 0166 du 2026-10-19) : les pièces d'avant portent
+# « CABINET » d'office, elles ne disent rien du bénéficiaire du chèque
+DEBUT_ORDRE_SAISI = date(2026, 10, 20)
+
+
+def dernier_usage_cheque(id_cheque, sauf=None):
+    """Ordre porté par la dernière pièce en cours d'un chèque : {ordre, piece, compagnies}, None s'il n'a encore rien réglé.
+    Un chèque n'a qu'un bénéficiaire : ses usages suivants gardent le même ordre (save_premium_collection). sauf : pièce à ignorer,
+    celle que l'on corrige."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT COALESCE(e.ordrereglement, 'CABINET'), TRIM(COALESCE(e.numeropiece, '')),
+                   ARRAY(SELECT DISTINCT COALESCE(ct.idcompagnie, q.idaperiteur) FROM stddetailencaissement de
+                         JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
+                         LEFT JOIN LATERAL (SELECT c.idcompagnie FROM stdcontrat c WHERE c.idquittance = q.idquittance
+                                            ORDER BY c.idcontrat LIMIT 1) ct ON TRUE
+                         WHERE de.idencaissement = e.idencaissement)
+            FROM stdchequeoperation op JOIN stdencaissement e ON e.idencaissement = op.idencaissement
+            WHERE op.idcheque = %s AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0
+              AND e.dateencaissement::date >= %s AND e.idencaissement <> %s
+            ORDER BY e.idencaissement DESC LIMIT 1
+            """,
+            [id_cheque, DEBUT_ORDRE_SAISI, int(sauf or 0)],
+        )
+        ligne = cursor.fetchone()
+    return {"ordre": ligne[0], "piece": ligne[1], "compagnies": sorted(c for c in ligne[2] if c)} if ligne else None
+
+
+def date_emission_cheque(id_cheque, sauf=None):
+    """Date d'émission déjà enregistrée pour un chèque : {date, piece, en_cours}, None si aucune pièce ne la porte. Un chèque n'a qu'une
+    date : elle est reprise à ses usages suivants et imprimée au bas du bordereau. Une pièce en cours l'emporte sur une pièce annulée ;
+    sauf : pièce à ignorer, celle que l'on corrige."""
+    with connection.cursor() as cursor:
+        cursor.execute(
+            """
+            SELECT e.datecheque, TRIM(COALESCE(e.numeropiece, '')), NOT COALESCE(e.piece_annulee, FALSE)
+            FROM stdchequeoperation op JOIN stdencaissement e ON e.idencaissement = op.idencaissement
+            WHERE op.idcheque = %s AND e.datecheque IS NOT NULL AND e.montantencaissement > 0 AND e.idencaissement <> %s
+            ORDER BY COALESCE(e.piece_annulee, FALSE), e.idencaissement DESC LIMIT 1
+            """,
+            [id_cheque, int(sauf or 0)],
+        )
+        ligne = cursor.fetchone()
+    return {"date": ligne[0], "piece": ligne[1], "en_cours": ligne[2]} if ligne else None
+
+
+def date_cheque_retenue(saisie, connue, ordre):
+    """Date d'émission à enregistrer : celle déjà connue du chèque s'il n'en est pas saisi ; une autre date est refusée tant qu'une
+    pièce en cours porte la première. À l'ordre de la compagnie, elle figure sur le bordereau : obligatoire."""
+    if connue and connue["en_cours"] and saisie and saisie != connue["date"]:
+        piece = f" (pièce {connue['piece']})" if connue["piece"] else ""
+        raise ValidationError(
+            f"Ce chèque est déjà enregistré avec la date d'émission du {connue['date']:%d/%m/%Y}{piece} : gardez cette date, ou "
+            "corrigez d'abord cette pièce."
+        )
+    retenue = saisie or (connue["date"] if connue else None)
+    if not retenue and ordre == Encaissement.ORDRE_COMPAGNIE:
+        raise ValidationError(
+            "La date d'émission du chèque est à renseigner : elle figure sur le bordereau remis à la compagnie."
+        )
+    return retenue
+
+
+def controler_ordre_cheque(usage, ordre, compagnies):
+    """Refuse un chèque déjà enregistré à un autre ordre, ou à l'ordre d'une autre compagnie. usage : dernier_usage_cheque."""
+    if not usage:
+        return
+    piece = f" (pièce {usage['piece']})" if usage["piece"] else ""
+    if usage["ordre"] != ordre:
+        libelle = "de la compagnie" if usage["ordre"] == Encaissement.ORDRE_COMPAGNIE else "du cabinet"
+        raise ValidationError(
+            f"Ce chèque est déjà enregistré à l'ordre {libelle}{piece} : un chèque n'a qu'un bénéficiaire. Gardez le même ordre, "
+            "ou corrigez d'abord cette pièce."
+        )
+    if ordre == Encaissement.ORDRE_COMPAGNIE and usage["compagnies"] and set(compagnies) - set(usage["compagnies"]):
+        raise ValidationError(
+            f"Ce chèque, à l'ordre d'une compagnie, règle déjà ses primes{piece} : il ne peut pas régler celles d'une autre compagnie."
+        )
+
+
 def save_premium_collection(user, input_data):
     def texte(cle):
         return str(input_data.get(cle) or "").strip()
@@ -2852,8 +2933,8 @@ def save_premium_collection(user, input_data):
         or (mode and mode.libellemodepaiement or "").strip().lower() == "a la compagnie"
     ) else Encaissement.ORDRE_CABINET
     # Date de saisie : toujours la date du jour, non modifiable (demande du 2026-10-20) ; la date envoyée par l'écran
-    # est ignorée. Chèque : date d'émission (facultative) puis date de réception à OREOLE (obligatoire, au plus tard
-    # le jour de la saisie)
+    # est ignorée. Chèque : date d'émission (obligatoire à l'ordre de la compagnie, date_cheque_retenue) puis date de réception à
+    # OREOLE (obligatoire, au plus tard le jour de la saisie)
     date_encaissement = date_emission_du_jour()
     date_cheque = None
     if texte("date_cheque"):
@@ -2886,18 +2967,20 @@ def save_premium_collection(user, input_data):
     liste_q = ";".join([d["numero_quittance"] for d in liste_quittance])
     # Un chèque ou un virement à l'ordre d'une compagnie ne règle que ses primes ; des espèces peuvent régler les primes
     # de plusieurs compagnies (chacune les reçoit sur son bordereau de réclamation)
+    compagnies_reglees = []
     if ordre_reglement == Encaissement.ORDRE_COMPAGNIE and abrege != "ESP":
         with connection.cursor() as cursor:
             cursor.execute(
                 """
-                SELECT COUNT(DISTINCT COALESCE(ct.idcompagnie, q.idaperiteur)) FROM stdquittance q
+                SELECT DISTINCT COALESCE(ct.idcompagnie, q.idaperiteur) FROM stdquittance q
                 LEFT JOIN LATERAL (SELECT c.idcompagnie FROM stdcontrat c WHERE c.idquittance = q.idquittance
                                    ORDER BY c.idcontrat LIMIT 1) ct ON TRUE
                 WHERE q.numeroquittance = ANY(%s)
                 """,
                 [[d["numero_quittance"] for d in liste_quittance]],
             )
-            if cursor.fetchone()[0] > 1:
+            compagnies_reglees = [c for (c,) in cursor.fetchall() if c]
+            if len(compagnies_reglees) > 1:
                 raise ValidationError(
                     "Un règlement à l'ordre d'une compagnie ne peut régler que des primes de cette compagnie."
                 )
@@ -2909,6 +2992,7 @@ def save_premium_collection(user, input_data):
     output_message = ""
     cheque = None
     trace_reutilisation = ""
+    date_emission_connue = None
 
     with transaction.atomic():
         if abrege not in MODES_SANS_PLAFOND:
@@ -2949,6 +3033,11 @@ def save_premium_collection(user, input_data):
                 .filter(numero_cheque=numero_cheque, banque_id=banque)
                 .first()
             )
+            if cheque and cheque.statut == Cheque.Statut.ANNULE:
+                raise ValidationError(refus_cheque_annule(cheque))
+            if cheque:
+                controler_ordre_cheque(dernier_usage_cheque(cheque.id_cheque), ordre_reglement, compagnies_reglees)
+                date_emission_connue = date_emission_cheque(cheque.id_cheque)
             # Chèque annulé : remis en service (demande du 2026-11-12), son montant initial peut être corrigé
             if cheque and cheque.statut in STATUTS_CHEQUE_ANNULE:
                 trace_reutilisation = reutiliser_cheque_annule(cheque, montant_initial_cheque, date_encaissement)
@@ -2980,6 +3069,8 @@ def save_premium_collection(user, input_data):
                 raise ValidationError(
                     f"Solde du chèque insuffisant. Restant: {cheque.solde_disponible}"
                 )
+        if abrege == "CHQ":
+            date_cheque = date_cheque_retenue(date_cheque, date_emission_connue, ordre_reglement)
         with connection.cursor() as cursor:
             cursor.execute(
                 "CALL sp_enregistrement_encaissement(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
@@ -3075,7 +3166,7 @@ def save_premium_collection(user, input_data):
 
 
 # État d'un chèque dans les messages du Portefeuille des règlements (« Annuler » au lieu de « Impayé », 2026-11-11)
-ETATS_CHEQUE = {"A_DEPOSER": "à déposer", "IMPAYE": "déjà annulé", "REENCAISSE": "annulé puis réencaissé"}
+ETATS_CHEQUE = {"A_DEPOSER": "à déposer", "IMPAYE": "déjà annulé", "REENCAISSE": "annulé puis réencaissé", "ANNULE": "annulé définitivement"}
 
 # Chèque annulé (IMPAYE, « Annulé » à l'écran ; REENCAISSE : annulé puis réglé autrement) : réutilisable (demande du
 # 2026-11-12 : « un chèque annulé doit pouvoir être réutilisable à cause des diverses causes d'annulation » - erreur de
@@ -3083,6 +3174,22 @@ ETATS_CHEQUE = {"A_DEPOSER": "à déposer", "IMPAYE": "déjà annulé", "REENCAI
 # retrouve le montant qu'aucune pièce en cours n'utilise. Trace : observation du chèque et journal.
 STATUTS_CHEQUE_ANNULE = (Cheque.Statut.IMPAYE, Cheque.Statut.REENCAISSE)
 ACTION_REUTILISATION_CHEQUE = "encaissements.cheque.reutilisation"
+
+
+def refus_cheque_annule(cheque):
+    """Message d'un chèque annulé définitivement (statut ANNULE, 2026-12-16) : il ne règle plus rien tant qu'il n'est pas rétabli."""
+    jour = f" le {cheque.date_decaissement:%d/%m/%Y}" if cheque.date_decaissement else ""
+    return (
+        f"Le chèque n° {cheque.numero_cheque} est annulé définitivement{jour} : il ne peut plus servir. S'il l'a été par erreur, "
+        "rétablissez-le dans le Portefeuille des règlements."
+    )
+
+
+def _noter_cheque(cheque, trace):
+    """Ajoute une trace à l'observation du chèque ; bornée à 255 caractères, les plus récentes sont gardées."""
+    trace = f"{trace[0].upper()}{trace[1:]}"
+    historique = f"{cheque.observation.strip()} ; {trace}" if (cheque.observation or "").strip() else trace
+    cheque.observation = historique if len(historique) <= 255 else "…" + historique[-254:]
 
 
 def montant_utilise_cheque(cheque):
@@ -3112,9 +3219,7 @@ def reutiliser_cheque_annule(cheque, montant_initial=None, jour=None, statut=Che
     if cheque.motif_decaissement:
         annule += f" ({cheque.motif_decaissement.strip()[:60]})"
     trace = f"{annule}, réutilisé le {jour:%d/%m/%Y}" + (" pour l'échéancier" if statut == Cheque.Statut.A_DEPOSER else "")
-    historique = f"{cheque.observation.strip()} ; {trace[0].upper()}{trace[1:]}" if (cheque.observation or "").strip() else f"{trace[0].upper()}{trace[1:]}"
-    # Observation bornée à 255 caractères : les réutilisations les plus récentes sont gardées
-    cheque.observation = historique if len(historique) <= 255 else "…" + historique[-254:]
+    _noter_cheque(cheque, trace)
     cheque.solde_disponible = cheque.montant_initial - utilise
     cheque.statut = statut
     cheque.date_depot = jour if statut == Cheque.Statut.ENCAISSE else None
@@ -3126,11 +3231,13 @@ def reutiliser_cheque_annule(cheque, montant_initial=None, jour=None, statut=Che
     return trace
 
 
-def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement):
+def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement, definitif=False):
     """
-    Chèque revenu impayé : annule chacun des encaissements qu'il a réglés
-    (sp_annulation_encaissement : contre-passation, quittances de nouveau à encaisser,
-    solde client rétabli) et le marque impayé avec le motif du décaissement.
+    Annule un chèque : chacun des encaissements qu'il a réglés est contre-passé (sp_annulation_encaissement : quittances de
+    nouveau à encaisser, solde client rétabli). Deux suites (demande du 2026-12-16) :
+    - à réencaisser (statut IMPAYE) : revenu impayé, représenté ou réglé autrement ;
+    - définitif (statut ANNULE) : rendu au client, perdu, saisi par erreur ; le chèque ne sert plus et rien ne reste à
+      réencaisser. Un chèque déjà annulé peut l'être définitivement.
     """
     motif = str(motif or "").strip()
     if not motif:
@@ -3139,7 +3246,8 @@ def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement):
         cheque = Cheque.objects.select_for_update().filter(id_cheque=id_cheque).first()
         if not cheque:
             raise ValidationError("Chèque introuvable.")
-        if cheque.statut != Cheque.Statut.ENCAISSE:
+        deja_annule = definitif and cheque.statut in STATUTS_CHEQUE_ANNULE
+        if cheque.statut != Cheque.Statut.ENCAISSE and not deja_annule:
             raise ValidationError(
                 f"Ce chèque est {ETATS_CHEQUE.get(cheque.statut, cheque.get_statut_display().lower())} : annulation impossible."
             )
@@ -3147,13 +3255,13 @@ def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement):
         encaissements = list(
             Encaissement.objects.filter(idencaissement__in=ids, piece_annulee=False)
         )
-        if not encaissements:
+        if not encaissements and not definitif:
             raise ValidationError(
                 "Aucun encaissement en cours n'a été réglé par ce chèque."
             )
         # Prime déjà reversée : message clair avec le n° du bordereau à annuler d'abord, au lieu de l'erreur brute de la
         # procédure (« Encaissement déjà reversé. Annulation impossible. »)
-        from .decaissements import refus_reverse
+        from .decaissements import refus_reverse, rouvrir_cheque_origine
 
         with connection.cursor() as cursor:
             refus = refus_reverse(cursor, [e.idencaissement for e in encaissements], "Ce chèque")
@@ -3168,7 +3276,7 @@ def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement):
                         encaissement.idencaissement,
                         user.id,
                         date_decaissement,
-                        f"Chèque impayé : {motif}"[:255],
+                        f"{'Chèque annulé définitivement' if definitif else 'Chèque impayé'} : {motif}"[:255],
                         0,
                         "",
                     ),
@@ -3179,18 +3287,56 @@ def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement):
                     detail=(row[1] if row and row[1] else "Annulation de l'encaissement impossible.")
                 )
             montant += encaissement.montantencaissement
-        cheque.statut = Cheque.Statut.IMPAYE
-        cheque.motif_decaissement = motif
-        cheque.date_decaissement = date_decaissement
-        cheque.montant_impaye = montant
+        cheque.statut = Cheque.Statut.ANNULE if definitif else Cheque.Statut.IMPAYE
+        # Chèque déjà annulé : la première annulation garde son motif, sa date et son montant, la suite va à l'observation
+        if not deja_annule or encaissements:
+            cheque.motif_decaissement = motif
+            cheque.date_decaissement = date_decaissement
+            cheque.montant_impaye = montant
         cheque.solde_disponible = Decimal("0")
+        if definitif:
+            _noter_cheque(cheque, f"annulé définitivement le {date_decaissement:%d/%m/%Y} : {motif}")
+            # Il ne porte plus la somme d'un chèque impayé qu'il réencaissait : celui-ci redevient à réencaisser
+            origines = {e.cheque_impaye_id for e in encaissements if e.cheque_impaye_id and e.cheque_impaye_id != cheque.id_cheque}
+            with connection.cursor() as cursor:
+                for id_origine in sorted(origines):
+                    rouvrir_cheque_origine(cursor, id_origine)
         cheque.save()
+    contre_passes = f"{len(encaissements)} encaissement(s) contre-passé(s), les quittances sont de nouveau à encaisser."
     return {
         "id_cheque": cheque.id_cheque,
+        "numero": cheque.numero_cheque,
         "montant_impaye": montant,
         "encaissements_annules": len(encaissements),
-        "message": f"Chèque annulé : {len(encaissements)} encaissement(s) contre-passé(s), les quittances sont de nouveau à encaisser.",
+        "pieces": [e.idencaissement for e in encaissements],
+        "message": (
+            f"Chèque annulé : {contre_passes}" if not definitif
+            else "Chèque annulé définitivement" + (f" : {contre_passes}" if encaissements else ".")
+        ),
     }
+
+
+def retablir_cheque(id_cheque, motif):
+    """Annulation définitive faite par erreur : le chèque redevient « Annulé » (à réencaisser ou à réutiliser), ou « Réencaissé » si ses
+    quittances ont été réglées autrement. Ses anciennes pièces restent contre-passées."""
+    motif = str(motif or "").strip()
+    if len(motif) < 5:
+        raise ValidationError("Le motif du rétablissement doit être précisé (5 caractères au moins).")
+    with transaction.atomic():
+        cheque = Cheque.objects.select_for_update().filter(id_cheque=id_cheque).first()
+        if not cheque:
+            raise ValidationError("Chèque introuvable.")
+        if cheque.statut != Cheque.Statut.ANNULE:
+            raise ValidationError("Seul un chèque annulé définitivement se rétablit.")
+        reencaisse = Encaissement.objects.filter(
+            cheque_impaye=cheque, piece_annulee=False, montantencaissement__gt=0
+        ).aggregate(total=Sum("montantencaissement"))["total"] or Decimal("0")
+        impaye = cheque.montant_impaye or Decimal("0")
+        cheque.statut = Cheque.Statut.REENCAISSE if impaye and reencaisse >= impaye else Cheque.Statut.IMPAYE
+        _noter_cheque(cheque, f"rétabli le {date_emission_du_jour():%d/%m/%Y} : {motif}")
+        cheque.save(update_fields=["statut", "observation"])
+    return {"id_cheque": cheque.id_cheque, "statut": cheque.statut,
+            "message": f"Chèque n° {cheque.numero_cheque} rétabli : il peut de nouveau être réencaissé ou réutilisé."}
 
 
 def enregistrer_echeancier_cheques(id_client, id_banque, cheques, observation=""):
@@ -3228,6 +3374,8 @@ def enregistrer_echeancier_cheques(id_client, id_banque, cheques, observation=""
                 reutiliser_cheque_annule(existant, montant, statut=Cheque.Statut.A_DEPOSER, echeance=echeance, id_client=id_client)
                 crees.append(existant)
                 continue
+            if existant and existant.statut == Cheque.Statut.ANNULE:
+                raise ValidationError(refus_cheque_annule(existant))
             if existant:
                 raise ValidationError(
                     f"Le chèque n° {numero} de la banque {banques[banque]} est déjà enregistré."
@@ -3474,7 +3622,20 @@ def save_premium_remittance(user_id, input_data):
     queryset_vide = DataInsertionResult.objects.none()
 
     try:
+        from .views_finance import COMPAGNIE, SQL_ORDRE  # import différé : views_finance charge les modèles de ce module
+
         with connection.cursor() as cursor:
+            # Prime réglée à l'ordre de la compagnie : bordereau de réclamation de commission, jamais de reversement
+            cursor.execute(
+                f"""SELECT de.numeroquittance FROM stddetailencaissement de JOIN stdencaissement e ON e.idencaissement = de.idencaissement
+                    LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = e.idmodepaiement
+                    WHERE de.iddetailencaissement = ANY(%s) AND {SQL_ORDRE} = %s LIMIT 1""",
+                [liste_enc, COMPAGNIE],
+            )
+            directe = cursor.fetchone()
+            if directe:
+                raise ValueError(f"La quittance {directe[0]} a été réglée à l'ordre de la compagnie : elle ne se reverse pas, "
+                                 "elle passe au bordereau de réclamation de commission.")
             cursor.execute(
                 "CALL sp_enregistrement_reversement(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",
                 (

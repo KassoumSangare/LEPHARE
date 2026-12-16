@@ -168,6 +168,7 @@ def ristournes_reglees(cursor, id_encaissement=None):
     lignes = {}
     for l in _lignes(cursor, """
         SELECT de.idencaissement, de.numeroquittance, de.montant_encaissement, q.primettc, q.idproduit,
+               (SELECT c.idcontrat FROM stdcontrat c WHERE c.idquittance = q.idquittance ORDER BY c.idcontrat LIMIT 1) AS idcontrat,
                (SELECT TRIM(COALESCE(cie.raisonsociale, '')) FROM stdcompagnie cie
                 WHERE cie.idcompagnie = COALESCE((SELECT c.idcompagnie FROM stdcontrat c WHERE c.idquittance = q.idquittance ORDER BY c.idcontrat LIMIT 1),
                                                  q.idaperiteur)) AS compagnie,
@@ -188,8 +189,9 @@ def ristournes_reglees(cursor, id_encaissement=None):
             "Banque": p["banque"], "Beneficiaire": p["beneficiaire"], "Motif": p["motif"], "Operateur": p["operateur"],
             "Montant": _nombre(-sum((l["montant_encaissement"] for l in ristournes), Decimal(0))),
             "Client": ristournes[0]["client"] if ristournes else "",
-            "Ristournes": [{"NumeroQuittance": l["numeroquittance"], "Police": l["police"], "IdProduit": l["idproduit"], "Compagnie": l["compagnie"] or "",
-                            "Montant": _nombre(-l["montant_encaissement"])}
+            # IdContrat : avenant de la ristourne, pour en tirer la facture
+            "Ristournes": [{"NumeroQuittance": l["numeroquittance"], "IdContrat": l["idcontrat"], "Police": l["police"], "IdProduit": l["idproduit"],
+                            "Compagnie": l["compagnie"] or "", "Montant": _nombre(-l["montant_encaissement"])}
                            for l in ristournes],
             "PrimesPayees": [{"NumeroQuittance": l["numeroquittance"], "Police": l["police"], "Montant": _nombre(l["montant_encaissement"])}
                              for l in payees],

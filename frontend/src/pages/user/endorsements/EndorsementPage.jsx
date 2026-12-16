@@ -1,7 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import {
-  ChevronLeft, ChevronRight, ClipboardList, Eye, FilePen, Layers, Loader2, Plus, Printer, RefreshCw, Search, Undo2, Wallet,
+  ChevronLeft, ChevronRight, ClipboardList, Eye, FilePen, FileText, Layers, Loader2, Plus, Printer, RefreshCw, Search, Undo2, Wallet,
 } from 'lucide-react';
 import { contractApi } from '../../../api/endpoints';
 import apiClient from '../../../api/apiClient';
@@ -12,7 +12,7 @@ import { useToast } from '../../../context/ToastContext';
 import { libelleAvenant } from '../../../utils/avenants';
 import { aLeDroit } from '../../../utils/droits';
 import { dateFr, messageErreurApi } from '../../../utils/financeUtils';
-import { estAvenantPolice, imprimerAvenantPolice } from '../../../utils/impressionsAvenants';
+import { estAvenantPolice, imprimerAvenantPolice, imprimerFactureAvenant } from '../../../utils/impressionsAvenants';
 
 /* =========================================================================
    Registre des avenants (serveur : production/registre_avenants.py). Un avenant est un contrat de la police : code de
@@ -301,6 +301,11 @@ export const EndorsementPage = () => {
                       {estAvenantPolice(l.Code) && (
                         <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => imprimer(l)} title="Avenant imprimé">
                           <Printer size={13} /> Avenant
+                        </button>
+                      )}{' '}
+                      {l.PrimeTtc < 0 && (
+                        <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => imprimerFactureAvenant(l.IdContrat)} title="Facture de la ristourne">
+                          <FileText size={13} /> Facture
                         </button>
                       )}
                     </td>

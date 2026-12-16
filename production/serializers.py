@@ -4950,9 +4950,10 @@ class EcheancierChequesSerializer(serializers.Serializer):
 
 
 class DecaissementChequeSerializer(serializers.Serializer):
-    """Chèque revenu impayé : motif et date du décaissement."""
+    """Annulation d'un chèque : motif, date, et suite (définitive, ou à réencaisser)."""
 
     motif = serializers.CharField(max_length=255)
+    definitif = serializers.BooleanField(required=False, default=False)
     date_decaissement = serializers.DateField(
         required=False, input_formats=["%Y-%m-%d", "%d-%m-%Y", "%d/%m/%Y"]
     )

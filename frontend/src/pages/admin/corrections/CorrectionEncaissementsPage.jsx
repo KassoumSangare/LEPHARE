@@ -10,7 +10,7 @@ import { dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
    CORRIGER UN ENCAISSEMENT (Administration > Corrections)
    Tout encaissement, quelle que soit sa date : la caisse ne propose que les saisies du jour. Recherche par n° de pièce, de
    chèque, de quittance, de police, client, émetteur ou montant (GET finance/encaissements/recherche/), puis la correction
-   de la caisse (components/cash/CorrectionEncaissement.jsx) : références, annuler et réaffecter, annuler un doublon.
+   de la caisse (components/cash/CorrectionEncaissement.jsx) : références, réaffecter, remplacer le règlement, annuler un doublon ou tout le chèque.
    ?q= : recherche lancée à l'arrivée ; ?piece=<id> : correction ouverte directement (centre des corrections).
    ========================================================================= */
 

@@ -9,7 +9,7 @@ import { cashApi, contractApi, asaciApi, transportApi, transportHorsGuceApi, rep
 import { dataStore } from '../../../api/dataStore';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { ListeDocumentsContrat, useDocumentsContrat } from './documentsContrat';
-import { imprimerAvenantPolice } from '../../../utils/impressionsAvenants';
+import { imprimerAvenantPolice, imprimerFactureAvenant } from '../../../utils/impressionsAvenants';
 import {
   ArrowLeft,
   Shield,
@@ -316,6 +316,15 @@ export const ContractDetailPage = () => {
             <Printer size={16} />
             <span>Quittance CIMA</span>
           </button>
+
+          {/* Avenant avec ristourne : sa facture, dès l'émission (demande du 2026-12-16) */}
+          {Number(contract.prime_totale) < 0 && !devisOreole && (
+            <button className="btn btn-secondary" onClick={() => imprimerFactureAvenant(id)} title="Facture de la ristourne"
+              style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <FileText size={16} />
+              <span>Facture</span>
+            </button>
+          )}
 
           {/* Suppression définitive, par habilitation : les règles et le motif sont dans la fenêtre */}
           {aLeDroit('contrats.delete') && (

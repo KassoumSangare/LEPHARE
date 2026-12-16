@@ -599,7 +599,7 @@ export const PARTIES_GUIDE = [
           'Saisissez la date, cochez les éléments à retirer et indiquez le motif.',
           'Lisez les montants, dont la ristourne, puis « Émettre l\'avenant ».',
         ],
-        retenir: 'La ristourne se règle ensuite à la caisse.',
+        retenir: 'Avec ristourne, « Facture » s\'imprime sur la fiche de l\'avenant. La ristourne se règle ensuite à la caisse.',
       },
       {
         cle: 'contrat-immatriculation',
@@ -623,7 +623,7 @@ export const PARTIES_GUIDE = [
         etapes: [
           'Sur la fiche, « Résilier ».',
           'Saisissez la date et le motif, puis lisez la ristourne calculée.',
-          "« Émettre l'avenant », puis imprimez-le.",
+          "« Émettre l'avenant », puis imprimez-le ; avec ristourne, « Facture » est en haut de sa fiche.",
         ],
         retenir: 'Une police résiliée ne se renouvelle plus. Déjà renouvelée : la résiliation porte sur la période ouverte, le renouvellement reste.',
       },
@@ -756,7 +756,7 @@ export const PARTIES_GUIDE = [
         lien: '/user/cash',
         etapes: [
           '« Corriger » sur votre encaissement du jour.',
-          'Choisissez ce qui est faux : la référence, le client ou le montant, ou une saisie en double.',
+          'Choisissez ce qui est faux : la référence, le client ou le montant, le moyen de paiement, une saisie en double, ou tout le chèque.',
           'Indiquez le motif, validez, puis réimprimez le reçu.',
         ],
       },
@@ -767,10 +767,12 @@ export const PARTIES_GUIDE = [
         ecran: 'Portefeuille des règlements',
         lien: '/user/cheques',
         etapes: [
-          '« Annuler » sur le chèque impayé ou sur le règlement, avec le motif et la date.',
+          '« Annuler » sur le chèque ou sur le règlement, avec le motif et la date.',
+          'Choisissez la suite : « À réencaisser », ou « Définitivement » si le chèque est rendu, perdu ou saisi par erreur.',
           'Les quittances réglées redeviennent à encaisser.',
           '« Réencaisser » ou « Réutiliser » quand le client régularise.',
         ],
+        retenir: 'Un chèque annulé définitivement ne règle plus rien. « Rétablir » défait une erreur.',
       },
       {
         cle: 'caisse-corriger-ancien',
@@ -803,7 +805,7 @@ export const PARTIES_GUIDE = [
         etapes: [
           '« Rembourser » : mode, montant et bénéficiaire.',
           '« Imputer » : la ristourne paie une autre prime du même client.',
-          '« Bon » imprime la pièce à faire signer.',
+          '« Bon » imprime la pièce à faire signer, « Facture » celle de la ristourne.',
         ],
       },
     ],
@@ -825,6 +827,7 @@ export const PARTIES_GUIDE = [
         etapes: [
           'Choisissez la compagnie, puis « Quittances à reverser ».',
           'Cochez les primes et générez le bordereau avec son courrier.',
+          'Règlement à l\'ordre du cabinet : reversement de prime. À l\'ordre de la compagnie, ou espèces : réclamation de commission.',
           'Au retour du bordereau cacheté, « Enregistrer la décharge ».',
         ],
         retenir: 'La prime est reversée entière : la commission n\'est jamais déduite.',
@@ -837,8 +840,10 @@ export const PARTIES_GUIDE = [
         lien: '/admin/remittances',
         etapes: [
           'Dans « Bordereaux », « Voir et imprimer ».',
-          'Saisissez le mode, la banque, le numéro et la date, puis « Enregistrer le paiement ».',
+          'Saisissez le mode, la banque, le numéro et la date lue sur le chèque, puis « Enregistrer le paiement ».',
+          'Une erreur ? « Corriger le paiement », avec le motif.',
         ],
+        retenir: 'La date saisie est celle imprimée au bas du bordereau.',
       },
       {
         cle: 'reversement-suivre',
@@ -862,7 +867,7 @@ export const PARTIES_GUIDE = [
           'Ouvrez le bordereau, puis « Annuler le bordereau ».',
           'Indiquez le motif : ses primes redeviennent à reverser.',
         ],
-        retenir: 'Si la commission est déjà réclamée, annulez d\'abord la réclamation.',
+        retenir: 'Si la commission a été réclamée sur un autre bordereau, annulez d\'abord cette réclamation.',
       },
       {
         cle: 'commission-suivre',

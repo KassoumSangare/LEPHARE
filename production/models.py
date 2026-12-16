@@ -3945,6 +3945,8 @@ class Cheque(models.Model):
         # Revenu impayé : ses encaissements ont été annulés (décaissement)
         IMPAYE = "IMPAYE", "Impayé"
         REENCAISSE = "REENCAISSE", "Réencaissé"
+        # Rendu au client, perdu, saisi par erreur : ses encaissements sont annulés, il ne règle plus rien
+        ANNULE = "ANNULE", "Annulé définitivement"
 
     statut = models.CharField(
         max_length=12,

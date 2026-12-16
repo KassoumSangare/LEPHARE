@@ -132,7 +132,7 @@ export const UserDashboard = () => {
       libelle: `${pluriel(t.Cheques.ADeposer, 'chèque', 'chèques')} à déposer d'ici un mois pour ${francs(t.Cheques.Montant)}${t.Cheques.Echus > 0 ? `, dont ${nombre(t.Cheques.Echus)} en retard` : ''}`,
     },
     t.Reversements?.Nombre > 0 && isDirectorOrAdmin && peut('reversements.view') && {
-      icone: Banknote, ton: 'info', vers: '/admin/remittances',
+      icone: Banknote, ton: 'info', vers: '/admin/remittances?nature=REVERSEMENT',
       libelle: `${francs(t.Reversements.Montant)} de primes encaissées à reverser à ${pluriel(t.Reversements.Compagnies, 'compagnie', 'compagnies')}`,
     },
     t.CommissionsAReclamer > 0 && isDirectorOrAdmin && peut('commissions.view') && {
@@ -427,7 +427,7 @@ export const UserDashboard = () => {
                   valeur={<Anime valeur={reversements.Montant} format={francs} />}
                   icone={Banknote}
                   couleur="blue"
-                  vers={isDirectorOrAdmin && peut('reversements.view') ? '/admin/remittances' : undefined}
+                  vers={isDirectorOrAdmin && peut('reversements.view') ? '/admin/remittances?nature=REVERSEMENT' : undefined}
                   aide="Primes encaissées pas encore reversées, prime entière (Code CIMA)"
                   lignes={[
                     `${pluriel(reversements.Nombre, 'encaissement', 'encaissements')}, ${pluriel(reversements.Compagnies, 'compagnie', 'compagnies')}`,

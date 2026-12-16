@@ -11,11 +11,14 @@ Ne se décaissent pas :
 - un chèque du portefeuille : il se décaisse par « Impayé », qui traite toutes les quittances du chèque ensemble ;
 - une contre-passation (annulation, contrepartie d'annulation, décaissement de prime mal affectée) : elle sort déjà de l'argent.
 Le montant réencaissé se lit sur les encaissements liés non annulés : un réencaissement annulé ne compte plus.
+Annulation définitive (demande du 2026-12-16) : même contre-passation, mais rien ne reste à réencaisser (fonds rendus, saisie en
+double). Elle se lit au motif de la pièce, écrit par le système (PREFIXE_DEFINITIF) ; une annulation en attente de réencaissement se
+clôt de la même façon.
 Un réencaissement décaissé à son tour est reporté sur son origine (décaissement ou chèque impayé, qui redevient impayé) : la somme n'est
 à réencaisser qu'une fois, depuis l'origine.
 
 Routes : GET caisse/reglements/ (règlements décaissables), POST caisse/reglements/<id>/decaissement/ (droit encaissements.cancel, motif),
-GET caisse/decaissements/ (historique et quittances à réencaisser). Réencaissement : enregistrementencaissement avec id_decaissement.
+GET caisse/decaissements/ (historique et quittances à réencaisser), POST caisse/decaissements/<id>/cloture/ (rien à réencaisser). Réencaissement : enregistrementencaissement avec id_decaissement.
 """
 
 import logging
@@ -34,6 +37,7 @@ logger = logging.getLogger(__name__)
 MODES_EXCLUS = ("ANL", "CPA", "DMA", "RER")
 MOTIF_MINIMUM = 5
 MAX_LIGNES = 300
+PREFIXE_DEFINITIF = "Annulation définitive : "
 # Référence du règlement : numéro du chèque, du virement ou de la traite, bordereau d'espèces, reçu de l'opérateur, compensation, transaction
 SQL_REFERENCE = """COALESCE(NULLIF(TRIM(e.numerocheque), ''), NULLIF(TRIM(e.numerobordereau), ''), NULLIF(TRIM(e.numerorecuoperateur), ''),
     NULLIF(TRIM(e.compte_compensation), ''), e.referencetransaction::text, '')"""
@@ -80,6 +84,14 @@ def refus_reverse(cursor, ids_encaissement, sujet="Ce règlement"):
     if cursor.fetchone()[0]:
         return f"{sujet} a réglé une prime déjà reversée à la compagnie : annulez d'abord le bordereau de reversement."
     return ""
+
+
+def rouvrir_cheque_origine(cursor, id_cheque):
+    """Chèque impayé dont le réencaissement vient d'être annulé : il redevient impayé s'il n'est plus entièrement réencaissé."""
+    cursor.execute("""UPDATE stdcheque c SET statut = 'IMPAYE' WHERE c.idcheque = %s AND c.statut = 'REENCAISSE'
+                        AND COALESCE((SELECT SUM(e.montantencaissement) FROM stdencaissement e WHERE e.idchequeimpaye = c.idcheque
+                                      AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0), 0) < COALESCE(c.montantimpaye, 0)""",
+                   [id_cheque])
 
 
 def _nombre(valeur):
@@ -213,8 +225,9 @@ def decaissements(parametres):
     with connection.cursor() as cursor:
         lignes = _lignes(cursor, """
             SELECT d.*, COALESCE((SELECT SUM(e.montantencaissement) FROM lephare_decaissement_reencaissement r JOIN stdencaissement e ON e.idencaissement = r.idencaissement
-                                  WHERE r.iddecaissement = d.iddecaissement AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0), 0) AS reencaisse
-            FROM lephare_decaissement d ORDER BY d.datedecaissement DESC, d.iddecaissement DESC LIMIT 500""")
+                                  WHERE r.iddecaissement = d.iddecaissement AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0), 0) AS reencaisse,
+                   LEFT(COALESCE(o.motifannulation, ''), LENGTH(%s)) = %s AS definitif
+            FROM lephare_decaissement d LEFT JOIN stdencaissement o ON o.idencaissement = d.idencaissement ORDER BY d.datedecaissement DESC, d.iddecaissement DESC LIMIT 500""", [PREFIXE_DEFINITIF, PREFIXE_DEFINITIF])
         details = {}
         if lignes:
             for q in _lignes(cursor, """
@@ -235,6 +248,8 @@ def decaissements(parametres):
             reste, code = 0.0, "REPORTE"
             libelle = (f"Reporté sur l'annulation n° {l['iddecaissementorigine']}" if l["iddecaissementorigine"]
                        else "Reporté sur le chèque annulé")
+        elif l["definitif"] and code != "REENCAISSE":
+            reste, code, libelle = 0.0, "DEFINITIF", "Annulé définitivement"
         if statut and statut != code:
             continue
         resultat.append({"IdDecaissement": l["iddecaissement"], "IdEncaissement": l["idencaissement"], "NumeroPiece": l["numeropiece"], "Mode": l["mode"],
@@ -246,7 +261,7 @@ def decaissements(parametres):
 
 
 # ------------------------------------------------------------------ écritures
-def decaisser(user, id_encaissement, motif, date_decaissement):
+def decaisser(user, id_encaissement, motif, date_decaissement, definitif=False):
     with transaction.atomic(), connection.cursor() as cursor:
         cursor.execute("SELECT idencaissement FROM stdencaissement WHERE idencaissement = %s FOR UPDATE", [id_encaissement])
         if not cursor.fetchone():
@@ -263,7 +278,7 @@ def decaisser(user, id_encaissement, motif, date_decaissement):
         origine = origine[0] if origine else None
         cursor.execute("SELECT idchequeimpaye FROM stdencaissement WHERE idencaissement = %s", [id_encaissement])
         cheque_origine = cursor.fetchone()[0]
-        cursor.execute("CALL sp_annulation_encaissement(%s, %s, %s, %s, %s, %s);", [id_encaissement, user.id, jour, f"Annulation : {motif}"[:255], 0, ""])
+        cursor.execute("CALL sp_annulation_encaissement(%s, %s, %s, %s, %s, %s);", [id_encaissement, user.id, jour, f"{PREFIXE_DEFINITIF if definitif else 'Annulation : '}{motif}"[:255], 0, ""])
         ligne = cursor.fetchone()
         if not ligne or not ligne[0]:
             raise ErreurDecaissement((ligne[1] if ligne and ligne[1] else "L'annulation n'a pas pu être enregistrée.").split("\n")[0])
@@ -277,22 +292,37 @@ def decaisser(user, id_encaissement, motif, date_decaissement):
         )
         id_decaissement = cursor.fetchone()[0]
         if cheque_origine:
-            # Le chèque impayé n'est plus entièrement réencaissé : il redevient impayé
-            cursor.execute("""UPDATE stdcheque c SET statut = 'IMPAYE' WHERE c.idcheque = %s AND c.statut = 'REENCAISSE'
-                                AND COALESCE((SELECT SUM(e.montantencaissement) FROM stdencaissement e WHERE e.idchequeimpaye = c.idcheque
-                                              AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0), 0) < COALESCE(c.montantimpaye, 0)""",
-                           [cheque_origine])
+            rouvrir_cheque_origine(cursor, cheque_origine)
     montant = f"{reglement['montant']:,.0f}".replace(",", " ")
     return {"IdDecaissement": id_decaissement, "IdEncaissementAnnulation": ligne[0], "Montant": _nombre(reglement["montant"]),
-            "Message": f"Règlement {reglement['mode'].lower()} de {montant} F annulé : ses quittances sont de nouveau à encaisser."}
+            "Message": f"Règlement {reglement['mode'].lower()} de {montant} F annulé{' définitivement' if definitif else ''} : "
+                       "ses quittances sont de nouveau à encaisser."}
+
+
+def clore(id_decaissement, motif):
+    """Règlement annulé qui ne sera pas réencaissé (fonds rendus, saisie en double) : l'annulation devient définitive."""
+    motif = " ".join(str(motif or "").split())
+    if len(motif) < MOTIF_MINIMUM:
+        raise ErreurDecaissement("Précisez le motif de l'annulation définitive (5 caractères au moins).")
+    with transaction.atomic(), connection.cursor() as cursor:
+        verrouiller_pour_reencaissement(cursor, id_decaissement)
+        cursor.execute("""UPDATE stdencaissement e SET motifannulation = LEFT(%s || ' ; ' || d.motif, 255)
+                          FROM lephare_decaissement d WHERE d.iddecaissement = %s AND e.idencaissement = d.idencaissement RETURNING d.numeropiece""",
+                       [f"{PREFIXE_DEFINITIF}{motif}", id_decaissement])
+        piece = cursor.fetchone()[0]
+    return {"IdDecaissement": id_decaissement, "Message": f"Pièce {piece} annulée définitivement : rien ne reste à réencaisser."}
 
 
 def verrouiller_pour_reencaissement(cursor, id_decaissement):
     """Décaissement à réencaisser (appelé par database.save_premium_collection) : verrouillé jusqu'à la fin de l'encaissement."""
-    cursor.execute("SELECT iddecaissement, montant FROM lephare_decaissement WHERE iddecaissement = %s FOR UPDATE", [id_decaissement])
+    cursor.execute("""SELECT d.iddecaissement, d.montant, LEFT(COALESCE(e.motifannulation, ''), LENGTH(%s)) = %s
+                      FROM lephare_decaissement d LEFT JOIN stdencaissement e ON e.idencaissement = d.idencaissement
+                      WHERE d.iddecaissement = %s FOR UPDATE OF d""", [PREFIXE_DEFINITIF, PREFIXE_DEFINITIF, id_decaissement])
     ligne = cursor.fetchone()
     if not ligne:
         raise ErreurDecaissement("Annulation introuvable.")
+    if ligne[2]:
+        raise ErreurDecaissement("Ce règlement est annulé définitivement : encaissez ses quittances à la caisse, comme un nouveau règlement.")
     cursor.execute("""SELECT COALESCE(SUM(e.montantencaissement), 0) FROM lephare_decaissement_reencaissement r JOIN stdencaissement e ON e.idencaissement = r.idencaissement
                       WHERE r.iddecaissement = %s AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0""", [id_decaissement])
     if cursor.fetchone()[0] >= ligne[1]:
@@ -333,4 +363,12 @@ def vue_decaissements(request):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def vue_decaissement(request, id_encaissement):
-    return _reponse(decaisser, request.user, id_encaissement, request.data.get("motif"), request.data.get("date_decaissement"), code=status.HTTP_201_CREATED)
+    return _reponse(decaisser, request.user, id_encaissement, request.data.get("motif"), request.data.get("date_decaissement"),
+                    request.data.get("definitif") in (True, 1, "1", "true", "True"), code=status.HTTP_201_CREATED)
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_cloture(request, id_decaissement):
+    return _reponse(clore, id_decaissement, request.data.get("motif"))

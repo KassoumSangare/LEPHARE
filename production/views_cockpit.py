@@ -311,7 +311,7 @@ def _cheques(cursor, jour):
 
 
 def _reversements():
-    """Primes encaissées à reverser aux compagnies : mêmes lignes que l'écran des reversements, toutes compagnies."""
+    """Primes encaissées par le cabinet, à reverser aux compagnies : lignes « Reversement de prime » de l'écran des reversements."""
     a_reverser = views_finance.encaissements_a_reverser()
     plus_ancien = min((l["DateEncaissement"] for l in a_reverser if l["DateEncaissement"]), default=None)
     return {

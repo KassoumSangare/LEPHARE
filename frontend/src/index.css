@@ -5404,6 +5404,19 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   transition: border-color 0.15s ease, background 0.15s ease; animation: mouvement-fondu 0.2s ease-out both; }
 .correction-proposition .correction-muet { grid-column: 1; }
 .correction-proposition > span:last-child { grid-column: 2; grid-row: 1 / span 2; align-self: center; font-weight: 700; }
+/* Bonnes quittances choisies, chacune avec son montant ; pièces d'un chèque annulé en entier */
+.correction-choisies, .correction-pieces { display: flex; flex-direction: column; gap: 0.35rem; margin: 0; padding: 0; list-style: none; }
+.correction-choisie { display: grid; grid-template-columns: minmax(0, 1fr) minmax(9rem, 12rem) auto; gap: 0.2rem 0.75rem; align-items: center; padding: 0.5rem 0.75rem;
+  border-radius: var(--radius-md); border: 1px solid color-mix(in srgb, var(--accent-emerald) 45%, transparent); font-size: 0.84rem; animation: mouvement-fondu 0.2s ease-out both; }
+.correction-choisie.en-erreur { border-color: var(--accent-rose); }
+.correction-choisie > div:first-child { display: flex; flex-direction: column; min-width: 0; }
+.correction-choisie .erreur { grid-column: 1 / -1; color: var(--accent-rose); font-size: 0.78rem; font-weight: 600; }
+.correction-retirer { border: 0; background: transparent; color: var(--text-muted); cursor: pointer; padding: 0.3rem; border-radius: 6px; display: inline-flex; }
+.correction-retirer:hover { color: var(--accent-rose); background: color-mix(in srgb, var(--accent-rose) 10%, transparent); }
+.correction-pieces > li { display: grid; grid-template-columns: auto minmax(0, 1fr) auto; gap: 0.75rem; padding: 0.4rem 0.75rem; border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle); font-size: 0.84rem; animation: mouvement-fondu 0.2s ease-out both; }
+.correction-pieces > li > strong:last-child { white-space: nowrap; }
+@media (max-width: 560px) { .correction-choisie { grid-template-columns: minmax(0, 1fr) auto; } .correction-choisie > .champ-montant { grid-column: 1 / -1; grid-row: 2; } }
 .correction-proposition:hover, .correction-proposition.choisie { border-color: var(--accent-emerald); background: color-mix(in srgb, var(--accent-emerald) 8%, transparent); }
 .correction-avant-apres { display: flex; align-items: center; gap: 0.8rem; flex-wrap: wrap; font-size: 0.85rem; }
 .correction-avant-apres > div { display: flex; flex-direction: column; gap: 0.1rem; padding: 0.55rem 0.8rem; border-radius: var(--radius-md); border: 1px solid var(--border-subtle); flex: 1 1 200px; }
@@ -5427,6 +5440,8 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 .cheque-reutilise.compact { padding: 0.55rem 0.75rem; font-size: 0.8rem; gap: 0.55rem; margin: -0.2rem 0 0.6rem; align-items: flex-start; }
 .cheque-reutilise.compact > svg { margin-top: 0.1rem; }
 .cheque-reutilise .depasse { color: var(--accent-rose); font-weight: 600; }
+.cheque-reutilise.sans-valeur { background: color-mix(in srgb, var(--accent-rose) 8%, var(--bg-surface)); border-color: color-mix(in srgb, var(--accent-rose) 40%, transparent); }
+.cheque-reutilise.sans-valeur > svg { color: var(--accent-rose); }
 @media (max-width: 640px) { .cheque-reutilise { flex-wrap: wrap; } }
 /* Saisies du jour de la caisse */
 .caisse-du-jour summary { cursor: pointer; display: flex; align-items: center; gap: 0.5rem; font-weight: 800; color: var(--text-primary); }
@@ -5434,7 +5449,7 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   padding: 0.55rem 0.2rem; border-bottom: 1px solid var(--border-subtle); font-size: 0.84rem; animation: mouvement-fondu 0.2s ease-out both; }
 @media (max-width: 760px) { .caisse-du-jour-ligne { grid-template-columns: 1fr auto; } .caisse-du-jour-ligne > :nth-child(2), .caisse-du-jour-ligne > :nth-child(3) { grid-column: 1 / -1; } }
 @media (prefers-reduced-motion: reduce) {
-  .correction-volet, .correction-proposition, .correction-resultat, .caisse-du-jour-ligne { animation: none; }
+  .correction-volet, .correction-proposition, .correction-resultat, .correction-choisie, .correction-pieces > li, .caisse-du-jour-ligne { animation: none; }
   .correction-carte:hover:not(:disabled) { transform: none; }
 }
 
@@ -5560,6 +5575,7 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 .guichet-puce:hover, .guichet-puce.choisie { border-color: var(--accent-emerald); color: var(--text-primary); background: color-mix(in srgb, var(--accent-emerald) 8%, transparent); }
 .guichet-info-cheque, .guichet-couverture { display: flex; align-items: center; gap: 0.4rem; margin: -0.3rem 0 0.7rem; font-size: 0.82rem; color: var(--text-secondary); }
 .guichet-info-cheque.annule { color: var(--primary-500); font-weight: 600; }
+.guichet-info-cheque.sans-valeur { color: var(--accent-rose); font-weight: 600; }
 .guichet-couverture { font-weight: 600; color: var(--accent-emerald); }
 .guichet-couverture.insuffisant { color: var(--accent-rose); }
 .guichet-ordre { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; max-width: 520px; }

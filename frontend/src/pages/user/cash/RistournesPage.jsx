@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import { Link, useSearchParams } from 'react-router-dom';
-import { ArrowLeftRight, Ban, Banknote, Loader2, Printer, Undo2 } from 'lucide-react';
+import { ArrowLeftRight, Ban, Banknote, FileText, Loader2, Printer, Undo2 } from 'lucide-react';
 import { cashApi, settingsApi } from '../../../api/endpoints';
 import { ChoixBanque } from '../../../components/cash/BanqueModal';
 import { AmountInput } from '../../../components/common/AmountInput';
@@ -14,6 +14,7 @@ import { saisirTexte } from '../../../utils/dialogue';
 import { aLeDroit } from '../../../utils/droits';
 import { estDuProduit, valeursDistinctes } from '../../../utils/filtresAffaires';
 import { dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
+import { imprimerFactureAvenant } from '../../../utils/impressionsAvenants';
 import { nomCabinet } from '../../../utils/parametrage';
 
 /* =========================================================================
@@ -64,6 +65,12 @@ const imprimerBon = (p) => {
     <div class="signatures"><div>Le caissier</div><div>${imputation ? 'Le client' : 'Le bénéficiaire'}</div></div></body></html>`);
   fenetre.document.close();
 };
+
+// Facture de l'avenant qui porte la ristourne, avant comme après son règlement (demande du 2026-12-16)
+const BoutonFacture = ({ idContrat, numero }) => (idContrat && aLeDroit('contrats.view') ? (
+  <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => imprimerFactureAvenant(idContrat)}
+    title={`Facture de la ristourne ${numero}`}><FileText size={13} /> Facture</button>
+) : null);
 
 const Resume = ({ ristourne: r }) => (
   <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '0.6rem', padding: '0.75rem 0.9rem',
@@ -352,7 +359,7 @@ const RistournesPage = () => {
               <table className="data-table" style={{ fontSize: '0.82rem' }}>
                 <thead>
                   <tr><th>Émise le</th><th>Client</th><th>Quittance / police</th><th>Compagnie / branche</th><th>Avenant</th>
-                    <th style={DROITE}>Ristourne</th><th style={DROITE}>Déjà réglé</th><th style={DROITE}>Reste à régler</th>{peutRegler && <th aria-label="Actions" />}</tr>
+                    <th style={DROITE}>Ristourne</th><th style={DROITE}>Déjà réglé</th><th style={DROITE}>Reste à régler</th><th aria-label="Actions" /></tr>
                 </thead>
                 <tbody>
                   {aRegler.map((r) => (
@@ -365,16 +372,15 @@ const RistournesPage = () => {
                       <td style={DROITE}>{fcfa(r.Ristourne)} F</td>
                       <td style={DROITE}>{r.DejaRegle ? `${fcfa(r.DejaRegle)} F` : '-'}</td>
                       <td style={{ ...DROITE, fontWeight: 700 }}>{fcfa(r.Reste)} F</td>
-                      {peutRegler && (
-                        <td style={{ whiteSpace: 'nowrap' }}>
-                          <button type="button" className="btn btn-primary" style={PETIT} onClick={() => setRemboursement(r)}><Banknote size={13} /> Rembourser</button>{' '}
-                          {donnees.Imputation && <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => setImputation(r)}><ArrowLeftRight size={13} /> Imputer</button>}
-                        </td>
-                      )}
+                      <td style={{ whiteSpace: 'nowrap' }}>
+                        {peutRegler && <button type="button" className="btn btn-primary" style={PETIT} onClick={() => setRemboursement(r)}><Banknote size={13} /> Rembourser</button>}{' '}
+                        {peutRegler && donnees.Imputation && <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => setImputation(r)}><ArrowLeftRight size={13} /> Imputer</button>}{' '}
+                        <BoutonFacture idContrat={r.IdContrat} numero={r.NumeroQuittance} />
+                      </td>
                     </tr>
                   ))}
                   {!aRegler.length && (
-                    <tr><td colSpan={peutRegler ? 9 : 8} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
+                    <tr><td colSpan={9} style={{ textAlign: 'center', color: 'var(--text-muted)', padding: '1.5rem' }}>
                       {chargement ? 'Chargement…' : (donnees.ARegler.length ? 'Aucune ristourne pour ces critères.' : 'Aucune ristourne à régler.')}
                     </td></tr>
                   )}
@@ -410,6 +416,7 @@ const RistournesPage = () => {
                     <td style={{ ...DROITE, fontWeight: 700 }}>{fcfa(p.Montant)} F</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => imprimerBon(p)} title="Bon à faire signer"><Printer size={13} /> Bon</button>{' '}
+                      {p.Ristournes.map((q) => <React.Fragment key={q.NumeroQuittance}><BoutonFacture idContrat={q.IdContrat} numero={q.NumeroQuittance} />{' '}</React.Fragment>)}
                       {peutAnnuler && p.Annulable && <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => annuler(p)}><Ban size={13} /> Annuler</button>}
                     </td>
                   </tr>

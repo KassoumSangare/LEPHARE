@@ -11,7 +11,7 @@ from django.contrib.contenttypes.models import ContentType
 from dateutil.relativedelta import relativedelta
 from django.db import connection, transaction
 from django.db.utils import DatabaseError
-from django.db.models import F, Prefetch, Q
+from django.db.models import F, Prefetch, Q, Sum
 from django.db.models.expressions import RawSQL
 from django.http import FileResponse, Http404
 from django.http.response import JsonResponse
@@ -103,7 +103,10 @@ from .database import (
     save_plate_number,
     decaisser_cheque_impaye,
     enregistrer_echeancier_cheques,
+    date_emission_cheque,
+    dernier_usage_cheque,
     montant_utilise_cheque,
+    retablir_cheque,
     STATUTS_CHEQUE_ANNULE,
     save_premium_collection,
     save_premium_collection_cancellation,
@@ -117,6 +120,7 @@ from .database import (
     save_quotation_voyage,
     unarchive_quote,
 )
+from autorisations.journal import completer_audit
 from .auteurs_saisie import signer_devis
 from .ayants_droit_minene import ayants_droit_police
 from .decaissements import SQL_REVERSE
@@ -6342,6 +6346,22 @@ class CheckChequeStatusView(APIView):
             "solde_disponible": cheque.solde_disponible,
             "annule": cheque.statut in STATUTS_CHEQUE_ANNULE,
         }
+        # Bénéficiaire déjà enregistré pour ce chèque (?sauf= : pièce en cours de correction) : repris et verrouillé à l'écran
+        sauf = str(request.query_params.get("sauf") or "")
+        usage = dernier_usage_cheque(cheque.id_cheque, sauf=sauf if sauf.isdigit() else None)
+        resultat["ordre"] = usage["ordre"] if usage else None
+        if sauf.isdigit():
+            # La pièce en cours de correction rend d'abord son montant à ce chèque
+            rendu = cheque.operations.filter(id_encaissement=int(sauf)).aggregate(total=Sum("montant_operation"))["total"]
+            resultat["solde_disponible"] = min(cheque.montant_initial, cheque.solde_disponible + (rendu or 0))
+        # Date d'émission déjà enregistrée : reprise, et verrouillée tant qu'une pièce en cours la porte
+        emission = date_emission_cheque(cheque.id_cheque, sauf=sauf if sauf.isdigit() else None)
+        resultat["date_cheque"] = emission["date"] if emission else None
+        resultat["date_cheque_fixe"] = bool(emission and emission["en_cours"])
+        # Annulé définitivement : il ne règle plus rien (database.refus_cheque_annule)
+        resultat["annule_definitif"] = cheque.statut == Cheque.Statut.ANNULE
+        if resultat["annule_definitif"]:
+            resultat.update({"date_annulation": cheque.date_decaissement, "motif_annulation": cheque.motif_decaissement or ""})
         if resultat["annule"]:
             utilise = montant_utilise_cheque(cheque)
             resultat.update({
@@ -6502,8 +6522,24 @@ class ChequeEcheancierView(APIView):
         )
 
 
+class ChequeRetablissementView(APIView):
+    """Chèque annulé définitivement par erreur. POST /api/cheques/<id>/retablissement/ {motif}"""
+
+    authentication_classes = [KnoxOrDemoTokenAuthentication, BasicAuthentication]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def post(self, request, id_cheque):
+        try:
+            resultat = retablir_cheque(id_cheque, request.data.get("motif"))
+        except DRFValidationError as e:
+            return Response({"erreur": _message_erreur(e)}, status=status.HTTP_400_BAD_REQUEST)
+        completer_audit(request, objet_type="cheque", objet_id=id_cheque, description=resultat["message"])
+        return Response(resultat)
+
+
 class ChequeDecaissementView(APIView):
-    """Chèque revenu impayé : annule ses encaissements. POST /api/cheques/<id>/decaissement/"""
+    """Annule un chèque et ses encaissements, à réencaisser ou définitivement. POST /api/cheques/<id>/decaissement/
+    {motif, date_decaissement, definitif}"""
 
     authentication_classes = [KnoxOrDemoTokenAuthentication, BasicAuthentication]
     permission_classes = [permissions.IsAuthenticated]
@@ -6518,7 +6554,9 @@ class ChequeDecaissementView(APIView):
                 id_cheque,
                 donnees["motif"],
                 donnees.get("date_decaissement") or timezone.localdate(),
+                definitif=donnees["definitif"],
             )
+            completer_audit(request, objet_type="cheque", objet_id=id_cheque, description=f"Chèque n° {resultat['numero']} : {resultat['message']}")
         except DRFValidationError as e:
             return Response({"erreur": _message_erreur(e)}, status=status.HTTP_400_BAD_REQUEST)
         except ServiceError as e:

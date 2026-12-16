@@ -77,7 +77,7 @@ def _convention_json(c):
 
 
 def _a_reverser_par_compagnie():
-    """Primes encaissées à reverser : lignes de l'écran des reversements (toutes compagnies), par compagnie."""
+    """Primes encaissées par le cabinet, à reverser : lignes « Reversement de prime » de l'écran des reversements, par compagnie."""
     par_compagnie = {}
     for l in views_finance.encaissements_a_reverser():
         r = par_compagnie.setdefault(l["IdCompagnie"], {"Nombre": 0, "Montant": 0.0, "PlusAncien": None})

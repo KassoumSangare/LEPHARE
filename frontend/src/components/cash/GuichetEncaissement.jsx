@@ -1,6 +1,6 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, ArrowLeft, ArrowRight, Banknote, CalendarClock, Check, CheckCircle2, Landmark, Lock, PackageCheck, Phone,
+  AlertTriangle, ArrowLeft, ArrowRight, Ban, Banknote, CalendarClock, Check, CheckCircle2, Landmark, Lock, PackageCheck, Phone,
   Printer, RotateCcw, ScrollText, Search, ShieldCheck, Smartphone, UserRound, Wallet,
 } from 'lucide-react';
 import { Link } from 'react-router-dom';
@@ -23,7 +23,8 @@ import { champsReglementApi, disponibleCheque, modesGuichet, natureMode, regleme
    2. Quittances : celles du client, cochées une à une, montant de chacune (acompte possible, jamais au-delà du reste dû) ;
       un package Oreole Santé ou MINENE se règle seul : une, deux ou ses trois polices (demande du 2026-12-11) ;
    3. Règlement : aucun mode choisi d'avance ; seuls les modes qui font entrer une prime ; numéro obligatoire pour un
-      chèque, un virement ou une traite ; « À l'ordre de » à choisir ; chèques déjà remis par le client proposés ;
+      chèque, un virement ou une traite ; « À l'ordre de » à choisir ; chèques déjà remis par le client proposés ; date
+      d'émission du chèque obligatoire à l'ordre de la compagnie, elle figure au bas de son bordereau (2026-12-16) ;
    4. Vérification : récapitulatif en clair, alertes (acompte, quittance déjà réglée aujourd'hui), validation au montant.
    Le serveur garde ses contrôles (production/database.py save_premium_collection) : l'écran les rend visibles avant.
    ========================================================================= */
@@ -316,7 +317,6 @@ export const GuichetEncaissement = ({
   // Package Oreole Santé, ou polices MINENE de plusieurs compagnies : toujours à l'ordre du cabinet (le serveur le refuse sinon)
   const ordreImpose = packageChoisi && (!packageChoisi.minene || compagniesChoisies.length > 1) ? 'CABINET' : '';
   const avecOrdre = nature.bancaire && !nature.especes;
-  const ordre = ordreImpose || reglement.ordre;
 
   useEffect(() => {
     if (etape !== 3 || !groupeChoisi?.idClient) { if (etape === 1) setChequesClient([]); return undefined; }
@@ -328,11 +328,19 @@ export const GuichetEncaissement = ({
   }, [etape, groupeChoisi?.idClient]);
 
   const chequeConnu = useChequeConnu({
-    actif: nature.cheque, idBanque: reglement.idBanque, numero: reglement.numero,
+    actif: nature.cheque, idBanque: reglement.idBanque, numero: reglement.numero, dateCheque: reglement.dateCheque,
     onMontantInitial: (montant) => changer('montantInitialCheque', montant),
     onNumero: (numero) => changer('numero', numero),
+    onDateCheque: (date) => changer('dateCheque', date),
   });
   const chequeAnnule = Boolean(chequeConnu?.existe && chequeConnu.annule);
+  // Annulé définitivement : il ne règle plus rien. Date d'émission déjà portée par une autre pièce : reprise et verrouillée
+  const chequeSansValeur = Boolean(nature.cheque && chequeConnu?.existe && chequeConnu.annule_definitif);
+  const dateChequeFixe = Boolean(nature.cheque && chequeConnu?.existe && chequeConnu.date_cheque_fixe);
+  // Un chèque n'a qu'un bénéficiaire : l'ordre de son premier usage est repris et verrouillé
+  const ordreCheque = (nature.cheque && chequeConnu?.existe && chequeConnu.ordre) || '';
+  const ordreVerrouille = Boolean(ordreImpose || ordreCheque);
+  const ordre = ordreImpose || ordreCheque || reglement.ordre;
   const disponible = nature.cheque ? disponibleCheque(chequeConnu, reglement.montantInitialCheque) : null;
   const montantChequeVerrouille = Boolean(chequeConnu?.existe && !chequeConnu.montant_modifiable);
   const chequeDuClient = chequesClient.find((c) => String(c.IdBanque) === String(reglement.idBanque) && c.Numero === reglement.numero.trim());
@@ -367,7 +375,8 @@ export const GuichetEncaissement = ({
       if (!reglement.idBanque || String(reglement.idBanque) === '1') e.push('Choisissez la banque.');
       if (!reglement.numero.trim()) e.push(`Saisissez le ${nature.libelleNumero.toLowerCase()}.`);
     }
-    if (nature.cheque) {
+    if (chequeSansValeur) e.push('Ce chèque est annulé définitivement : choisissez un autre règlement.');
+    else if (nature.cheque) {
       if (!(Number(reglement.montantInitialCheque) > 0) && !chequeConnu?.existe) e.push('Saisissez le montant du chèque.');
       else if (disponible !== null && total > disponible + 0.001) {
         e.push(`Le chèque ne couvre pas le total : ${fcfa(Math.max(0, disponible))} F disponibles pour ${fcfa(total)} F à encaisser.`);
@@ -375,7 +384,13 @@ export const GuichetEncaissement = ({
       if (!reglement.dateReceptionCheque) e.push('Saisissez la date de réception du chèque.');
       else if (reglement.dateReceptionCheque > aujourdhui()) e.push('La date de réception du chèque ne peut pas dépasser aujourd\'hui.');
     }
+    if (ordreImpose && ordreCheque && ordreCheque !== ordreImpose) {
+      e.push(`Ce chèque est à l'ordre de la compagnie : ces polices se règlent à l'ordre de ${nomCabinet()}.`);
+    }
     if (avecOrdre && !ordre) e.push('Indiquez à l\'ordre de qui est le règlement.');
+    if (nature.cheque && !chequeSansValeur && ordre === 'COMPAGNIE' && !reglement.dateCheque) {
+      e.push('Saisissez la date d\'émission du chèque : elle figure sur le bordereau remis à la compagnie.');
+    }
     if (avecOrdre && ordre === 'COMPAGNIE' && compagniesChoisies.length > 1) {
       e.push('À l\'ordre d\'une compagnie, le règlement ne couvre que ses quittances : décochez celles des autres compagnies.');
     }
@@ -740,13 +755,15 @@ export const GuichetEncaissement = ({
               )}
 
               {nature.cheque && chequeConnu?.existe && (
-                <div className={`guichet-info-cheque${chequeAnnule ? ' annule' : ''}`}>
-                  {chequeAnnule
+                <div className={`guichet-info-cheque${chequeAnnule ? ' annule' : ''}${chequeSansValeur ? ' sans-valeur' : ''}`} role={chequeSansValeur ? 'alert' : undefined}>
+                  {chequeSansValeur
+                    ? <><Ban size={14} aria-hidden="true" /> Chèque annulé définitivement{chequeConnu.date_annulation ? ` le ${dateFr(chequeConnu.date_annulation)}` : ''}{chequeConnu.motif_annulation ? ` (« ${chequeConnu.motif_annulation} »)` : ''} : choisissez un autre règlement.</>
+                    : chequeAnnule
                     ? <><RotateCcw size={14} aria-hidden="true" /> Chèque annulé{chequeConnu.date_annulation ? ` le ${dateFr(chequeConnu.date_annulation)}` : ''}{chequeConnu.motif_annulation ? ` (« ${chequeConnu.motif_annulation} »)` : ''} : remis en service par cet encaissement.</>
                     : <><ScrollText size={14} aria-hidden="true" /> Chèque déjà enregistré : {fcfa(chequeConnu.solde_disponible)} F disponibles sur {fcfa(chequeConnu.montant_initial)} F.</>}
                 </div>
               )}
-              {nature.cheque && disponible !== null && (disponible > 0 || chequeConnu?.existe) && (
+              {nature.cheque && !chequeSansValeur && disponible !== null && (disponible > 0 || chequeConnu?.existe) && (
                 <div className={`guichet-couverture${total > disponible + 0.001 ? ' insuffisant' : ''}`}>
                   {total > disponible + 0.001
                     ? `Le chèque ne couvre pas le total : ${fcfa(disponible)} F disponibles pour ${fcfa(total)} F à encaisser.`
@@ -760,7 +777,9 @@ export const GuichetEncaissement = ({
                 <div className="responsive-form-row">
                   <div className="form-group">
                     <label className="form-label" htmlFor="guichet-date-cheque">Date d'émission du chèque</label>
-                    <input id="guichet-date-cheque" type="date" className="form-control" value={reglement.dateCheque || ''} onChange={(e) => changer('dateCheque', e.target.value)} />
+                    <input id="guichet-date-cheque" type="date" className="form-control" required={ordre === 'COMPAGNIE'} value={reglement.dateCheque || ''}
+                      readOnly={dateChequeFixe} title={dateChequeFixe ? 'Date enregistrée au premier usage de ce chèque' : undefined}
+                      onChange={(e) => changer('dateCheque', e.target.value)} />
                   </div>
                   <div className="form-group">
                     <label className="form-label" htmlFor="guichet-reception">Date de réception du chèque</label>
@@ -775,13 +794,15 @@ export const GuichetEncaissement = ({
                   <span className="form-label" id="guichet-ordre-libelle">À l'ordre de</span>
                   <div className="guichet-ordre" role="radiogroup" aria-labelledby="guichet-ordre-libelle">
                     <button type="button" role="radio" aria-checked={ordre === 'CABINET'} className={ordre === 'CABINET' ? 'choisi' : ''}
-                      disabled={Boolean(ordreImpose)} onClick={() => changer('ordre', 'CABINET')}>
-                      {ordreImpose && <Lock size={13} aria-hidden="true" />} {nomCabinet()}
+                      disabled={ordreVerrouille} onClick={() => changer('ordre', 'CABINET')}
+                      title={ordreCheque ? 'Ordre enregistré au premier usage de ce chèque' : undefined}>
+                      {ordreVerrouille && ordre === 'CABINET' && <Lock size={13} aria-hidden="true" />} {nomCabinet()}
                     </button>
                     <button type="button" role="radio" aria-checked={ordre === 'COMPAGNIE'} className={ordre === 'COMPAGNIE' ? 'choisi' : ''}
-                      disabled={Boolean(ordreImpose) || compagniesChoisies.length !== 1} onClick={() => changer('ordre', 'COMPAGNIE')}
-                      title={compagniesChoisies.length > 1 ? 'Les quittances choisies relèvent de plusieurs compagnies' : undefined}>
-                      Compagnie
+                      disabled={ordreVerrouille || compagniesChoisies.length !== 1} onClick={() => changer('ordre', 'COMPAGNIE')}
+                      title={compagniesChoisies.length > 1 ? 'Les quittances choisies relèvent de plusieurs compagnies'
+                        : (ordreCheque ? 'Ordre enregistré au premier usage de ce chèque' : undefined)}>
+                      {ordreVerrouille && ordre === 'COMPAGNIE' && <Lock size={13} aria-hidden="true" />} Compagnie
                     </button>
                   </div>
                 </div>

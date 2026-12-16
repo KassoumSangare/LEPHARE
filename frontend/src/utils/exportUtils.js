@@ -987,6 +987,8 @@ const estAvenantIncorporation = (quote) => {
   return code === 'INC' || (code === 'MOD' && estDevisSante(quote));
 };
 const titreDevis = (numero) => `DEVIS N° ${numero || ''}`.trim();
+// Contrat repris d'URANUS : pas de numéro de facture enregistré, le titre reste seul
+const titreFacture = (numero) => (String(numero || '').trim() ? `FACTURE DE PRIME N° ${String(numero).trim()}` : 'FACTURE DE PRIME');
 // Avenant de retrait, de résiliation ou de changement d'immatriculation : ses conditions particulières en portent le titre
 // (modèle NSIA « Avenant de RESILIATION », 2026-12-15)
 const TITRES_AVENANT = { RES: 'Avenant de RESILIATION', RET: 'Avenant de RETRAIT', CHI: 'Avenant de CHANGEMENT D’IMMATRICULATION' };
@@ -2707,7 +2709,7 @@ export const buildFacturePrimeDommages = (p) => {
   <div class="fp">
     <img class="fp-filigrane" src="${e(logoCabinetPied())}" alt="" />
     <img class="fp-logo" src="${e(logoCabinetEntete())}" alt="${e(nomCabinet())}" />
-    <div class="fp-titre">FACTURE DE PRIME N° ${e(c.NumeroFacture || '')}</div>
+    <div class="fp-titre">${e(titreFacture(c.NumeroFacture))}</div>
     <div class="fp-objet">${objet}</div>
     <table class="fp-table">
       <colgroup><col style="width:18%"/><col style="width:22%"/><col style="width:17%"/><col style="width:9%"/><col style="width:17%"/><col style="width:17%"/></colgroup>
@@ -2782,9 +2784,9 @@ export const printDocumentDevisDommages = async (idDevis, idDocument) => {
 };
 
 /** Pièce de production d'un contrat Dommages : 'facture' ou identifiant d'un document de la catégorie. */
-export const printPieceDommages = async (idContrat, piece = 'facture') => {
+export const printPieceDommages = async (idContrat, piece = 'facture', { fenetre: ouverte = null } = {}) => {
   if (!idContrat) return;
-  const fenetre = ouvrirApercuImpression();
+  const fenetre = ouverte || ouvrirApercuImpression();
   if (fenetre) fenetre.document.write('<p style="font-family:Arial;padding:20px;">Préparation du document…</p>');
   try {
     const p = await dommagesApi.documentsContrat(idContrat);
@@ -2973,7 +2975,7 @@ export const buildFacturePrime = (q, {
   <div class="fp">
     <img class="fp-filigrane" src="${e(logoCabinetPied())}" alt="" />
     <img class="fp-logo" src="${e(logoCabinetEntete())}" alt="${e(nomCabinet())}" />
-    <div class="fp-titre">${contrat ? `FACTURE DE PRIME N° ${e(q.NumeroFacture || '')}` : e(titreDevis(q.NumeroDevis))}</div>
+    <div class="fp-titre">${e(contrat ? titreFacture(q.NumeroFacture) : titreDevis(q.NumeroDevis))}</div>
     <div class="fp-objet">${e(objet)}</div>
     <table class="fp-table">
       ${contrat
@@ -3026,10 +3028,10 @@ const collegesFacture = async (q) => {
 };
 
 /** Facture de prime d'un contrat, ou facture proforma d'un devis, au modèle OREOLE (toutes branches sauf MRP). */
-export const printFacturePrime = async (quote) => {
+export const printFacturePrime = async (quote, { fenetre: ouverte = null } = {}) => {
   if (!quote) return;
   const contrat = estImpressionContrat(quote);
-  const fenetre = ouvrirApercuImpression();
+  const fenetre = ouverte || ouvrirApercuImpression();
   if (fenetre) fenetre.document.write('<p style="font-family:Arial;padding:20px;">Préparation de la facture…</p>');
   try {
     // Quittance du contrat ou du devis, quelle que soit la branche
@@ -4068,6 +4070,8 @@ const buildSimpleFacture = (quote) => {
   const isVoyage = branche.includes('voyag');
   const numero = quote.numero_police_compagnie || quote.numerodevis;
   const ayantsDroit = quote.raw?.ayants_droit || quote.details?.ayantsDroit || [];
+  // Avenant avec ristourne : somme rendue au client, aucune prime à payer (demande du 2026-12-16)
+  const ristourne = Number(quote.prime_totale) < 0;
 
   return `
     ${printDocHeader(quote, estImpressionContrat(quote) ? `FACTURE N° ${numero}` : titreDevis(quote.numerodevis))}
@@ -4107,15 +4111,15 @@ const buildSimpleFacture = (quote) => {
       <tr><td class="label">Prime Nette</td><td>${money(quote.prime_nette)}</td></tr>
       <tr><td class="label">Accessoire</td><td>${money(quote.accessoires ?? quote.accessoire)}</td></tr>
       <tr><td class="label">Taxe d'enregistrement</td><td>${money(quote.taxes ?? quote.taxe)}</td></tr>
-      <tr class="ligne-total"><td class="label">PRIME TOTALE A PAYER</td><td><strong>${money(quote.prime_totale)}</strong></td></tr>
+      <tr class="ligne-total"><td class="label">${ristourne ? 'RISTOURNE EN VOTRE FAVEUR' : 'PRIME TOTALE A PAYER'}</td><td><strong>${money(ristourne ? -quote.prime_totale : quote.prime_totale)}</strong></td></tr>
     </table>
 
-    <div class="mention-cima">
+    ${ristourne ? '' : `<div class="mention-cima">
       Conformément à l'Article 13 du Code des Assurances CIMA, la prime doit être payée intégralement et d'avance.
       À défaut de paiement dans les délais réglementaires (60 jours pour les risques autres que Maladie, Automobile
       et Transport de Marchandises), la garantie peut être suspendue puis le contrat résilié de plein droit.
       Tout chèque impayé entraîne la nullité du paiement et un délai de régularisation de 8 jours.
-    </div>
+    </div>`}
 
     <div class="bloc-signature-simple">
       <div>Fait à ${echapperHtml(villeSignature())}, le <strong>${formatFrDate(estAvenantIncorporation(quote) ? quote.raw?.dateeffet : (quote.raw?.dateemission || quote.date_emission || new Date()))}</strong>.</div>
@@ -4363,13 +4367,13 @@ const openPrintWindow = (title, bodyHtml, targetWindow = null) => {
  * Facture proforma d'un devis ou facture de prime d'un contrat : modèle OREOLE pour toutes les branches
  * (printFacturePrime, FACTURE-OREOLE.pdf du 2026-12-03) ; la Multirisque Professionnelle garde son gabarit.
  */
-export const printQuoteFacture = (quote) => {
-  if (!quote) return;
+export const printQuoteFacture = (quote, { fenetre = null } = {}) => {
+  if (!quote) return undefined;
   if (estDevisMrp(quote)) {
-    openPrintWindow(`${estImpressionContrat(quote) ? 'Facture' : 'Devis'} ${quote.numerodevis || ''}`.trim(), buildSimpleFacture(quote));
-    return;
+    openPrintWindow(`${estImpressionContrat(quote) ? 'Facture' : 'Devis'} ${quote.numerodevis || ''}`.trim(), buildSimpleFacture(quote), fenetre);
+    return undefined;
   }
-  printFacturePrime(quote);
+  return printFacturePrime(quote, { fenetre });
 };
 
 /**
@@ -4404,10 +4408,9 @@ const contratCommeDevis = (contract) => {
 };
 
 // Facture de prime d'un contrat : même gabarit que le registre des devis (titre « FACTURE DE PRIME »)
-export const printContratFacture = (contract) => {
-  if (!contract) return;
-  printQuoteFacture(contratCommeDevis(contract));
-};
+export const printContratFacture = (contract, { fenetre = null } = {}) => (
+  contract ? printQuoteFacture(contratCommeDevis(contract), { fenetre }) : undefined
+);
 
 // Conditions Particulières d'un contrat : même gabarit que le registre des devis
 export const printContratConditionsParticulieres = async (contract, { fenetre = null } = {}) => {

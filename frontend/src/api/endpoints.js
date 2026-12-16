@@ -2088,7 +2088,7 @@ export const cashApi = {
   getDetailsEncaissement: async (idencaissement) =>
     extractData(await apiClient.get(`/listedetailencaissement/${idencaissement}`)),
   // Correction d'un encaissement saisi par erreur (production/corrections_encaissement.py) : pièces du jour, fiche, références,
-  // annulation (doublon) ou annulation et réaffectation ; motif aussi en en-tête X-Motif pour le journal
+  // annulation de la pièce { cas: ANNULATION | REAFFECTATION | REMPLACEMENT | CHEQUE } ; motif aussi en en-tête X-Motif pour le journal
   encaissementsDuJour: async (tous = false) => (await apiClient.get('/caisse/encaissements/du-jour/', { params: tous ? { tous: 1 } : undefined })).data,
   ficheCorrection: async (id) => (await apiClient.get(`/caisse/encaissements/${id}/correction/`)).data,
   corrigerReferences: async (id, donnees) => (await apiClient.post(`/caisse/encaissements/${id}/correction/references/`, donnees, {
@@ -2127,14 +2127,25 @@ export const cashApi = {
   enregistrerEcheancier: (data) => apiClient.post('/cheques/echeancier/', data),
   // DELETE /api/cheques/:id/ : chèque à déposer retiré de l'échéancier
   supprimerCheque: (id) => apiClient.delete(`/cheques/${id}/`),
-  // POST /api/cheques/:id/decaissement/ : chèque impayé, ses encaissements sont annulés
-  decaisserCheque: (id, data) => apiClient.post(`/cheques/${id}/decaissement/`, data),
+  // POST /api/cheques/:id/decaissement/ { motif, date_decaissement, definitif } : encaissements du chèque annulés, à réencaisser
+  // ou définitivement (le chèque ne sert plus)
+  decaisserCheque: (id, data) => apiClient.post(`/cheques/${id}/decaissement/`, data, {
+    headers: { 'X-Motif': encodeURIComponent(data.motif) }, motifEnvoye: true,
+  }),
+  // POST /api/cheques/:id/retablissement/ : annulation définitive faite par erreur
+  retablirCheque: async (id, motif) => (await apiClient.post(`/cheques/${id}/retablissement/`, { motif }, {
+    headers: { 'X-Motif': encodeURIComponent(motif) }, motifEnvoye: true,
+  })).data,
   // Tout autre règlement : liste des règlements décaissables, décaissement (motif envoyé une fois), historique et quittances à réencaisser
   getReglementsDecaissables: async (params) => (await apiClient.get('/caisse/reglements/', { params })).data,
   decaisserReglement: (id, data) => apiClient.post(`/caisse/reglements/${id}/decaissement/`, data, {
     headers: { 'X-Motif': encodeURIComponent(data.motif) }, motifEnvoye: true,
   }),
   getDecaissements: async (params) => (await apiClient.get('/caisse/decaissements/', { params })).data,
+  // Règlement annulé qui ne sera pas réencaissé : son annulation devient définitive
+  cloreDecaissement: async (id, motif) => (await apiClient.post(`/caisse/decaissements/${id}/cloture/`, { motif }, {
+    headers: { 'X-Motif': encodeURIComponent(motif) }, motifEnvoye: true,
+  })).data,
   // Ristournes (quittances négatives des avenants de retrait et de résiliation) : à régler, réglées, modes de remboursement
   getRistournes: async () => (await apiClient.get('/caisse/ristournes/')).data,
   // Primes du même client encore à payer, sur lesquelles imputer la ristourne
@@ -2302,6 +2313,10 @@ export const financeApi = {
   // POST { IdCompagnie, DateBordereau, Numero, Lignes: [IdDetailEncaissement], Paiement: { IdMode, IdBanque, NumeroCheque, DatePaiement } }
   emettreBordereaux: async (payload) => (await apiClient.post('/finance/bordereaux/', payload)).data,
   dechargeBordereau: async (idReversement, dateDecharge) => (await apiClient.post(`/finance/bordereaux/${idReversement}/decharge/`, { DateDecharge: dateDecharge })).data,
+  // Paiement du cabinet saisi par erreur (date, banque, n° ou mode) : { IdMode, IdBanque, NumeroCheque, DatePaiement, Motif }
+  corrigerPaiementBordereau: async (idReversement, payload) => (await apiClient.post(`/finance/bordereaux/${idReversement}/paiement/`, payload, {
+    headers: { 'X-Motif': encodeURIComponent(payload.Motif) }, motifEnvoye: true,
+  })).data,
   // Droit « Annuler un reversement », motif obligatoire : motif saisi dans l'écran, envoyé d'emblée (en-tête X-Motif de la garde)
   annulerBordereau: async (idReversement, motif) => (await apiClient.post(`/finance/bordereaux/${idReversement}/annuler/`, { Motif: motif }, {
     headers: { 'X-Motif': encodeURIComponent(motif) }, motifEnvoye: true,

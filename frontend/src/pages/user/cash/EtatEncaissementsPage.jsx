@@ -13,12 +13,14 @@ import { imprimerRecapitulatifEncaissements } from '../../../utils/impressionsFi
 import { filtresRemplis, libelleCompagnie as nomDeLaCompagnie, libelleProduits } from '../../../utils/filtresAffaires';
 
 // État récapitulatif des encaissements : montant, mode, référence et statut de chaque quittance
-// encaissée, par compagnie (GET /api/finance/encaissements/). Statut : à reverser, reversé
-// (partiellement ou en entier) à la compagnie, annulé, chèque impayé, repris d'URANUS. Un
+// encaissée, par compagnie (GET /api/finance/encaissements/). Statut : à l'ordre du cabinet, à reverser puis reversé
+// (partiellement ou en entier) à la compagnie ; à l'ordre de la compagnie, commission à réclamer puis transmis ;
+// annulé, chèque impayé, repris d'URANUS. Un
 // décaissement (prime mal affectée) est compté en négatif et déduit du reste à reverser de sa quittance.
-const COULEURS = { A_REVERSER: 'amber', PARTIEL: 'amber', REVERSE: 'emerald', ANNULE: 'rose', IMPAYE: 'rose', DECAISSEMENT: 'rose', DEDUIT: 'slate', REPRIS: 'slate', SANS_REVERSEMENT: 'slate' };
+const COULEURS = { A_REVERSER: 'amber', PARTIEL: 'amber', REVERSE: 'emerald', A_RECLAMER: 'purple', TRANSMIS: 'emerald', ANNULE: 'rose', IMPAYE: 'rose', DECAISSEMENT: 'rose', DEDUIT: 'slate', REPRIS: 'slate', SANS_REVERSEMENT: 'slate' };
 const STATUTS = [
   ['A_REVERSER', 'À reverser'], ['PARTIEL', 'Partiellement reversé'], ['REVERSE', 'Reversé à la compagnie'],
+  ['A_RECLAMER', 'Commission à réclamer'], ['TRANSMIS', 'Transmis à la compagnie'],
   ['DECAISSEMENT', 'Décaissement'], ['DEDUIT', 'Couvert par un décaissement'],
   ['ANNULE', 'Annulé'], ['IMPAYE', 'Chèque impayé'], ['REPRIS', 'Importé'], ['SANS_REVERSEMENT', 'Sans reversement, Oreole Santé'],
 ];
@@ -84,7 +86,8 @@ export const EtatEncaissementsPage = () => {
   const etatAffiche = etat && filtre ? {
     ...etat,
     Lignes: lignesVisibles,
-    Total: { Nombre: valides.length, Montant: somme(valides, 'Montant'), Reverse: somme(valides, 'MontantReverse'), ResteAReverser: somme(valides, 'ResteAReverser') },
+    Total: { Nombre: valides.length, Montant: somme(valides, 'Montant'), Reverse: somme(valides, 'MontantReverse'), ResteAReverser: somme(valides, 'ResteAReverser'),
+      DirectATransmettre: somme(valides, 'DirectATransmettre') },
     ParMode: Object.values(valides.reduce((acc, l) => {
       const g = acc[l.Mode || '-'] || { Libelle: l.Mode || '-', Nombre: 0, Montant: 0, Reverse: 0 };
       g.Nombre += 1; g.Montant += l.Montant; g.Reverse += l.MontantReverse;
@@ -168,8 +171,9 @@ export const EtatEncaissementsPage = () => {
         <>
           <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 200px), 1fr))', gap: '0.75rem' }}>
             <Carte libelle="Montant encaissé net" valeur={`${fcfa(etat.Total.Montant)} F`} detail={`${etat.Total.Nombre} ligne(s), décaissements déduits, hors annulés et impayés`} />
-            <Carte libelle="Reversé aux compagnies" valeur={`${fcfa(etat.Total.Reverse)} F`} couleur="var(--accent-emerald)" />
+            <Carte libelle="Reversé ou transmis aux compagnies" valeur={`${fcfa(etat.Total.Reverse)} F`} couleur="var(--accent-emerald)" />
             <Carte libelle="Reste à reverser" valeur={`${fcfa(etat.Total.ResteAReverser)} F`} couleur="var(--accent-amber)" detail={`Encaissements depuis le ${dateFr(etat.DebutReversements)}`} />
+            <Carte libelle="Réglé à la compagnie, à transmettre" valeur={`${fcfa(etat.Total.DirectATransmettre)} F`} couleur="var(--accent-purple)" detail="Commission à réclamer" />
             {(etat.ParStatut || []).filter((s) => ['DECAISSEMENT', 'ANNULE', 'IMPAYE'].includes(s.Statut)).map((s) => (
               <Carte key={s.Statut} libelle={s.Libelle} valeur={`${fcfa(s.Montant)} F`} couleur="var(--accent-rose)" detail={`${s.Nombre} ligne(s)`} />
             ))}

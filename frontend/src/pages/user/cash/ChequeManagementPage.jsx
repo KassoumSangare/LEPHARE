@@ -20,6 +20,8 @@ import {
 } from '../../../components/cash/ChampsReglement';
 import { ChoixBanque } from '../../../components/cash/BanqueModal';
 import { HistoriqueDecaissements, ReglementsDecaissables } from '../../../components/cash/DecaissementsReglements';
+import { SuiteAnnulation } from '../../../components/cash/SuiteAnnulation';
+import { aLeDroit } from '../../../utils/droits';
 
 const fcfa = (v) => `${Math.round(Number(v) || 0).toLocaleString('fr-FR')} F`;
 // Nom comparé sans majuscules, accents ni espaces en trop
@@ -40,6 +42,7 @@ const STATUTS = [
   { code: 'ENCAISSE', libelle: 'Encaissé', couleur: 'emerald' },
   { code: 'IMPAYE', libelle: 'Annulé', couleur: 'rose' },
   { code: 'REENCAISSE', libelle: 'Réencaissé', couleur: 'amber' },
+  { code: 'ANNULE', libelle: 'Annulé définitivement', couleur: 'slate' },
 ];
 const statut = (code) => STATUTS.find((s) => s.code === code) || STATUTS[1];
 
@@ -67,6 +70,8 @@ const ligneVide = (banque = '') => ({ numero: '', montant: 0, date: '', banque }
 
 // Portefeuille des chèques (stdcheque) : chèques reçus en caisse et chèques remis d'avance par
 // un client avec un échéancier de dépôt ; suivi des chèques annulés (annulation puis réencaissement ; « Annuler » à la place de « Impayé » depuis le 2026-11-11).
+// Annulation à réencaisser ou définitive (demande du 2026-12-16 : « annuler complètement un chèque, pas forcément réutiliser ce chèque ») :
+// rendu, perdu ou saisi par erreur, le chèque ne sert plus ; « Rétablir » défait une annulation définitive faite par erreur.
 export const ChequeManagementPage = () => {
   const { success, error: toastError } = useToast();
   const [cheques, setCheques] = useState([]);
@@ -239,7 +244,12 @@ export const ChequeManagementPage = () => {
   // ---------------------------------------------------------------------------------------------
   // Chèque annulé (revenu impayé, rejeté…) : annulation (motif), puis réencaissement (références)
   // ---------------------------------------------------------------------------------------------
-  const [decaissement, setDecaissement] = useState(null); // { cheque, motif, date }
+  const [decaissement, setDecaissement] = useState(null); // { cheque, motif, date, suite: '' | REENCAISSER | DEFINITIF }
+  const [retablissement, setRetablissement] = useState(null); // { cheque, motif }
+  const peutAnnuler = aLeDroit('encaissements.cancel');
+  // Chèque encaissé dont une pièce est encore en cours ; sinon il ne s'annule que définitivement (rien à réencaisser)
+  const aDesPieces = (cheque) => cheque.statut === 'ENCAISSE' && Number(cheque.operations_actives) > 0;
+  const ouvrirAnnulation = (cheque) => setDecaissement({ cheque, motif: '', date: aujourdhui(), suite: aDesPieces(cheque) ? '' : 'DEFINITIF' });
 
   const enregistrerDecaissement = async (e) => {
     e.preventDefault();
@@ -249,12 +259,29 @@ export const ChequeManagementPage = () => {
       const res = await cashApi.decaisserCheque(decaissement.cheque.id, {
         motif: decaissement.motif.trim(),
         date_decaissement: decaissement.date,
+        definitif: decaissement.suite === 'DEFINITIF',
       });
       success(res.data?.message || 'Chèque annulé.');
       setDecaissement(null);
       chargerCheques();
     } catch (err) {
       toastError(messageErreur(err, "L'annulation n'a pas pu être enregistrée."));
+    } finally {
+      setEnvoi(false);
+    }
+  };
+
+  const enregistrerRetablissement = async (e) => {
+    e.preventDefault();
+    if (envoi) return;
+    setEnvoi(true);
+    try {
+      const res = await cashApi.retablirCheque(retablissement.cheque.id, retablissement.motif.trim());
+      success(res.message || 'Chèque rétabli.');
+      setRetablissement(null);
+      chargerCheques();
+    } catch (err) {
+      toastError(messageErreur(err, "Le chèque n'a pas pu être rétabli."));
     } finally {
       setEnvoi(false);
     }
@@ -365,7 +392,10 @@ export const ChequeManagementPage = () => {
           {row.statut === 'IMPAYE' && (
             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Réencaissé : {fcfa(row.montant_reencaisse)} / {fcfa(row.montant_impaye)}</span>
           )}
-          {row.statut !== 'IMPAYE' && row.statut !== 'REENCAISSE' && row.date_decaissement && (
+          {row.statut === 'ANNULE' && row.date_decaissement && (
+            <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }} title={row.observation || row.motif_decaissement || undefined}>Le {formatDate(row.date_decaissement)}</span>
+          )}
+          {!['IMPAYE', 'REENCAISSE', 'ANNULE'].includes(row.statut) && row.date_decaissement && (
             <span style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }} title={row.observation || undefined}>
               Annulé le {formatDate(row.date_decaissement)} puis réutilisé
             </span>
@@ -383,9 +413,9 @@ export const ChequeManagementPage = () => {
               <Search size={13} /> Utilisation
             </Link>
           )}
-          {/* Seulement si une pièce en cours a été réglée par ce chèque : sinon le serveur refuse l'annulation ; prime déjà
-              reversée à la compagnie : bouton grisé tant que le bordereau n'est pas annulé (Reversements aux compagnies) */}
-          {row.statut === 'ENCAISSE' && Number(row.operations_actives) > 0 && (
+          {/* Prime déjà reversée à la compagnie : bouton grisé tant que le bordereau n'est pas annulé (Reversements aux
+              compagnies). Plus aucune pièce en cours : seule l'annulation définitive a un sens */}
+          {peutAnnuler && row.statut === 'ENCAISSE' && (
             <button
               type="button"
               className="btn btn-secondary"
@@ -393,8 +423,8 @@ export const ChequeManagementPage = () => {
               disabled={row.deja_reverse}
               title={row.deja_reverse
                 ? `Déjà reversé à la compagnie${row.bordereaux_reversement ? ` (bordereau N° ${row.bordereaux_reversement})` : ''} : annulez d'abord le bordereau dans Reversements aux compagnies`
-                : 'Annuler le chèque (revenu impayé, rejeté, erreur…) : ses encaissements sont contre-passés'}
-              onClick={() => setDecaissement({ cheque: row, motif: '', date: aujourdhui() })}
+                : 'Annuler le chèque, à réencaisser ou définitivement'}
+              onClick={() => ouvrirAnnulation(row)}
             >
               <Ban size={13} /> Annuler
             </button>
@@ -419,6 +449,28 @@ export const ChequeManagementPage = () => {
               onClick={() => navigate(`/user/cash?cheque=${row.id}`)}
             >
               <Repeat size={13} /> Réutiliser
+            </button>
+          )}
+          {peutAnnuler && (row.statut === 'IMPAYE' || row.statut === 'REENCAISSE') && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: '0.3rem 0.55rem', fontSize: '0.75rem', color: 'var(--accent-rose)' }}
+              title="Chèque rendu, perdu ou saisi par erreur : il ne servira plus"
+              onClick={() => ouvrirAnnulation(row)}
+            >
+              <Ban size={13} /> Annuler définitivement
+            </button>
+          )}
+          {peutAnnuler && row.statut === 'ANNULE' && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              style={{ padding: '0.3rem 0.55rem', fontSize: '0.75rem' }}
+              title="Annulation définitive faite par erreur : le chèque peut de nouveau être réencaissé ou réutilisé"
+              onClick={() => setRetablissement({ cheque: row, motif: '' })}
+            >
+              <RotateCcw size={13} /> Rétablir
             </button>
           )}
           {row.statut === 'A_DEPOSER' && Number(row.nombre_operations) === 0 && (
@@ -625,16 +677,22 @@ export const ChequeManagementPage = () => {
       </Modal>
 
       {/* Annulation d'un chèque */}
-      <Modal isOpen={Boolean(decaissement)} onClose={() => setDecaissement(null)} title="Annulation d'un chèque">
+      <Modal isOpen={Boolean(decaissement)} onClose={() => setDecaissement(null)}
+        title={decaissement && !aDesPieces(decaissement.cheque) ? "Annulation définitive d'un chèque" : "Annulation d'un chèque"}>
         {decaissement && (
           <form onSubmit={enregistrerDecaissement}>
             <div style={{ display: 'flex', gap: '0.6rem', padding: '0.85rem', borderRadius: 'var(--radius-md)', background: 'rgba(239, 68, 68, 0.08)', border: '1px solid rgba(239, 68, 68, 0.25)', marginBottom: '1rem', fontSize: '0.85rem' }}>
               <AlertTriangle size={18} color="var(--accent-rose)" style={{ flexShrink: 0 }} />
               <div>
                 Chèque <strong>{decaissement.cheque.numero_cheque}</strong> ({decaissement.cheque.nom_banque}) de {fcfa(decaissement.cheque.montant)}.
-                {' '}Les encaissements qu'il a réglés ({decaissement.cheque.quittances_reglees || '-'}) seront annulés : les quittances redeviennent à encaisser.
+                {' '}{aDesPieces(decaissement.cheque)
+                  ? `Les encaissements qu'il a réglés (${decaissement.cheque.quittances_reglees || '-'}) seront annulés : les quittances redeviennent à encaisser.`
+                  : 'Il ne pourra plus être réencaissé ni réutilisé.'}
               </div>
             </div>
+            {aDesPieces(decaissement.cheque) && (
+              <SuiteAnnulation cheque valeur={decaissement.suite} onChange={(suite) => setDecaissement((prev) => ({ ...prev, suite }))} />
+            )}
             <div className="form-group">
               <label className="form-label">Motif de l'annulation (* requis)</label>
               <textarea
@@ -642,21 +700,43 @@ export const ChequeManagementPage = () => {
                 required
                 rows={3}
                 maxLength={255}
-                placeholder="Ex. : rejet pour provision insuffisante, avis de la banque du …"
+                placeholder={decaissement.suite === 'DEFINITIF' ? 'Ex. : chèque rendu au client, chèque saisi par erreur' : 'Ex. : rejet pour provision insuffisante, avis de la banque du …'}
                 value={decaissement.motif}
                 onChange={(e) => setDecaissement((prev) => ({ ...prev, motif: e.target.value }))}
               />
             </div>
             <div className="form-group">
               <label className="form-label">Date de l'annulation</label>
-              <input type="date" className="form-control" required value={decaissement.date}
+              <input type="date" className="form-control" required max={aujourdhui()} value={decaissement.date}
                 onChange={(e) => setDecaissement((prev) => ({ ...prev, date: e.target.value }))} />
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1rem' }}>
               <button type="button" className="btn btn-secondary" onClick={() => setDecaissement(null)}>Fermer</button>
-              <button type="submit" className="btn btn-primary" disabled={envoi} style={{ background: '#dc2626', borderColor: '#dc2626' }}>
-                {envoi ? 'Enregistrement…' : 'Annuler le chèque'}
+              <button type="submit" className="btn btn-primary" disabled={envoi || !decaissement.suite} style={{ background: '#dc2626', borderColor: '#dc2626' }}>
+                {envoi ? 'Enregistrement…' : decaissement.suite === 'DEFINITIF' ? 'Annuler définitivement' : 'Annuler le chèque'}
               </button>
+            </div>
+          </form>
+        )}
+      </Modal>
+
+      {/* Annulation définitive faite par erreur */}
+      <Modal isOpen={Boolean(retablissement)} onClose={() => setRetablissement(null)} title="Rétablir un chèque annulé définitivement">
+        {retablissement && (
+          <form onSubmit={enregistrerRetablissement}>
+            <div style={{ padding: '0.85rem', borderRadius: 'var(--radius-md)', background: 'var(--surface-sunken)', border: '1px solid var(--border-subtle)', marginBottom: '1rem', fontSize: '0.85rem' }}>
+              Chèque <strong>{retablissement.cheque.numero_cheque}</strong> ({retablissement.cheque.nom_banque}) de {fcfa(retablissement.cheque.montant)}
+              {retablissement.cheque.motif_decaissement ? `, annulé : « ${retablissement.cheque.motif_decaissement} »` : ''}.
+              {' '}Ses pièces restent annulées ; il pourra de nouveau être réencaissé ou réutilisé.
+            </div>
+            <div className="form-group">
+              <label className="form-label" htmlFor="retablir-motif">Motif du rétablissement (* requis)</label>
+              <textarea id="retablir-motif" className="form-control" required rows={3} minLength={5} maxLength={255} value={retablissement.motif}
+                onChange={(e) => setRetablissement((prev) => ({ ...prev, motif: e.target.value }))} />
+            </div>
+            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1rem' }}>
+              <button type="button" className="btn btn-secondary" onClick={() => setRetablissement(null)}>Fermer</button>
+              <button type="submit" className="btn btn-primary" disabled={envoi || retablissement.motif.trim().length < 5}>{envoi ? 'Enregistrement…' : 'Rétablir le chèque'}</button>
             </div>
           </form>
         )}

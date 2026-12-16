@@ -1,9 +1,11 @@
 import React, { useEffect, useMemo, useState } from 'react';
+import { useSearchParams } from 'react-router-dom';
 import {
-  Building2, CalendarCheck, CheckCircle2, FileSpreadsheet, FileText, Loader2, Mail, Pencil, RefreshCw, Search, Send, ShieldCheck,
+  AlertTriangle, Building2, CalendarCheck, CheckCircle2, FileSpreadsheet, FileText, Loader2, Mail, Pencil, RefreshCw, Search, Send, ShieldCheck,
   Table2, Wallet, X, XCircle,
 } from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
+import { CorrectionEncaissement } from '../../../components/cash/CorrectionEncaissement';
 import { ChampCompagnie, ChampProduit, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
 import { StatusBadge } from '../../../components/common/StatusBadge';
@@ -25,6 +27,8 @@ import { nomCabinet } from '../../../utils/parametrage';
 //   porte un ou plusieurs clients ;
 // - chaque bordereau a son courrier de règlement de prime ; la date de décharge (cachet de la compagnie) se saisit
 //   au retour ;
+// - date au bas du bordereau : celle que porte le chèque ou le virement, jamais supposée (demande du 2026-12-16 : « vérifie
+//   sur le bordereau la date lue au bas du bordereau ») ; une date douteuse est signalée et se corrige sur place ;
 // - tableau de reversement (COMMI-MOIS) par compagnie : à l'écran et en Excel, une feuille par état.
 // Paiement d'un bordereau de reversement par le cabinet : chèque, virement (demande du 2026-10-21) ou espèces (demande du
 // 2026-11-23), dans cet ordre ; banque du cabinet pour un chèque ou un virement seulement
@@ -58,22 +62,47 @@ const PoliceDeduite = ({ ligne }) => (
 );
 
 const abregeMode = (modes, idMode) => String(modes.find((m) => String(m.idmodeencaissement) === String(idMode))?.abregereglement || '').trim().toUpperCase();
-// Paiement complet : espèces, ou chèque / virement avec la banque du cabinet, et n° pour un chèque (le serveur fait le même
-// contrôle)
-const paiementComplet = (modes, p) => {
+// Date imprimée au bas du bordereau : celle du chèque ou du virement
+const LIBELLES_DATE = { CHQ: 'Date du chèque', VIR: 'Date du virement' };
+// Ce qui manque au paiement : banque du cabinet, n° d'un chèque, date (le serveur fait le même contrôle)
+const manquesPaiement = (modes, p) => {
   const abrege = abregeMode(modes, p.IdMode);
-  if (abrege === 'ESP') return true;
-  return MODES_AVEC_BANQUE.includes(abrege) && Boolean(p.IdBanque) && (abrege !== 'CHQ' || Boolean(String(p.NumeroCheque || '').trim()));
+  const libelleDate = (LIBELLES_DATE[abrege] || 'Date du paiement').toLowerCase();
+  return [
+    !MODES_PAIEMENT_CABINET.includes(abrege) && 'mode de paiement',
+    MODES_AVEC_BANQUE.includes(abrege) && !p.IdBanque && 'banque du cabinet',
+    abrege === 'CHQ' && !String(p.NumeroCheque || '').trim() && 'n° du chèque',
+    !p.DatePaiement && libelleDate,
+    p.DatePaiement > aujourdhui() && `${libelleDate}, au plus tard aujourd'hui`,
+  ].filter(Boolean);
 };
+const paiementComplet = (modes, p) => manquesPaiement(modes, p).length === 0;
+
+// Date du chèque imprimée au bas du bordereau à vérifier, avec sa correction
+const DateAVerifier = ({ texte, onCorriger, libelle = 'Corriger' }) => (texte ? (
+  <span style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', flexWrap: 'wrap', fontSize: '0.76rem', fontWeight: 600, color: 'var(--accent-amber, #d97706)' }}>
+    <AlertTriangle size={13} aria-hidden="true" /> {texte}
+    {onCorriger && (
+      <button type="button" onClick={onCorriger}
+        style={{ background: 'none', border: 'none', padding: 0, cursor: 'pointer', font: 'inherit', color: 'var(--primary-400, #60a5fa)', textDecoration: 'underline' }}>
+        {libelle}
+      </button>
+    )}
+  </span>
+) : null);
 
 const PaiementCabinet = ({ modes, banques, valeur, onChange }) => {
   const mode = modes.find((m) => String(m.idmodeencaissement) === String(valeur.IdMode));
   const abrege = String(mode?.abregereglement || '').trim().toUpperCase();
   const champ = (cle) => (e) => onChange({ ...valeur, [cle]: e.target.value });
-  // Espèces : ni banque ni numéro, ceux d'un chèque ou d'un virement saisis avant sont effacés
+  // Espèces : ni banque ni numéro, ceux d'un chèque ou d'un virement saisis avant sont effacés, et la date est celle du jour ;
+  // chèque ou virement : sa date se lit dessus, elle n'est pas proposée
   const changerMode = (e) => {
     const especes = abregeMode(modes, e.target.value) === 'ESP';
-    onChange({ ...valeur, IdMode: e.target.value, ...(especes ? { IdBanque: '', NumeroCheque: '' } : {}) });
+    onChange({
+      ...valeur, IdMode: e.target.value,
+      ...(especes ? { IdBanque: '', NumeroCheque: '', DatePaiement: aujourdhui() } : { DatePaiement: abrege === 'ESP' ? '' : valeur.DatePaiement }),
+    });
   };
   // Chèque proposé d'office
   useEffect(() => {
@@ -107,30 +136,42 @@ const PaiementCabinet = ({ modes, banques, valeur, onChange }) => {
       )}
       {valeur.IdMode && (
         <div className="form-group" style={{ margin: 0 }}>
-          <label className="form-label" htmlFor="pc-date">Date du paiement</label>
-          <input id="pc-date" type="date" className="form-control" value={valeur.DatePaiement} onChange={champ('DatePaiement')} />
+          <label className="form-label" htmlFor="pc-date">{LIBELLES_DATE[abrege] || 'Date du paiement'}</label>
+          <input id="pc-date" type="date" className="form-control" required max={aujourdhui()} value={valeur.DatePaiement} onChange={champ('DatePaiement')} />
         </div>
       )}
     </div>
   );
 };
 
-const paiementVide = () => ({ IdMode: '', IdBanque: '', NumeroCheque: '', DatePaiement: aujourdhui() });
+const paiementVide = () => ({ IdMode: '', IdBanque: '', NumeroCheque: '', DatePaiement: '' });
 
 const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
   const { success, error: toastError, warning } = useToast();
   const [decharge, setDecharge] = useState('');
   const [paiement, setPaiement] = useState(paiementVide());
   const [envoi, setEnvoi] = useState(false);
+  // Correction du paiement du cabinet : null, ou { valeurs, motif } ; règlement du client à corriger (bordereau direct)
+  const [correction, setCorrection] = useState(null);
+  const [reglementACorriger, setReglementACorriger] = useState(null);
   useEffect(() => {
     setDecharge(bordereau?.DateDecharge || '');
     setPaiement(paiementVide());
+    setCorrection(null);
   }, [bordereau]);
   if (!bordereau) return null;
   const b = bordereau;
   const aPayer = !b.Direct && !b.Valide;
   // Annulation : droit « Annuler un reversement » ; refusée par le serveur tant que la commission est réclamée ou payée
   const peutAnnuler = aLeDroit('reversements.cancel');
+  const peutCorriger = Boolean(b.PaiementSaisi) && aLeDroit('reversements.validate');
+  const ouvrirCorrection = () => setCorrection({
+    motif: '',
+    valeurs: {
+      IdMode: String(b.PaiementSaisi.IdMode || ''), IdBanque: Number(b.PaiementSaisi.IdBanque) > 1 ? String(b.PaiementSaisi.IdBanque) : '',
+      NumeroCheque: b.PaiementSaisi.NumeroCheque, DatePaiement: b.PaiementSaisi.DatePaiement || '',
+    },
+  });
 
   const action = async (fn, message) => {
     setEnvoi(true);
@@ -150,6 +191,11 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
     });
     return financeApi.bordereau(b.IdReversement);
   }, `Paiement du bordereau N° ${b.Numero} enregistré.`);
+  const corrigerPaiement = () => action(async () => {
+    const resultat = await financeApi.corrigerPaiementBordereau(b.IdReversement, { ...correction.valeurs, Motif: correction.motif.trim() });
+    if (resultat.Avertissement) warning(resultat.Avertissement);
+    return resultat;
+  }, `Paiement du bordereau N° ${b.Numero || b.NumeroReversement} corrigé.`);
   const enregistrerDecharge = () => action(() => financeApi.dechargeBordereau(b.IdReversement, decharge || null), 'Date de décharge enregistrée.');
   const annuler = async () => {
     const quittances = `${b.NombreQuittances} quittance${b.NombreQuittances > 1 ? 's' : ''}`;
@@ -176,7 +222,13 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
         <span>Montant à reverser : <strong>{fcfa(b.MontantAReverser)} F</strong></span>
         <span>Quittances : <strong>{b.Lignes.length}</strong></span>
         <span>Commission réclamée : <strong>{fcfa(b.Totaux.Commission + b.Totaux.AccCourtier)} F</strong> (dont acc. courtier {fcfa(b.Totaux.AccCourtier)} F)</span>
-        {b.Cheques.map((c) => <span key={c.Texte}>{c.Texte}</span>)}
+        {b.Cheques.map((c) => (
+          <span key={c.IdEncaissement || c.Texte} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
+            {c.Texte}
+            <DateAVerifier texte={c.DateAVerifier}
+              onCorriger={c.IdEncaissement ? () => setReglementACorriger(c.IdEncaissement) : (peutCorriger ? ouvrirCorrection : null)} />
+          </span>
+        ))}
       </div>
       <div className="table-wrapper" style={{ maxHeight: '45vh', overflow: 'auto' }}>
         <table className="data-table">
@@ -227,6 +279,24 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
         </div>
       )}
 
+      {correction && (
+        <div className="glass-panel correction-volet" style={{ padding: '0.8rem 1rem', marginTop: '1rem' }}>
+          <PaiementCabinet modes={modes} banques={banques} valeur={correction.valeurs} onChange={(valeurs) => setCorrection((c) => ({ ...c, valeurs }))} />
+          <div className="form-group" style={{ margin: 0 }}>
+            <label className="form-label" htmlFor="bd-motif">Motif de la correction (* requis)</label>
+            <input id="bd-motif" className="form-control" maxLength={255} value={correction.motif} placeholder="Ex. : date lue sur le chèque"
+              onChange={(e) => setCorrection((c) => ({ ...c, motif: e.target.value }))} />
+          </div>
+          <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.6rem', flexWrap: 'wrap' }}>
+            <button type="button" className="btn btn-secondary" onClick={() => setCorrection(null)}>Fermer</button>
+            <button type="button" className="btn btn-primary" onClick={corrigerPaiement}
+              disabled={envoi || !paiementComplet(modes, correction.valeurs) || correction.motif.trim().length < 5}>
+              Enregistrer la correction
+            </button>
+          </div>
+        </div>
+      )}
+
       <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'flex-end', flexWrap: 'wrap', marginTop: '1rem' }}>
         {b.IdBordereau && (
           <>
@@ -240,6 +310,12 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
           </>
         )}
         <span style={{ flex: 1 }} />
+        {peutCorriger && !correction && (
+          <button type="button" className="btn btn-secondary" onClick={ouvrirCorrection} disabled={envoi}
+            title="Date, n°, banque ou mode du paiement saisi par erreur" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+            <Pencil size={15} /> Corriger le paiement
+          </button>
+        )}
         {peutAnnuler && (
           <button type="button" className="btn btn-secondary" onClick={annuler} disabled={envoi || b.Annulable === false}
             title={b.Annulable === false ? 'Commission déjà réclamée ou payée : annulez d\'abord la réclamation' : undefined}
@@ -254,6 +330,10 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
           <FileText size={15} /> Imprimer le bordereau
         </button>
       </div>
+      {reglementACorriger && (
+        <CorrectionEncaissement idEncaissement={reglementACorriger} casInitial="references" onClose={() => setReglementACorriger(null)}
+          onCorrige={() => financeApi.bordereau(b.IdReversement).then(onChange).catch((err) => toastError(messageErreurApi(err)))} />
+      )}
     </Modal>
   );
 };
@@ -443,8 +523,11 @@ export const CompanyRemittancePage = () => {
   const [envoi, setEnvoi] = useState(false);
   const [bordereaux, setBordereaux] = useState([]);
   const [ouvert, setOuvert] = useState(null);
+  const [aCorriger, setACorriger] = useState(null);
   const [recherche, setRecherche] = useState('');
-  const [natureFiltre, setNatureFiltre] = useState('');
+  // ?nature=REVERSEMENT : ouvert depuis le cockpit sur les seules primes que le cabinet doit reverser
+  const [parametres] = useSearchParams();
+  const [natureFiltre, setNatureFiltre] = useState(() => (NATURES[parametres.get('nature')] ? parametres.get('nature') : ''));
 
   useEffect(() => {
     settingsApi.getCompanies().then((l) => setCompagnies(Array.isArray(l) ? l : [])).catch(() => {});
@@ -481,14 +564,14 @@ export const CompanyRemittancePage = () => {
     .filter((l) => estDuProduit(produit, l.IdProduit))
     .filter((l) => correspond(recherche, [
       l.Client, l.NumeroQuittance, l.NumeroPolice, l.PoliceCompagnie, l.AvenantCompagnie, l.Branche, l.Reglement, l.Mode, l.Reference,
-      l.Banque, l.NumeroPiece, l.LibelleStatutPaiement, NATURES[l.Nature]?.libelle, dateFr(l.DateEncaissement), l.PrimeTtc, l.ResteAReverser,
+      l.Banque, l.NumeroPiece, l.LibelleStatutPaiement, l.DateAVerifier, NATURES[l.Nature]?.libelle, dateFr(l.DateEncaissement), l.PrimeTtc, l.ResteAReverser,
     ]))
     .sort(recentsDabord((l) => l.DateEncaissement, (l) => l.IdDetailEncaissement)), [lignes, recherche, natureFiltre, produit]);
   const bordereauxVisibles = useMemo(() => bordereaux
     .filter((b) => !natureFiltre || b.Nature === natureFiltre)
     .filter((b) => !produit || (b.Produits || []).some((p) => estDuProduit(produit, p)))
     .filter((b) => correspond(recherche, [
-      b.Numero, b.NumeroReversement, b.Clients, b.Compagnie, b.Affaires, NATURES[b.Nature]?.libelle, b.LibelleStatut, b.Paiement, dateFr(b.DateBordereau),
+      b.Numero, b.NumeroReversement, b.Clients, b.Compagnie, b.Affaires, NATURES[b.Nature]?.libelle, b.LibelleStatut, b.Paiement, b.DateAVerifier, dateFr(b.DateBordereau),
       dateFr(b.DateDecharge), b.MontantAReverser, b.MontantReverse,
     ]))
     .sort(recentsDabord((b) => b.DateBordereau, (b) => b.IdReversement)), [bordereaux, recherche, natureFiltre, produit]);
@@ -538,18 +621,20 @@ export const CompanyRemittancePage = () => {
   const emettre = async () => {
     if (!compagnieBordereau) return;
     const sansPolice = cochees.filter((l) => !l.PoliceCompagnie).length;
+    const datesDouteuses = cochees.filter((l) => l.DateAVerifier).length;
     const details = [
       aReverser.length ? `BORDEREAU DE REVERSEMENT DE PRIME : ${aReverser.length} prime(s), ${fcfa(somme(aReverser, 'ResteAReverser'))} F à reverser par le cabinet` : '',
       directes.length ? `BORDEREAU DE RECLAMATION DE COMMISSION : ${directes.length} prime(s) réglée(s) directement à la compagnie, chèque à son ordre ou espèces (Direct)` : '',
       'N° attribué à la génération : code courtier + mois + exercice + B + n° du mois.',
       sansPolice ? `${sansPolice} quittance(s) sans n° de police de la compagnie au devis : le n° de police du système sera imprimé.` : '',
+      datesDouteuses ? `${datesDouteuses} règlement(s) dont la date du chèque est à vérifier : corrigez-la avant, elle est imprimée au bas du bordereau.` : '',
     ].filter(Boolean);
     const ok = await confirmer({
       titre: aReverser.length && directes.length ? 'Générer deux bordereaux et leurs courriers' : 'Générer le bordereau et son courrier',
       message: `${nomBordereau} - bordereau(x) du ${dateFr(dateBordereau)}`,
       consequences: details.join('\n'),
       confirmer: 'Générer',
-      ton: sansPolice ? 'attention' : 'info',
+      ton: sansPolice || datesDouteuses ? 'attention' : 'info',
     });
     if (!ok) return;
     setEnvoi(true);
@@ -657,7 +742,7 @@ export const CompanyRemittancePage = () => {
                       {directes.length > 0 && (
                         <span><BadgeNature nature="RECLAMATION" /> {directes.length} prime{directes.length > 1 ? 's' : ''} directe{directes.length > 1 ? 's' : ''} (chèque à la compagnie ou espèces), {fcfa(somme(directes, 'ResteAReverser'))} F</span>
                       )}
-                      <span style={{ color: 'var(--text-muted)' }}>Commission à réclamer : {fcfa(somme(cochees, 'Commission') + somme(cochees, 'AccCourtier'))} F</span>
+                      <span style={{ color: 'var(--text-muted)' }}>Commission due au cabinet : {fcfa(somme(cochees, 'Commission') + somme(cochees, 'AccCourtier'))} F</span>
                     </div>
                   </>
                 ) : (
@@ -680,7 +765,7 @@ export const CompanyRemittancePage = () => {
                 </div>
               </div>
               <button type="button" className="btn btn-primary" disabled={!cochees.length || envoi || (aReverser.length > 0 && !paiementComplet(modes, paiement))} onClick={emettre}
-                title={aReverser.length > 0 && !paiementComplet(modes, paiement) ? 'Saisissez le paiement : banque du cabinet, et n° pour un chèque' : undefined}
+                title={aReverser.length > 0 && !paiementComplet(modes, paiement) ? `Reste à saisir : ${manquesPaiement(modes, paiement).join(', ')}` : undefined}
                 style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', height: 42, padding: '0 1.1rem', fontWeight: 700 }}>
                 {envoi ? <Loader2 size={16} className="spin" /> : <Send size={16} />}
                 {aReverser.length && directes.length ? 'Générer les 2 bordereaux et courriers' : 'Générer le bordereau et le courrier'}
@@ -691,8 +776,7 @@ export const CompanyRemittancePage = () => {
                 <PaiementCabinet modes={modes} banques={banques} valeur={paiement} onChange={setPaiement} />
                 {!paiementComplet(modes, paiement) && (
                   <div style={{ fontSize: '0.78rem', color: 'var(--accent-amber, #d97706)', marginTop: '0.45rem' }}>
-                    Pour générer le bordereau de reversement, saisissez le paiement : banque du cabinet
-                    {abregeMode(modes, paiement.IdMode) === 'CHQ' ? ' et n° du chèque' : ''}.
+                    Pour générer le bordereau de reversement, il reste à saisir : {manquesPaiement(modes, paiement).join(', ')}.
                   </div>
                 )}
               </div>
@@ -724,7 +808,10 @@ export const CompanyRemittancePage = () => {
                       <td>{l.Client}<div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', fontFamily: 'var(--font-mono)' }}>{l.NumeroQuittance}</div></td>
                       <td>{l.Branche}</td>
                       <td><PoliceDeduite ligne={l} /></td>
-                      <td style={{ minWidth: 190 }}>{l.Reglement || [l.Mode, l.Reference].filter(Boolean).join(' - ')}</td>
+                      <td style={{ minWidth: 190 }}>
+                        {l.Reglement || [l.Mode, l.Reference].filter(Boolean).join(' - ')}
+                        {l.DateAVerifier && <div><DateAVerifier texte={l.DateAVerifier} onCorriger={() => setACorriger(l.IdEncaissement)} /></div>}
+                      </td>
                       <td title={/esp[eè]ce/i.test(l.Mode || '') ? 'Espèces : directement à la compagnie, sans reversement par le cabinet' : "Ordre du règlement enregistré à l'encaissement"}>
                         <div style={{ fontWeight: 600 }}>{l.Ordre !== 'COMPAGNIE' ? nomCabinet() : /esp[eè]ce/i.test(l.Mode || '') ? 'La compagnie (espèces)' : 'La compagnie'}</div>
                         <div style={{ marginTop: 3 }}><BadgeNature nature={l.Nature} /></div>
@@ -734,7 +821,9 @@ export const CompanyRemittancePage = () => {
                         {l.Arriere > 0 && <div style={{ fontSize: '0.72rem', color: 'var(--accent-amber, #d97706)' }}>Arriéré {fcfa(l.Arriere)} F</div>}
                       </td>
                       <td style={{ textAlign: 'right' }}>{fcfa(l.PrimeTtc)}</td>
-                      <td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(l.ResteAReverser)}</td>
+                      {/* Réglée à l'ordre de la compagnie : rien à reverser, comme sur le bordereau (« Direct ») */}
+                      <td style={{ textAlign: 'right', fontWeight: 700 }}>{l.Nature === 'RECLAMATION'
+                        ? <span title={`${fcfa(l.ResteAReverser)} F réglés à la compagnie`}>Direct</span> : fcfa(l.ResteAReverser)}</td>
                       <td style={{ textAlign: 'right', color: 'var(--text-muted)' }}>{fcfa(l.Commission + l.AccCourtier)}</td>
                     </tr>
                   );
@@ -770,7 +859,10 @@ export const CompanyRemittancePage = () => {
                     <td style={{ textAlign: 'right' }}>{b.NombreQuittances}</td>
                     <td style={{ textAlign: 'right', fontWeight: 700 }}>{b.Direct ? 'Direct' : fcfa(b.MontantAReverser)}</td>
                     <td>{b.DateDecharge ? dateFr(b.DateDecharge) : <span style={{ color: 'var(--text-muted)' }}>Décharge à recevoir</span>}</td>
-                    <td><StatusBadge label={b.LibelleStatut} color={b.Statut === 'A_PAYER' ? 'amber' : 'emerald'} /></td>
+                    <td>
+                      <StatusBadge label={b.LibelleStatut} color={b.Statut === 'A_PAYER' ? 'amber' : 'emerald'} />
+                      {b.DateAVerifier && <div style={{ marginTop: 3 }}><DateAVerifier texte={b.DateAVerifier} onCorriger={() => ouvrir(b.IdReversement)} libelle="Voir" /></div>}
+                    </td>
                     <td style={{ textAlign: 'right' }}>
                       <button type="button" className="btn btn-secondary" style={{ padding: '0.25rem 0.55rem' }} onClick={() => ouvrir(b.IdReversement)}>Voir et imprimer</button>
                     </td>
@@ -793,6 +885,7 @@ export const CompanyRemittancePage = () => {
 
       <BordereauModal bordereau={ouvert} modes={modes} banques={banques} onClose={() => setOuvert(null)}
         onChange={(b) => { setOuvert(b); chargerBordereaux(); if (!b) chargerLignes(); }} />
+      {aCorriger && <CorrectionEncaissement idEncaissement={aCorriger} casInitial="references" onClose={() => setACorriger(null)} onCorrige={chargerLignes} />}
     </div>
   );
 };

@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { RotateCcw } from 'lucide-react';
+import { Ban, RotateCcw } from 'lucide-react';
 import { cashApi } from '../../api/endpoints';
 import { ChoixBanque } from './BanqueModal';
 import { MontantSaisi } from '../common/MontantSaisi';
@@ -11,7 +11,8 @@ import { nomCabinet } from '../../utils/parametrage';
 //   Espèces : n° de bordereau ; Chèque / Virement / Traite : banque et numéro (le montant
 //   initial seulement pour un chèque, qui entre au portefeuille) ; Paiement mobile : n° du
 //   reçu de l'opérateur ; Compensation : référence et motif.
-// Dates : chèque = date d'émission puis date de réception au cabinet (obligatoire, au plus tard
+// Dates : chèque = date d'émission (celle qui figure sur le bordereau remis à la compagnie : obligatoire à son ordre, reprise
+// et verrouillée quand le chèque est déjà enregistré) puis date de réception au cabinet (obligatoire, au plus tard
 // aujourd'hui) ; tous les modes = date de saisie, toujours la date du jour, non modifiable.
 // Chèque, virement ou traite : à l'ordre du cabinet (reversé ensuite par son chèque : bordereau de reversement de
 // prime) ou de la compagnie (transmis tel quel : bordereau de réclamation de commission). Espèces : toujours
@@ -62,18 +63,31 @@ export const modesGuichet = (listeModes) => {
 // Chèque déjà au portefeuille, cherché par banque et numéro (GET /api/cheques/statut/) : son montant initial est repris
 // (onMontantInitial) ; vidé si le numéro saisi ne correspond plus à ce chèque. Saisi sous une autre forme (espaces, casse),
 // le serveur le retrouve et son numéro enregistré remplace la saisie (onNumero) : pas de second chèque pour le même papier.
-export const useChequeConnu = ({ actif, idBanque, numero, onMontantInitial, onNumero }) => {
+// Sa date d'émission est reprise de la même façon (onDateCheque, dateCheque : date déjà saisie).
+// sauf : pièce en cours de correction, dont l'ordre et la date ne comptent pas.
+export const useChequeConnu = ({ actif, idBanque, numero, sauf, dateCheque, onMontantInitial, onNumero, onDateCheque }) => {
   const [chequeConnu, setChequeConnu] = useState(null);
   const montantRepris = useRef(false);
+  const dateReprise = useRef(false);
+  const dateSaisie = useRef('');
+  dateSaisie.current = dateCheque || '';
   useEffect(() => {
     const texte = (numero || '').trim();
     if (!actif || !idBanque || texte.length < 3) { setChequeConnu(null); return undefined; }
     let vivant = true;
     const minuterie = setTimeout(() => {
-      cashApi.getChequeStatus({ numero_cheque: texte, banque: idBanque })
+      cashApi.getChequeStatus({ numero_cheque: texte, banque: idBanque, ...(sauf ? { sauf } : {}) })
         .then((r) => {
           if (!vivant) return;
           setChequeConnu(r || null);
+          const dateConnue = r?.existe && !r.annule_definitif ? r.date_cheque : null;
+          if (dateConnue && (r.date_cheque_fixe || dateReprise.current || !dateSaisie.current)) {
+            onDateCheque?.(String(dateConnue).slice(0, 10));
+            dateReprise.current = true;
+          } else if (!dateConnue && dateReprise.current) {
+            onDateCheque?.('');
+            dateReprise.current = false;
+          }
           if (r?.existe) {
             onMontantInitial(String(Math.round(Number(r.montant_initial) || 0)));
             montantRepris.current = true;
@@ -98,6 +112,33 @@ export const disponibleCheque = (chequeConnu, montantInitialSaisi) => {
   }
   if (chequeConnu?.existe) return Number(chequeConnu.solde_disponible);
   return Number(montantInitialSaisi) || null;
+};
+
+// Ce qui manque encore au règlement saisi, en mots de l'écran (liste vide : complet). montant : total à encaisser
+export const manquesReglement = (valeurs, mode, chequeConnu, montant) => {
+  const nature = natureMode(mode);
+  if (!mode) return ['mode de paiement'];
+  const ordre = nature.aLaCompagnie ? 'COMPAGNIE' : valeurs.ordre;
+  const vide = (cle) => !String(valeurs[cle] || '').trim();
+  const manques = [];
+  if (nature.bancaire && !nature.especes) {
+    if (!valeurs.idBanque || String(valeurs.idBanque) === '1') manques.push('banque');
+    if (vide('numero')) manques.push(nature.libelleNumero.toLowerCase());
+    if (!ordre) manques.push("à l'ordre de");
+  }
+  if (nature.cheque) {
+    const disponible = disponibleCheque(chequeConnu, valeurs.montantInitialCheque);
+    if (chequeConnu?.annule_definitif) manques.push('un autre chèque, celui-ci est annulé définitivement');
+    else if (disponible === null) manques.push('montant initial du chèque');
+    else if (Number(montant) > disponible + 0.001) manques.push('un chèque qui couvre le montant');
+    if (ordre === 'COMPAGNIE' && vide('dateCheque')) manques.push("date d'émission du chèque");
+    if (vide('dateReceptionCheque')) manques.push('date de réception du chèque');
+  }
+  if (nature.mobile && vide('numeroRecuOperateur')) manques.push("reçu de l'opérateur");
+  if (nature.compensation && vide('referenceCompensation')) manques.push('référence de la compensation');
+  if (nature.compensation && vide('motifCompensation')) manques.push('motif de la compensation');
+  if (vide('nomEmetteur')) manques.push("nom de l'émetteur");
+  return manques;
 };
 
 // Modes qui contre-passent ou sortent de l'argent : pas de plafond au reste dû (même règle que save_premium_collection)
@@ -137,7 +178,7 @@ export const reglementVide = (nomEmetteur = '') => ({
   numeroRecuOperateur: '',
   referenceCompensation: '',
   motifCompensation: '',
-  ordre: 'CABINET',
+  ordre: '',
   dateCheque: '',
   dateReceptionCheque: aujourdhui(),
   nomEmetteur,
@@ -168,8 +209,9 @@ export const champsReglementApi = (valeurs, mode) => {
 const fcfa = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR');
 
 // montantAEncaisser (facultatif) : total réglé par ce chèque, comparé à son solde disponible ;
-// onBanqueCreee (facultatif) : banque créée par le bouton « + », pour compléter la liste de l'écran
-export const ChampsReglement = ({ modes, banques, valeurs, onChange, montantAEncaisser, onBanqueCreee }) => {
+// onBanqueCreee (facultatif) : banque créée par le bouton « + », pour compléter la liste de l'écran ;
+// onCheque (facultatif) : chèque déjà au portefeuille reconnu par sa banque et son numéro, ou null
+export const ChampsReglement = ({ modes, banques, valeurs, onChange, montantAEncaisser, onBanqueCreee, sauf, onCheque }) => {
   const mode = modes.find((m) => String(m.idmodeencaissement) === String(valeurs.idMode));
   const nature = natureMode(mode);
   const saisie = (champ, filtre = (v) => v) => (e) => onChange(champ, filtre(e.target.value));
@@ -177,14 +219,24 @@ export const ChampsReglement = ({ modes, banques, valeurs, onChange, montantAEnc
   // Chèque déjà au portefeuille (règlement de plusieurs quittances) : son montant initial est
   // repris et verrouillé, le solde disponible borne le montant encaissé (GET /api/cheques/statut/)
   const chequeConnu = useChequeConnu({
-    actif: nature.cheque, idBanque: valeurs.idBanque, numero: valeurs.numero,
+    actif: nature.cheque, idBanque: valeurs.idBanque, numero: valeurs.numero, sauf, dateCheque: valeurs.dateCheque,
     onMontantInitial: (montant) => onChange('montantInitialCheque', montant),
     onNumero: (numero) => onChange('numero', numero),
+    onDateCheque: (date) => onChange('dateCheque', date),
   });
+  useEffect(() => { onCheque?.(chequeConnu); }, [chequeConnu]); // eslint-disable-line react-hooks/exhaustive-deps
+  // Un chèque n'a qu'un bénéficiaire : l'ordre de son premier usage est repris et verrouillé (même règle au serveur)
+  const ordreCheque = (nature.cheque && !nature.aLaCompagnie && chequeConnu?.existe && chequeConnu.ordre) || '';
+  useEffect(() => {
+    if (ordreCheque && valeurs.ordre !== ordreCheque) onChange('ordre', ordreCheque);
+  }, [ordreCheque, valeurs.ordre]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Chèque annulé : réutilisé par cet encaissement (demande du 2026-11-12), avec le montant initial saisi, moins ce que des
   // pièces en cours en utilisent encore
   const chequeAnnule = Boolean(chequeConnu?.existe && chequeConnu.annule);
+  const chequeSansValeur = Boolean(chequeConnu?.existe && chequeConnu.annule_definitif);
+  const ordreCompagnie = nature.aLaCompagnie || (ordreCheque || valeurs.ordre) === 'COMPAGNIE';
+  const dateFixe = Boolean(chequeConnu?.existe && chequeConnu.date_cheque_fixe);
   const plafondCheque = disponibleCheque(chequeConnu, valeurs.montantInitialCheque);
   const depassementCheque = nature.cheque && plafondCheque !== null && Number(montantAEncaisser) > plafondCheque;
 
@@ -260,10 +312,13 @@ export const ChampsReglement = ({ modes, banques, valeurs, onChange, montantAEnc
             <label className="form-label">À l'ordre de</label>
             <select
               className="form-control"
-              value={nature.aLaCompagnie ? 'COMPAGNIE' : (valeurs.ordre || 'CABINET')}
+              required
+              value={nature.aLaCompagnie ? 'COMPAGNIE' : (valeurs.ordre || '')}
               onChange={saisie('ordre')}
-              disabled={nature.aLaCompagnie}
+              disabled={nature.aLaCompagnie || Boolean(ordreCheque)}
+              title={ordreCheque ? 'Ordre enregistré au premier usage de ce chèque' : undefined}
             >
+              <option value="">Choisir</option>
               <option value="CABINET">{nomCabinet()}</option>
               <option value="COMPAGNIE">La compagnie</option>
             </select>
@@ -278,7 +333,8 @@ export const ChampsReglement = ({ modes, banques, valeurs, onChange, montantAEnc
           <>
             <div className="form-group">
               <label className="form-label">Date d'émission du chèque</label>
-              <input type="date" className="form-control" value={valeurs.dateCheque || ''} onChange={saisie('dateCheque')} />
+              <input type="date" className="form-control" required={ordreCompagnie} value={valeurs.dateCheque || ''} onChange={saisie('dateCheque')}
+                readOnly={dateFixe} title={dateFixe ? 'Date enregistrée au premier usage de ce chèque' : undefined} />
             </div>
             <div className="form-group">
               <label className="form-label" title={`Date à laquelle ${nomCabinet()} a reçu le chèque`}>Date de réception du chèque</label>
@@ -305,7 +361,16 @@ export const ChampsReglement = ({ modes, banques, valeurs, onChange, montantAEnc
           {depassementCheque && <span className="depasse"> Le montant à encaisser ({fcfa(montantAEncaisser)} F) dépasse ce disponible.</span>}
         </div>
       )}
-      {nature.cheque && chequeConnu && !chequeAnnule && (
+      {nature.cheque && chequeSansValeur && (
+        <div className="cheque-reutilise compact sans-valeur" role="alert">
+          <Ban size={16} aria-hidden="true" />
+          <span>
+            <strong>Chèque annulé définitivement{chequeConnu.date_annulation ? ` le ${dateFr(chequeConnu.date_annulation)}` : ''}</strong>
+            {chequeConnu.motif_annulation ? ` (« ${chequeConnu.motif_annulation} »)` : ''} : choisissez un autre règlement.
+          </span>
+        </div>
+      )}
+      {nature.cheque && chequeConnu && !chequeAnnule && !chequeSansValeur && (
         <div style={{ fontSize: '0.8rem', marginTop: '-0.3rem', color: depassementCheque ? 'var(--accent-rose)' : 'var(--text-secondary)' }}>
           {chequeConnu.existe
             ? `Chèque déjà enregistré : montant initial ${fcfa(chequeConnu.montant_initial)} F, solde disponible ${fcfa(chequeConnu.solde_disponible)} F.`

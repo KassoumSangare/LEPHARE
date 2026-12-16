@@ -43,6 +43,7 @@ from autorisations.rbac import a_le_droit
 from .filtres_finance import (
     CHAMPS_COMMISSION, CHAMPS_ENCAISSEMENT, correspond, libelle_produits, produits_demandes, recherche_demandee, retenir, texte_filtres,
 )
+from .models import BordereauReversement
 from .reste_encaissement import reste_a_encaisser
 
 AUTHENTIFICATION = [KnoxOrDemoTokenAuthentication, BasicAuthentication]
@@ -144,6 +145,25 @@ def _produits(parametres):
         raise ErreurFinance(str(erreur))
 
 
+# ------------------------------------------------------------------ ordre du règlement
+# À l'ordre de qui est le règlement du client décide de la suite, partout (bordereaux, état des encaissements, cockpit) :
+# - CABINET : le cabinet détient la prime, il la reverse entière (bordereau de reversement de prime), puis réclame sa commission ;
+# - COMPAGNIE : chèque ou virement à l'ordre de la compagnie, mode « A la compagnie » et toute prime en espèces (demande du
+#   2026-10-20) : rien à reverser, la prime passe au bordereau de réclamation de commission.
+# Package Oreole Santé : l'argent reste au cabinet, qui reverse leur part à NSIA (IA) et ALLIANZ (AFA), quel que soit le mode
+# (décision du 2026-11-05) ; la part Santé ne se reverse pas (gérée sans assureur, consigne du 2026-11-24 : SQL_EST_OREOLE).
+CABINET, COMPAGNIE = "CABINET", "COMPAGNIE"
+MODE_A_LA_COMPAGNIE = 28  # stdmodeencaissement « A la compagnie » (CHQ, banque) : chèque du client transmis
+# e : stdencaissement, m : stdmodeencaissement
+SQL_ORDRE = f"""CASE WHEN (e.idmodepaiement = {MODE_A_LA_COMPAGNIE} OR e.ordrereglement = 'COMPAGNIE'
+                      OR UPPER(TRIM(COALESCE(m.abregereglement, ''))) = 'ESP')
+                 AND NOT EXISTS (SELECT 1 FROM stddetailencaissement dx JOIN stdquittance qx ON qx.numeroquittance = dx.numeroquittance
+                                 JOIN stdcontrat cx ON cx.idquittance = qx.idquittance
+                                 JOIN lephare_oreole_package px ON cx.iddevis IN (px.iddevis_sante, px.iddevis_ia, px.iddevis_afa)
+                                 WHERE dx.idencaissement = e.idencaissement)
+                THEN 'COMPAGNIE' ELSE 'CABINET' END"""
+
+
 # ------------------------------------------------------------------ lignes d'encaissement
 # Une ligne par quittance encaissée : encaissement (mode, référence), quittance, contrat
 # (avenant, commission), compagnie, branche, client, chèque éventuel
@@ -161,7 +181,7 @@ SQL_LIGNES_ENCAISSEMENT = """
            COALESCE(ct.accessoireintermediaire, 0) AS acccourtier,
            cie.idcompagnie, cie.raisonsociale AS compagnie, p.libelleproduit AS branche,
            TRIM(cl.nom || ' ' || COALESCE(cl.prenoms, '')) AS client,
-           ch.statut AS statutcheque, e.datecheque, e.datereceptioncheque,
+           ch.statut AS statutcheque, e.datecheque, e.datereceptioncheque, """ + SQL_ORDRE + """ AS ordre,
            CASE WHEN op.iddevis_sante IS NOT NULL AND COALESCE(q.primettc, 0) > 0
                 THEN LEAST((COALESCE(ct.primenette, 0) + COALESCE(ct.accessoirecompagnie, 0)) / q.primettc, 1) END AS partcompagnie,
            op.iddevis_sante IS NOT NULL AS sansreversement
@@ -187,6 +207,8 @@ LIBELLES_STATUT = {
     "REVERSE": "Reversé à la compagnie",
     "PARTIEL": "Partiellement reversé",
     "A_REVERSER": "À reverser",
+    "TRANSMIS": "Transmis à la compagnie",
+    "A_RECLAMER": "Commission à réclamer",
     "DECAISSEMENT": "Décaissement (déduit)",
     "DEDUIT": "Couvert par un décaissement",
     "REPRIS": "Repris d'URANUS",
@@ -219,6 +241,11 @@ def part_compagnie(montant, part):
     if part is None or montant is None:
         return montant
     return (montant * part).quantize(Decimal(1), rounding=ROUND_HALF_UP)
+
+
+def _est_direct(ligne):
+    """Règlement reçu par la compagnie (SQL_ORDRE) : bordereau de réclamation de commission, jamais de reversement."""
+    return ligne.get("ordre") == COMPAGNIE
 
 
 def _a_reverser(ligne):
@@ -264,11 +291,13 @@ def _statut_encaissement(ligne, reste_net=None):
         # Reversée à MCI avant la consigne du 2026-11-24 : le bordereau reste lisible jusqu'à son annulation
         return "REVERSE" if ligne["montantreverse"] > 0 else "SANS_REVERSEMENT"
     if ligne["montantreverse"] >= _a_reverser(ligne) > 0:
-        return "REVERSE"
+        return "TRANSMIS" if _est_direct(ligne) else "REVERSE"
     if ligne["dateencaissement"] and ligne["dateencaissement"] < debut_reversements() and ligne["montantreverse"] == 0:
         return "REPRIS"
     if reste_net is not None and reste_net <= 0:
         return "DEDUIT"
+    if _est_direct(ligne):
+        return "A_RECLAMER"
     if ligne["montantreverse"] > 0:
         return "PARTIEL"
     return "A_REVERSER"
@@ -297,10 +326,11 @@ def _ligne_bordereau(ligne):
 
 
 def _ligne_encaissement(ligne, restes=None):
-    """restes : reste à reverser net par ligne (_restes_nets), décaissements de la quittance déduits."""
+    """restes : reste à reverser net par ligne (_restes_nets), décaissements de la quittance déduits. Règlement à l'ordre de la
+    compagnie : rien n'est détenu par le cabinet, son montant passe en « DirectATransmettre » (commission à réclamer)."""
     reste_net = (restes or {}).get(ligne["iddetailencaissement"]) if restes is not None else None
     statut = _statut_encaissement(ligne, reste_net)
-    if statut in ("A_REVERSER", "PARTIEL"):
+    if statut in ("A_REVERSER", "PARTIEL", "A_RECLAMER"):
         reste = reste_net if reste_net is not None else max(_a_reverser(ligne) - ligne["montantreverse"], ZERO)
     else:
         reste = ZERO
@@ -320,7 +350,9 @@ def _ligne_encaissement(ligne, restes=None):
         # Décaissement : compté en négatif (déduit des totaux et du reste à reverser)
         "Montant": _nombre(ligne["montant_encaissement"]) * signe,
         "MontantReverse": _nombre(ligne["montantreverse"]),
-        "ResteAReverser": _nombre(reste),
+        "Ordre": ligne.get("ordre") or CABINET,
+        "ResteAReverser": _nombre(ZERO if statut == "A_RECLAMER" else reste),
+        "DirectATransmettre": _nombre(reste if statut == "A_RECLAMER" else ZERO),
         "Statut": statut,
         "LibelleStatut": LIBELLES_STATUT[statut],
         "MotifAnnulation": (ligne["motifannulation"] or "").strip(),
@@ -328,8 +360,9 @@ def _ligne_encaissement(ligne, restes=None):
 
 
 def encaissements_a_reverser():
-    """Lignes d'encaissement encore à reverser, toutes compagnies, décaissements déduits : celles de l'écran des
-    reversements (cockpit, conventions, tableau de bord)."""
+    """Primes détenues par le cabinet et encore à reverser, toutes compagnies, décaissements déduits (cockpit, conventions,
+    tableau de bord). Les primes réglées à l'ordre de la compagnie n'en font pas partie : le cabinet ne les doit pas, l'écran
+    des reversements les propose au bordereau de réclamation de commission."""
     lignes = _lignes(
         SQL_LIGNES_ENCAISSEMENT + """
         WHERE NOT COALESCE(e.piece_annulee, FALSE) AND de.montant_encaissement > COALESCE(de.montantreglement, 0)
@@ -422,7 +455,8 @@ def rechercher_reglements(parametres):
            FROM stdchequeoperation op JOIN stdcheque c ON c.idcheque = op.idcheque WHERE op.idencaissement = ANY(%s)""", [ids])}
     encaisses = {q["numeroquittance"]: q["encaisse"] for q in _lignes(
         "SELECT numeroquittance, COALESCE(mt_encaisse, 0) AS encaisse FROM stdquittance WHERE numeroquittance = ANY(%s)", [list({l["numeroquittance"] for l in brutes})])}
-    libelles_cheque = {"A_DEPOSER": "À déposer", "ENCAISSE": "Encaissé", "IMPAYE": "Impayé", "REENCAISSE": "Réencaissé"}
+    libelles_cheque = {"A_DEPOSER": "À déposer", "ENCAISSE": "Encaissé", "IMPAYE": "Impayé", "REENCAISSE": "Réencaissé",
+                       "ANNULE": "Annulé définitivement"}
     groupes = OrderedDict((c, None) for c in cles)
     for brute in brutes:
         complement = complements[brute["idencaissement"]]
@@ -563,7 +597,8 @@ def donnees_etat_encaissements(parametres, utilisateur=None):
         ],
         "Total": {"Nombre": len(valides), "Montant": sum(l["Montant"] for l in valides),
                   "Reverse": sum(l["MontantReverse"] for l in valides),
-                  "ResteAReverser": sum(l["ResteAReverser"] for l in valides)},
+                  "ResteAReverser": sum(l["ResteAReverser"] for l in valides),
+                  "DirectATransmettre": sum(l["DirectATransmettre"] for l in valides)},
         "DebutReversements": debut_reversements().isoformat(),
         "VoirAuteur": voir_auteur,
     }
@@ -729,6 +764,9 @@ def reversements(request):
                 raise ErreurFinance(f"La quittance {ligne['numeroquittance']} : un décaissement ne se reverse pas.")
             if ligne["sansreversement"]:
                 raise ErreurFinance(f"La quittance {ligne['numeroquittance']} : {SANS_REVERSEMENT}.")
+            if _est_direct(ligne):
+                raise ErreurFinance(f"La quittance {ligne['numeroquittance']} a été réglée à l'ordre de la compagnie : elle ne se reverse pas, "
+                                    "elle passe au bordereau de réclamation de commission.")
             # Reste net : décaissements de la quittance déduits
             reste = restes.get(id_ligne, ZERO)
             if montant > reste:
@@ -787,6 +825,30 @@ def controle_paiement_cabinet(donnees):
     return id_mode
 
 
+def date_paiement_cabinet(valeur, id_mode, id_banque=0, numero="", id_reversement=0):
+    """Date portée par le chèque ou le virement du cabinet, imprimée au bas du bordereau et dans le courrier : jamais supposée pour un
+    chèque ou un virement (espèces : le jour même), ni postérieure à aujourd'hui ; un même chèque ne porte qu'une date."""
+    lignes = _lignes("SELECT UPPER(TRIM(COALESCE(abregereglement, ''))) AS abrege FROM stdmodeencaissement WHERE idmodeencaissement = %s", [id_mode])
+    abrege = lignes[0]["abrege"] if lignes else ""
+    libelle = {"CHQ": "Date du chèque", "VIR": "Date du virement"}.get(abrege, "Date du paiement")
+    jour = _date(valeur or (None if abrege in MODES_PAIEMENT_CABINET_BANQUE else date.today()), libelle)
+    if jour > date.today():
+        raise ErreurFinance(f"{libelle} : le {jour:%d/%m/%Y} n'est pas encore passé, vérifiez l'année.")
+    numero = str(numero or "").strip()
+    if abrege == "CHQ" and numero:
+        autres = _lignes(
+            """SELECT r.datereversement, COALESCE(NULLIF(TRIM(b.numero), ''), TRIM(r.numeroreversement)) AS bordereau
+               FROM stdreversementcompagnie r JOIN stdmodeencaissement m ON m.idmodeencaissement = r.idmodereversement AND UPPER(TRIM(m.abregereglement)) = 'CHQ'
+               LEFT JOIN lephare_bordereau_reversement b ON b.idreversement = r.idreversement
+               WHERE r.valide AND NOT COALESCE(r.pieceannulee, FALSE) AND COALESCE(b.nature, 'REVERSEMENT') = 'REVERSEMENT' AND r.idbanque = %s
+                 AND UPPER(TRIM(r.numerocheque)) = UPPER(%s) AND r.datereversement <> %s AND r.idreversement <> %s
+               ORDER BY r.idreversement DESC LIMIT 1""", [_entier(id_banque, "Banque", obligatoire=False), numero, jour, id_reversement or 0])
+        if autres:
+            raise ErreurFinance(f"Le chèque n° {numero} est déjà enregistré à la date du {autres[0]['datereversement']:%d/%m/%Y} "
+                                f"(bordereau N° {autres[0]['bordereau']}) : vérifiez le numéro ou la date.")
+    return jour
+
+
 @api_view(["POST"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
@@ -796,7 +858,8 @@ def valider_reversement(request, id_reversement):
     try:
         donnees = request.data
         id_mode = controle_paiement_cabinet(donnees)
-        date_reversement = _date(donnees.get("DateReversement") or date.today(), "Date du paiement")
+        date_reversement = date_paiement_cabinet(donnees.get("DateReversement"), id_mode, donnees.get("IdBanque"), donnees.get("NumeroCheque"),
+                                                 id_reversement)
         with transaction.atomic(), connection.cursor() as cursor:
             cursor.execute(
                 "CALL sp_validation_reversement(%s, %s, %s, %s, %s, %s, %s, '', %s, '')",
@@ -912,8 +975,11 @@ def _ligne_commission(l):
     }
 
 
-def _commissions(id_compagnie=None, du=None, au=None, ids=None, id_reclamation=None, produits=None, recherche=""):
+def _commissions(id_compagnie=None, du=None, au=None, ids=None, id_reclamation=None, produits=None, recherche="", id_reversement=None):
     conditions, params = [], []
+    if id_reversement:
+        conditions.append("r.idreversement = %s")
+        params.append(id_reversement)
     if id_compagnie:
         conditions.append("r.idcompagnie = %s")
         params.append(id_compagnie)
@@ -1305,6 +1371,35 @@ def _reclamations_des_affaires(produits, recherche):
     return {l["id"] for l in lignes if correspond(recherche, [v for cle, v in l.items() if cle != "id"])}
 
 
+def _creer_reclamation(id_compagnie, lignes, debut, fin, utilisateur, reference, notes="", date_emission=None):
+    """Réclamation de la commission des lignes données (_commissions), à appeler dans une transaction."""
+    from commissions.models import DetailReclamationCommission, ReclamationCommission
+
+    objet = ReclamationCommission.objects.create(
+        reference=reference, compagnie_id=id_compagnie, periode_debut=debut, periode_fin=fin, date_emission=date_emission or date.today(),
+        montant_primes=sum(Decimal(str(l["MontantReverse"])) for l in lignes),
+        montant_commissions=sum(Decimal(str(l["CommissionDue"])) for l in lignes), notes=notes[:2000], created_by=utilisateur,
+    )
+    DetailReclamationCommission.objects.bulk_create([
+        DetailReclamationCommission(
+            reclamation=objet, detail_reversement_id=l["IdDetailReversement"], quittance_id=l["IdQuittance"],
+            montant_prime_reversee=Decimal(str(l["MontantReverse"])), montant_commission=Decimal(str(l["CommissionDue"])),
+        )
+        for l in lignes
+    ])
+    return objet
+
+
+def reclamer_bordereau_direct(id_reversement, id_compagnie, numero, date_bordereau, debut, fin, utilisateur):
+    """Primes réglées à l'ordre de la compagnie : le bordereau remis est lui-même la réclamation de la commission (même n°,
+    même date). Ses quittances sont donc « Réclamées » dans les commissions, sans second bordereau à émettre. None si aucune
+    commission n'est due (solde d'une quittance dont la commission suit le premier bordereau)."""
+    lignes = [l for l in _commissions(id_reversement=id_reversement) if l["CommissionDue"] > 0 and not l["IdReclamation"]]
+    if not lignes:
+        return None
+    return _creer_reclamation(id_compagnie, lignes, debut, fin, utilisateur, reference=numero, date_emission=date_bordereau)
+
+
 @api_view(["GET", "POST"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
@@ -1313,7 +1408,7 @@ def reclamations(request):
     POST : bordereau récapitulatif de
     reversement (réclamation des commissions) { IdCompagnie, PeriodeDebut, PeriodeFin,
     DetailsReversement: [id], Notes }"""
-    from commissions.models import DetailReclamationCommission, ReclamationCommission
+    from commissions.models import ReclamationCommission
     from configuration_api.models import Compagnie
 
     if request.method == "GET":
@@ -1362,20 +1457,8 @@ def reclamations(request):
                     raise ErreurFinance(f"La quittance {l['NumeroQuittance']} est déjà réclamée ({l['Reclamation']}).")
                 if l["CommissionDue"] <= 0:
                     raise ErreurFinance(f"La quittance {l['NumeroQuittance']} n'a pas de commission.")
-            reclamation = ReclamationCommission.objects.create(
-                reference=_reference_bordereau(lignes, date.today()),
-                compagnie=compagnie, periode_debut=debut, periode_fin=fin,
-                montant_primes=sum(Decimal(str(l["MontantReverse"])) for l in lignes),
-                montant_commissions=sum(Decimal(str(l["CommissionDue"])) for l in lignes),
-                notes=str(donnees.get("Notes") or "")[:2000], created_by=request.user,
-            )
-            DetailReclamationCommission.objects.bulk_create([
-                DetailReclamationCommission(
-                    reclamation=reclamation, detail_reversement_id=l["IdDetailReversement"], quittance_id=l["IdQuittance"],
-                    montant_prime_reversee=Decimal(str(l["MontantReverse"])), montant_commission=Decimal(str(l["CommissionDue"])),
-                )
-                for l in lignes
-            ])
+            reclamation = _creer_reclamation(id_compagnie, lignes, debut, fin, request.user, notes=str(donnees.get("Notes") or ""),
+                                             reference=_reference_bordereau(lignes, date.today()))
     except ErreurFinance as erreur:
         return _erreur(erreur)
     return Response(_reclamation_json(reclamation, avec_lignes=True), status=status.HTTP_201_CREATED)
@@ -1410,6 +1493,10 @@ def annuler_reclamation(request, id_reclamation):
             return _erreur("Ce bordereau est déjà annulé.")
         if _paiements_reclamation(objet):
             return _erreur("Ce bordereau a déjà reçu un règlement de commission : il ne peut plus être annulé.")
+        # Réclamation née d'un bordereau direct (reclamer_bordereau_direct) : un seul document, annulé d'un seul endroit
+        if BordereauReversement.objects.filter(numero=objet.reference, nature=BordereauReversement.NATURE_RECLAMATION, annule=False).exists():
+            return _erreur(f"La réclamation {objet.reference} est le bordereau remis à la compagnie : annulez ce bordereau dans "
+                           "« Reversements aux compagnies ».")
         objet.statut = "ANNULEE"
         objet.notes = (objet.notes + "\n" if objet.notes else "") + f"Annulé le {date.today():%d/%m/%Y} : {str(request.data.get('Motif') or '').strip()}"
         objet.save(update_fields=["statut", "notes"])

@@ -72,6 +72,7 @@ from .views import (  # cancel_premium_collection,
     ChequeDetailOperationsView,
     ChequeAlertesView,
     ChequeDecaissementView,
+    ChequeRetablissementView,
     ChequeEcheancierView,
     ChequeListView,
     ChequeQuittancesView,
@@ -372,6 +373,7 @@ urlpatterns = [
     path("finance/bordereaux/<int:id_reversement>/", views_bordereaux.bordereau, name="finance_bordereau"),
     path("finance/bordereaux/<int:id_reversement>/decharge/", views_bordereaux.decharge, name="finance_bordereau_decharge"),
     path("finance/bordereaux/<int:id_reversement>/annuler/", views_bordereaux.annuler_bordereau, name="finance_bordereau_annuler"),
+    path("finance/bordereaux/<int:id_reversement>/paiement/", views_bordereaux.corriger_paiement, name="finance_bordereau_paiement"),
     path("finance/tableau-reversement/", views_bordereaux.tableau, name="finance_tableau_reversement"),
     path("finance/tableau-reversement/excel/", views_bordereaux.tableau_excel, name="finance_tableau_reversement_excel"),
     # Apporteurs d'affaires : rattachement aux affaires, commissions, règlements (production/apporteurs.py)
@@ -928,6 +930,7 @@ urlpatterns = [
     path("caisse/reglements/", decaissements.vue_reglements, name="caisse-reglements"),
     path("caisse/reglements/<int:id_encaissement>/decaissement/", decaissements.vue_decaissement, name="caisse-reglement-decaissement"),
     path("caisse/decaissements/", decaissements.vue_decaissements, name="caisse-decaissements"),
+    path("caisse/decaissements/<int:id_decaissement>/cloture/", decaissements.vue_cloture, name="caisse-decaissement-cloture"),
     # Ristournes (quittances négatives des avenants de retrait et de résiliation) : remboursement ou imputation en caisse
     path("caisse/ristournes/", ristournes.ristournes, name="caisse-ristournes"),
     path("caisse/ristournes/<int:idquittance>/imputation/primes/", ristournes.imputation_primes, name="caisse-ristourne-primes"),
@@ -960,6 +963,8 @@ urlpatterns = [
         ChequeDecaissementView.as_view(),
         name="cheque-decaissement",
     ),
+    # Annulation définitive faite par erreur : le chèque redevient réencaissable et réutilisable
+    path("cheques/<int:id_cheque>/retablissement/", ChequeRetablissementView.as_view(), name="cheque-retablissement"),
     path(
         "cheques/<int:id_cheque>/quittances/",
         ChequeQuittancesView.as_view(),

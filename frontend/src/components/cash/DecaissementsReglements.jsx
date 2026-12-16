@@ -9,12 +9,14 @@ import { printRecuEncaissement } from '../../utils/exportUtils';
 import { Modal } from '../common/Modal';
 import { StatusBadge } from '../common/StatusBadge';
 import { MontantSaisi } from '../common/MontantSaisi';
+import { saisirTexte } from '../../utils/dialogue';
 import { ChampsReglement, champsReglementApi, natureMode, reglementVide } from './ChampsReglement';
+import { SuiteAnnulation } from './SuiteAnnulation';
 
 /* =========================================================================
    Décaissement de tout règlement autre qu'un chèque du portefeuille : espèces, virement, paiement mobile, carte, traite, compensation.
    Le règlement est contre-passé (ses quittances redeviennent à encaisser), avec un motif et une date, puis se réencaisse comme un chèque
-   impayé. Serveur : production/decaissements.py.
+   impayé, ou reste annulé définitivement : rien à réencaisser (demande du 2026-12-16). Serveur : production/decaissements.py.
    ========================================================================= */
 const fcfa = (v) => `${Math.round(Number(v) || 0).toLocaleString('fr-FR')} F`;
 const dateFr = (iso) => (iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '');
@@ -87,7 +89,9 @@ export const ReglementsDecaissables = ({ onDecaisse }) => {
     if (envoi) return;
     setEnvoi(true);
     try {
-      const res = await cashApi.decaisserReglement(decaissement.reglement.IdEncaissement, { motif: decaissement.motif.trim(), date_decaissement: decaissement.date });
+      const res = await cashApi.decaisserReglement(decaissement.reglement.IdEncaissement, {
+        motif: decaissement.motif.trim(), date_decaissement: decaissement.date, definitif: decaissement.suite === 'DEFINITIF',
+      });
       success(res.data?.Message || 'Règlement annulé.');
       setDecaissement(null);
       charger();
@@ -144,7 +148,7 @@ export const ReglementsDecaissables = ({ onDecaisse }) => {
                     {peutDecaisser && (
                       <button type="button" className="btn btn-secondary" style={{ ...PETIT, color: r.Decaissable ? '#f87171' : undefined }} disabled={!r.Decaissable}
                         title={r.Decaissable ? 'Annule cet encaissement : ses quittances redeviennent à encaisser' : r.Refus}
-                        onClick={() => setDecaissement({ reglement: r, motif: '', date: aujourdhui() })}>
+                        onClick={() => setDecaissement({ reglement: r, motif: '', date: aujourdhui(), suite: '' })}>
                         <Ban size={13} /> Annuler
                       </button>
                     )}
@@ -171,6 +175,7 @@ export const ReglementsDecaissables = ({ onDecaisse }) => {
               {decaissement.reglement.Reference && <>, référence {decaissement.reglement.Reference}</>}.
               {' '}L'encaissement est annulé : les quittances {decaissement.reglement.Quittances || ''} redeviennent à encaisser.
             </div>
+            <SuiteAnnulation valeur={decaissement.suite} onChange={(suite) => setDecaissement((d) => ({ ...d, suite }))} />
             <div className="form-group">
               <label className="form-label" htmlFor="dec-motif">Motif de l'annulation (* requis)</label>
               <textarea id="dec-motif" className="form-control" rows={3} required minLength={5} maxLength={230} value={decaissement.motif}
@@ -184,7 +189,9 @@ export const ReglementsDecaissables = ({ onDecaisse }) => {
             </div>
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1rem' }}>
               <button type="button" className="btn btn-secondary" onClick={() => setDecaissement(null)}>Fermer</button>
-              <button type="submit" className="btn btn-primary" disabled={envoi || decaissement.motif.trim().length < 5}>{envoi ? 'Enregistrement…' : 'Annuler le règlement'}</button>
+              <button type="submit" className="btn btn-primary" disabled={envoi || !decaissement.suite || decaissement.motif.trim().length < 5}>
+                {envoi ? 'Enregistrement…' : decaissement.suite === 'DEFINITIF' ? 'Annuler définitivement' : 'Annuler le règlement'}
+              </button>
             </div>
           </form>
         )}
@@ -202,6 +209,7 @@ export const HistoriqueDecaissements = ({ modes, banques, onBanqueCreee, version
   const [reencaissement, setReencaissement] = useState(null);
   const [envoi, setEnvoi] = useState(false);
   const peutEncaisser = aLeDroit('encaissements.create');
+  const peutAnnuler = aLeDroit('encaissements.cancel');
 
   const charger = useCallback(async () => {
     setChargement(true);
@@ -215,6 +223,21 @@ export const HistoriqueDecaissements = ({ modes, banques, onBanqueCreee, version
   }, [statut, toastError]);
   useEffect(() => { charger(); }, [charger, version]);
 
+  // Rien ne sera réencaissé : l'annulation devient définitive
+  const clore = async (d) => {
+    const motif = await saisirTexte({
+      titre: `Annuler définitivement la pièce ${d.NumeroPiece}`,
+      message: `Règlement ${d.Mode.toLowerCase()} de ${fcfa(d.Montant)} : rien ne restera à réencaisser. Indiquez le motif (au moins 5 caractères).`,
+      minimum: 5, maximum: 150, confirmer: 'Annuler définitivement', ton: 'danger',
+    });
+    if (!motif) return;
+    try {
+      success((await cashApi.cloreDecaissement(d.IdDecaissement, motif)).Message);
+      charger();
+    } catch (err) {
+      toastError(messageErreur(err, "L'annulation définitive n'a pas pu être enregistrée."));
+    }
+  };
   const ouvrir = (d) => {
     // Montant restant réparti sur les quittances du règlement d'origine, dans l'ordre, sans dépasser leur reste dû
     let aRepartir = d.ResteAReencaisser;
@@ -265,7 +288,7 @@ export const HistoriqueDecaissements = ({ modes, banques, onBanqueCreee, version
   return (
     <div className="glass-panel" style={{ padding: '1.5rem', display: 'flex', flexDirection: 'column', gap: '1rem' }}>
       <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>
-        {[['', 'Tous'], ['A_REENCAISSER', 'À réencaisser'], ['REENCAISSE', 'Réencaissés']].map(([code, libelle]) => (
+        {[['', 'Tous'], ['A_REENCAISSER', 'À réencaisser'], ['REENCAISSE', 'Réencaissés'], ['DEFINITIF', 'Définitives']].map(([code, libelle]) => (
           <button key={code || 'tous'} type="button" className={`btn ${statut === code ? 'btn-primary' : 'btn-secondary'}`} style={{ padding: '0.35rem 0.75rem', fontSize: '0.8rem' }}
             onClick={() => setStatut(code)}>{libelle}</button>
         ))}
@@ -284,13 +307,16 @@ export const HistoriqueDecaissements = ({ modes, banques, onBanqueCreee, version
                 <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.76rem' }}>{d.Quittances.map((q) => q.Numero).join(', ') || '-'}</td>
                 <td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(d.Montant)}</td>
                 <td style={{ textAlign: 'right' }}>{fcfa(d.Reencaisse)}</td>
-                <td><StatusBadge label={d.LibelleStatut} color={{ REENCAISSE: 'amber', REPORTE: 'slate' }[d.Statut] || 'rose'} /></td>
+                <td><StatusBadge label={d.LibelleStatut} color={{ REENCAISSE: 'amber', REPORTE: 'slate', DEFINITIF: 'slate' }[d.Statut] || 'rose'} /></td>
                 <td style={{ maxWidth: 260 }}>{d.Motif}</td>
                 <td>
                   <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
                     <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => imprimerBon(d)} title="Bon d'annulation à faire signer"><Printer size={13} /> Bon</button>
                     {peutEncaisser && d.Statut === 'A_REENCAISSER' && (
                       <button type="button" className="btn btn-primary" style={PETIT} onClick={() => ouvrir(d)} title="Réencaisser les quittances de ce règlement"><RotateCcw size={13} /> Réencaisser</button>
+                    )}
+                    {peutAnnuler && d.Statut === 'A_REENCAISSER' && (
+                      <button type="button" className="btn btn-secondary" style={{ ...PETIT, color: 'var(--accent-rose)' }} onClick={() => clore(d)} title="Fonds rendus ou saisie par erreur : rien à réencaisser"><Ban size={13} /> Définitivement</button>
                     )}
                   </div>
                 </td>

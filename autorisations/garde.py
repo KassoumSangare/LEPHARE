@@ -471,8 +471,12 @@ REGLES = [
     R("POST", r"(contratpourencaissement/|encaissementrecherche/)", "encaissements.view", lecture=True),
     R("POST", r"(encaissement/(?P<pk>\d+)/annuler/|cheques/(?P<id_cheque>\d+)/decaissement/)", "encaissements.cancel",
       objet="encaissement", cles=("pk", "id_cheque")),
+    # Chèque annulé définitivement par erreur, rétabli : même droit et même motif que son annulation
+    R("POST", r"cheques/(?P<id_cheque>\d+)/retablissement/?$", "encaissements.cancel", objet="cheque", cles=("id_cheque",),
+      action="encaissements.cheque.retablissement"),
     # Décaissement de tout autre règlement : même droit et même motif que le chèque impayé
     R("POST", r"caisse/reglements/(?P<id_encaissement>\d+)/decaissement/?$", "encaissements.cancel", objet="encaissement", cles=("id_encaissement",)),
+    R("POST", r"caisse/decaissements/(?P<id_decaissement>\d+)/cloture/?$", "encaissements.cancel", objet="decaissement", cles=("id_decaissement",)),
     R("GET", r"caisse/(reglements|decaissements)/?$", "encaissements.view"),
     # Ristournes (production/ristournes.py) : remboursement ou imputation par la caisse, annulation d'une saisie erronée
     R("GET", r"caisse/ristournes/((?P<idquittance>\d+)/imputation/primes/)?$", "encaissements.view"),
@@ -518,6 +522,9 @@ REGLES = [
     # compagnie ; annulation d'un bordereau = droit dédié « Annuler un reversement », motif obligatoire (2026-11-24)
     R("POST", r"finance/bordereaux/(?P<id_reversement>\d+)/annuler/", "reversements.cancel", objet="reversement",
       cles=("id_reversement",)),
+    # Paiement du cabinet mal saisi (date, n° ou banque du chèque) : même droit que son enregistrement
+    R("POST", r"finance/bordereaux/(?P<id_reversement>\d+)/paiement/", "reversements.validate", objet="reversement",
+      cles=("id_reversement",), action="reversements.paiement_correction"),
     R("POST", r"finance/bordereaux/(?P<id_reversement>\d+)/decharge/", "reversements.create", objet="reversement",
       cles=("id_reversement",)),
     R("POST", r"finance/bordereaux/$", "reversements.create", objet="reversement"),

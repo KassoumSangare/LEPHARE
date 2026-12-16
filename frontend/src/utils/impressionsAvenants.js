@@ -1,6 +1,6 @@
 import { contractApi } from '../api/endpoints';
 import { ouvrirApercuImpression } from './apercuImpression';
-import { numberToFrenchWords, printContratConditionsParticulieres } from './exportUtils';
+import { estDevisDommages, numberToFrenchWords, printContratConditionsParticulieres, printContratFacture, printPieceDommages } from './exportUtils';
 import { espaceSignatureManuscrite, logoCabinetEntete, nomCabinet, villeSignature } from './parametrage';
 
 /* =========================================================================
@@ -123,6 +123,25 @@ ${STYLES}</style></head><body>${contenu}</body></html>`);
     ecrire(corps(d), `${TITRES[d.Type]} ${d.NumeroPolice}`);
   } catch (err) {
     ecrire(`<p style="color:#b91c1c">${e(err?.response?.data?.error || 'Avenant indisponible pour le moment.')}</p>`);
+  }
+};
+
+/** Facture d'un avenant (demande du 2026-12-16 : la tirer après une ristourne) : celle de la fiche de l'avenant, ouverte d'un autre écran. */
+export const imprimerFactureAvenant = async (idContrat) => {
+  const fenetre = ouvrirApercuImpression();
+  if (!fenetre) return;
+  const message = (texte) => {
+    fenetre.document.open();
+    fenetre.document.write(`<p style="font-family:Arial;padding:20px;">${e(texte)}</p>`);
+    fenetre.document.close();
+  };
+  message('Préparation de la facture…');
+  try {
+    const contrat = await contractApi.getContractDetail(idContrat);
+    if (estDevisDommages(contrat)) await printPieceDommages(idContrat, 'facture', { fenetre });
+    else await printContratFacture(contrat, { fenetre });
+  } catch {
+    message('Impossible de préparer la facture. Veuillez réessayer.');
   }
 };
 

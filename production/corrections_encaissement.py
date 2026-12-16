@@ -2,20 +2,27 @@
 Correction d'un encaissement saisi par erreur (demande du 2026-11-11 : « souvent lors de l'encaissement l'utilisateur se trompe de
 client à encaisser, de numéro de référence du chèque ou autre : permets l'annulation »).
 
-Trois cas, du plus léger au plus lourd :
+Cinq cas, du plus léger au plus lourd (les deux derniers depuis le 2026-12-16 : « annuler complètement un chèque, pas forcément réutiliser
+ce chèque », « plusieurs possibilités pour la correction ») :
 1. RÉFÉRENCES : n° du chèque (du virement, de la traite), banque, montant initial du chèque, émetteur, dates d'émission et de
-   réception, bordereau d'espèces, reçu de l'opérateur, compensation, ordre du règlement. Montant, client et quittances ne changent
+   réception, bordereau d'espèces, reçu de l'opérateur, compensation, ordre du règlement. N°, banque et date d'émission sont ceux du
+   chèque : reportés sur toutes les pièces qu'il règle. Montant, client et quittances ne changent
    pas : corrigé sur place (le chèque du portefeuille et toutes les pièces qu'il règle avec lui), avant et après au journal d'audit.
 2. ANNULER ET RÉAFFECTER : mauvais client, mauvaise quittance, mauvais montant ou mauvais mode. La pièce est contre-passée
    (sp_annulation_encaissement : ligne négative, quittances de nouveau à encaisser, solde du client rétabli), son chèque libéré, puis le
    bon encaissement est enregistré (database.save_premium_collection) dans la même transaction : tout ou rien.
-3. ANNULER : saisie en double ou sans objet. Contre-passation seule : l'argent n'a pas été reçu deux fois, il n'y a rien à
+3. ANNULER la pièce : saisie en double ou sans objet. Contre-passation seule : l'argent n'a pas été reçu deux fois, il n'y a rien à
    réencaisser, à la différence de l'annulation du Portefeuille des règlements (production/decaissements.py) où l'argent sort.
 
 Qui : l'auteur de la saisie le jour même (droit encaissements.create, il corrige sa propre erreur aussitôt), sinon un responsable
 (droit encaissements.cancel). Motif obligatoire. Refus : pièce déjà annulée, contre-passation, reversée à la compagnie, commission
 réclamée, chèque déclaré impayé ; réaffectation d'un paiement mobile DistriPay (sa transaction ne sert qu'une fois).
 Trace : motif « Correction : … » sur la pièce annulée, entrée « encaissements.correction » au journal d'audit (avant, après, pièces).
+
+4. REMPLACER le moyen de paiement : les mêmes quittances sont réglées autrement (autre chèque, virement, espèces). L'ancien chèque reste
+   utilisable, ou il est annulé définitivement avec toutes ses pièces, que le nouveau règlement reprend.
+5. ANNULER TOUT LE CHÈQUE : rendu au client, perdu, saisi par erreur. Toutes ses pièces sont contre-passées et il ne sert plus (statut
+   ANNULE, database.decaisser_cheque_impaye) ; un responsable peut le rétablir dans le Portefeuille des règlements.
 
 Routes : GET caisse/encaissements/du-jour/, GET caisse/encaissements/<id>/correction/,
 POST caisse/encaissements/<id>/correction/references/, POST caisse/encaissements/<id>/correction/annulation/.
@@ -38,7 +45,7 @@ from autorisations.journal import journaliser
 from autorisations.rbac import a_le_droit
 from core.date_parser import date_emission_du_jour
 
-from .decaissements import MODES_EXCLUS, SQL_REFERENCE, SQL_REVERSE
+from .decaissements import MODES_EXCLUS, SQL_REFERENCE, SQL_REVERSE, refus_reverse, rouvrir_cheque_origine
 from .renouvellement import AUTHENTIFICATION, _lignes
 
 logger = logging.getLogger(__name__)
@@ -46,6 +53,7 @@ logger = logging.getLogger(__name__)
 ACTION_JOURNAL = "encaissements.correction"
 MOTIF_MINIMUM = 5
 ORDRES = ("CABINET", "COMPAGNIE")
+CAS_ANNULATION = ("ANNULATION", "REAFFECTATION", "REMPLACEMENT", "CHEQUE")
 # Champs de référence corrigeables : (clé de l'API, colonne de stdencaissement, longueur, libellé)
 CHAMPS_TEXTE = {
     "numero": ("numerocheque", 50, "Numéro"),
@@ -158,7 +166,8 @@ def _fiche(cursor, id_encaissement, verrou=False):
     f = lignes[0]
     f["quittances"] = _lignes(cursor, """
         SELECT de.iddetailencaissement, TRIM(de.numeroquittance) AS numero, de.montant_encaissement AS montant, q.idquittance,
-               TRIM(COALESCE(q.numeropolice, '')) AS police, NULLIF(TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')), '') AS client
+               TRIM(COALESCE(q.numeropolice, '')) AS police, NULLIF(TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')), '') AS client,
+               GREATEST(COALESCE(q.primettc, 0) - COALESCE(q.mt_encaisse, 0), 0) AS restedu
         FROM stddetailencaissement de
         LEFT JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
         LEFT JOIN stdclient cl ON cl.idclient = q.idclient
@@ -171,6 +180,17 @@ def _fiche(cursor, id_encaissement, verrou=False):
         FROM stdchequeoperation op JOIN stdcheque c ON c.idcheque = op.idcheque
         WHERE op.idencaissement = %s {"FOR UPDATE OF c" if verrou else ""}""", [id_encaissement])
     f["cheque"] = cheques[0] if cheques else None
+    if f["cheque"]:
+        # Toutes les pièces en cours du chèque : annulées ensemble avec lui
+        f["cheque"]["pieces"] = _lignes(cursor, f"""
+            SELECT e.idencaissement, TRIM(e.numeropiece) AS numeropiece, e.montantencaissement AS montant, e.idutilisateur,
+                   e.dateencaissement::date AS dateencaissement, e.idchequeimpaye, {SQL_REVERSE} AS reverse,
+                   (SELECT STRING_AGG(DISTINCT NULLIF(TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')), ''), ', ')
+                    FROM stddetailencaissement de JOIN stdquittance q ON q.numeroquittance = de.numeroquittance JOIN stdclient cl ON cl.idclient = q.idclient
+                    WHERE de.idencaissement = e.idencaissement) AS clients
+            FROM stdchequeoperation op JOIN stdencaissement e ON e.idencaissement = op.idencaissement
+            WHERE op.idcheque = %s AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0
+            ORDER BY e.idencaissement""", [f["cheque"]["idcheque"]])
     numeros = [q["numero"] for q in f["quittances"]]
     cursor.execute("""SELECT EXISTS (SELECT 1 FROM std_detail_reclamation_commission d JOIN std_reclamation_commission r ON r.id = d.reclamation_id
                                      JOIN stdquittance q ON q.idquittance = d.quittance_id
@@ -195,16 +215,20 @@ def _refus_commun(f):
         return "Ce mouvement est une contre-passation : il ne se corrige pas."
     if f["code_mode"] in MODES_EXCLUS:
         return "Ce mode (annulation, contrepartie, décaissement de prime mal affectée) ne se corrige pas."
-    if f["cheque"] and f["cheque"]["statut"] in ("IMPAYE", "REENCAISSE"):
+    if f["cheque"] and f["cheque"]["statut"] in ("IMPAYE", "REENCAISSE", "ANNULE"):
         return "Le chèque de cette pièce est annulé dans le Portefeuille des règlements : il s'y réencaisse."
     return ""
 
 
 def droits(user, f):
-    """{References | Annulation | Reaffectation: raison du refus, vide si permis} pour cet utilisateur."""
+    """{References | Annulation | Reaffectation | Remplacement | Cheque: raison du refus, vide si permis} pour cet utilisateur."""
     responsable = a_le_droit(user, "encaissements.cancel")
-    auteur_du_jour = (f["idutilisateur"] == getattr(user, "id", None) and f["dateencaissement"] == date_emission_du_jour()
-                      and a_le_droit(user, "encaissements.create"))
+    caisse, jour = a_le_droit(user, "encaissements.create"), date_emission_du_jour()
+
+    def saisie_du_jour(piece):
+        return caisse and piece["idutilisateur"] == getattr(user, "id", None) and piece["dateencaissement"] == jour
+
+    auteur_du_jour = saisie_du_jour(f)
     commun = _refus_commun(f)
     habilitation = "" if responsable or auteur_du_jour else (
         "Seul l'auteur de la saisie peut la corriger le jour même ; ensuite, un responsable (droit « Annuler un encaissement »).")
@@ -215,7 +239,17 @@ def droits(user, f):
         "La commission de cette quittance est déjà réclamée à la compagnie." if f["commission_reclamee"] else "")
     reaffectation = annulation or ("Paiement mobile DistriPay : sa transaction ne sert qu'une fois. Annulez la pièce puis encaissez de "
                                    "nouveau depuis la caisse." if f["code_mode"] == "PYM" and _distripay(f["referencetransaction"]) else "")
-    return {"References": references, "Annulation": annulation, "Reaffectation": reaffectation}
+    # Tout le chèque : la règle vaut pour chacune des pièces qu'il règle
+    cheque = "Cette pièce n'est pas réglée par un chèque du portefeuille."
+    if f["cheque"]:
+        pieces = f["cheque"]["pieces"]
+        reversees = [p["numeropiece"] for p in pieces if p["reverse"]]
+        cheque = annulation or (
+            f"Ce chèque règle aussi une prime déjà remise à la compagnie (pièce {', '.join(reversees)}) : annulez d'abord son bordereau."
+            if reversees else
+            "Ce chèque règle aussi des pièces saisies par d'autres ou un autre jour : seul un responsable peut l'annuler en entier."
+            if not responsable and not all(saisie_du_jour(p) for p in pieces) else "")
+    return {"References": references, "Annulation": annulation, "Reaffectation": reaffectation, "Remplacement": annulation, "Cheque": cheque}
 
 
 def _historique(cursor, id_encaissement):
@@ -246,9 +280,11 @@ def fiche(user, id_encaissement):
         },
         "Cheque": {"IdCheque": c["idcheque"], "Numero": c["numero"], "MontantInitial": _nombre(c["montantinitial"]),
                    "SoldeDisponible": _nombre(c["soldedisponible"]), "Statut": c["statut"], "Echeancier": bool(c["dateecheance"]),
-                   "AutresPieces": c["autres"]} if c else None,
+                   "AutresPieces": c["autres"],
+                   "Pieces": [{"IdEncaissement": p["idencaissement"], "NumeroPiece": p["numeropiece"] or "", "Montant": _nombre(p["montant"]),
+                               "Date": _iso(p["dateencaissement"]), "Clients": p["clients"] or ""} for p in c["pieces"]]} if c else None,
         "Quittances": [{"IdDetailEncaissement": q["iddetailencaissement"], "Numero": q["numero"], "Police": q["police"], "Client": q["client"] or "",
-                        "Montant": _nombre(q["montant"])} for q in f["quittances"]],
+                        "Montant": _nombre(q["montant"]), "ResteDu": _nombre(q["restedu"])} for q in f["quittances"]],
         "Reencaissement": bool(f["idchequeimpaye"] or f["iddecaissement"]),
         "Refus": droits(user, f),
         "Historique": historique,
@@ -295,6 +331,7 @@ def corriger_references(user, id_encaissement, donnees):
         cheque = f["cheque"]
         bancaire, especes = bool(f["mode_bancaire"]), f["code_mode"] == "ESP"
         nouveau, avant, apres = {}, {}, {}
+        pieces_ordre = []
 
         def changer(colonne, libelle, ancien, valeur):
             if (ancien or None) != (valeur or None):
@@ -337,10 +374,22 @@ def corriger_references(user, id_encaissement, donnees):
             ordre = str(donnees.get("ordre") or "").strip().upper()
             if ordre not in ORDRES:
                 raise ErreurCorrection("Ordre du règlement inconnu.")
+            # L'ordre décide du bordereau (reversement de prime ou réclamation de commission) : figé une fois la prime transmise
+            if ordre != f["ordrereglement"] and f["reverse"]:
+                raise ErreurCorrection("Cette prime est déjà sur un bordereau remis à la compagnie : annulez d'abord ce bordereau, puis "
+                                       "corrigez l'ordre du règlement.")
+            # Un chèque n'a qu'un bénéficiaire : ses autres pièces, pas encore transmises, suivent
+            if ordre != f["ordrereglement"] and cheque:
+                cursor.execute(f"""SELECT e.idencaissement FROM stdchequeoperation op JOIN stdencaissement e ON e.idencaissement = op.idencaissement
+                                   WHERE op.idcheque = %s AND e.idencaissement <> %s AND NOT COALESCE(e.piece_annulee, FALSE)
+                                     AND e.montantencaissement > 0 AND COALESCE(e.ordrereglement, 'CABINET') <> %s AND NOT {SQL_REVERSE}""",
+                               [cheque["idcheque"], id_encaissement, ordre])
+                pieces_ordre = sorted(l[0] for l in cursor.fetchall())
             if ordre == "COMPAGNIE" and ordre != f["ordrereglement"]:
                 cursor.execute("""SELECT COUNT(DISTINCT COALESCE(ct.idcompagnie, q.idaperiteur)) FROM stdquittance q
                                   LEFT JOIN LATERAL (SELECT c.idcompagnie FROM stdcontrat c WHERE c.idquittance = q.idquittance ORDER BY c.idcontrat LIMIT 1) ct ON TRUE
-                                  WHERE q.numeroquittance = ANY(%s)""", [[q["numero"] for q in f["quittances"]]])
+                                  WHERE q.numeroquittance IN (SELECT de.numeroquittance FROM stddetailencaissement de WHERE de.idencaissement = ANY(%s))""",
+                               [[id_encaissement, *pieces_ordre]])
                 if cursor.fetchone()[0] > 1:
                     raise ErreurCorrection("Un règlement à l'ordre d'une compagnie ne peut régler que des primes de cette compagnie.")
             changer("ordrereglement", "À l'ordre de", f["ordrereglement"], ordre)
@@ -349,6 +398,9 @@ def corriger_references(user, id_encaissement, donnees):
         final = {c: nouveau.get(c, f.get({"idbanque": "idbanque"}.get(c, c))) for c in ("numerocheque", "idbanque", "numerorecuoperateur", "motifcompensation")}
         if f["code_mode"] == "CHQ" and ((final["idbanque"] or 1) <= 1 or not final["numerocheque"]):
             raise ErreurCorrection("Un chèque porte sa banque et son numéro.")
+        if (f["code_mode"] == "CHQ" and {"datecheque", "ordrereglement"} & nouveau.keys() and not nouveau.get("datecheque", f["datecheque"])
+                and nouveau.get("ordrereglement", f["ordrereglement"]) == "COMPAGNIE"):
+            raise ErreurCorrection("La date d'émission du chèque est à renseigner : elle figure sur le bordereau remis à la compagnie.")
         if f["code_mode"] == "PYM" and "numerorecuoperateur" in nouveau and nouveau["numerorecuoperateur"]:
             cursor.execute("""SELECT 1 FROM stdencaissement WHERE UPPER(TRIM(numerorecuoperateur)) = %s AND idencaissement <> %s
                               AND NOT COALESCE(piece_annulee, FALSE) LIMIT 1""", [nouveau["numerorecuoperateur"], id_encaissement])
@@ -357,7 +409,7 @@ def corriger_references(user, id_encaissement, donnees):
         if f["mode_compensation"] and not final["motifcompensation"]:
             raise ErreurCorrection("Le motif de la compensation doit être précisé.")
 
-        # Chèque du portefeuille : numéro, banque et montant initial portés par le chèque et par toutes les pièces qu'il règle
+        # Chèque du portefeuille : numéro, banque, date d'émission et montant initial portés par le chèque et par toutes les pièces qu'il règle
         pieces = [id_encaissement]
         maj_cheque = {}
         if cheque:
@@ -378,7 +430,7 @@ def corriger_references(user, id_encaissement, donnees):
                                                .replace(",", " "))
                     maj_cheque.update({"montantinitial": initial, "soldedisponible": initial - utilise})
                     avant["Montant initial du chèque"], apres["Montant initial du chèque"] = _nombre(cheque["montantinitial"]), _nombre(initial)
-            if "numerocheque" in nouveau or "idbanque" in nouveau:
+            if {"numerocheque", "idbanque", "datecheque"} & nouveau.keys():
                 cursor.execute("""SELECT op.idencaissement FROM stdchequeoperation op JOIN stdencaissement e ON e.idencaissement = op.idencaissement
                                   WHERE op.idcheque = %s AND NOT COALESCE(e.piece_annulee, FALSE)""", [cheque["idcheque"]])
                 pieces = sorted({id_encaissement, *(l[0] for l in cursor.fetchall())})
@@ -391,10 +443,14 @@ def corriger_references(user, id_encaissement, donnees):
             colonnes = dict(nouveau)
             cursor.execute(f"UPDATE stdencaissement SET {', '.join(f'{c} = %s' for c in colonnes)}, updated_at = now() WHERE idencaissement = %s",
                            [*colonnes.values(), id_encaissement])
-            communs = {c: v for c, v in nouveau.items() if c in ("numerocheque", "idbanque")}
+            communs = {c: v for c, v in nouveau.items() if c in ("numerocheque", "idbanque", "datecheque")}
             if communs and len(pieces) > 1:
                 cursor.execute(f"UPDATE stdencaissement SET {', '.join(f'{c} = %s' for c in communs)}, updated_at = now() "
                                f"WHERE idencaissement = ANY(%s) AND idencaissement <> %s", [*communs.values(), pieces, id_encaissement])
+            if pieces_ordre and "ordrereglement" in nouveau:
+                cursor.execute("UPDATE stdencaissement SET ordrereglement = %s, updated_at = now() WHERE idencaissement = ANY(%s)",
+                               [nouveau["ordrereglement"], pieces_ordre])
+                pieces = sorted({*pieces, *pieces_ordre})
         description = (f"Pièce {f['numeropiece']} : références corrigées ({', '.join(avant)})"
                        + (f", reportées sur les {len(pieces) - 1} autre(s) pièce(s) du même chèque" if len(pieces) > 1 else ""))
         journaliser(utilisateur=user, module="encaissements", action=ACTION_JOURNAL, objet_type="encaissement", objet_id=id_encaissement,
@@ -422,6 +478,56 @@ def _liberer_cheque(cursor, f):
         cursor.execute("DELETE FROM stdcheque WHERE idcheque = %s", [c["idcheque"]])
 
 
+def _contre_passer(cursor, user, id_encaissement, texte):
+    """Contre-passation d'une pièce (ligne négative, quittances de nouveau à encaisser). Renvoie la contre-passation."""
+    cursor.execute("CALL sp_annulation_encaissement(%s, %s, %s, %s, %s, %s);", [id_encaissement, user.id, date_emission_du_jour(), texte[:255], 0, ""])
+    ligne = cursor.fetchone()
+    if not ligne or not ligne[0]:
+        raise ErreurCorrection((ligne[1] if ligne and ligne[1] else "L'annulation n'a pas pu être enregistrée.").split("\n")[0])
+    return ligne[0]
+
+
+def _annuler_cheque(cursor, user, f, texte):
+    """Annulation définitive du chèque de la pièce et de toutes ses pièces en cours (database.decaisser_cheque_impaye)."""
+    from .database import decaisser_cheque_impaye
+
+    refus = refus_reverse(cursor, [p["idencaissement"] for p in f["cheque"]["pieces"]], "Ce chèque")
+    if refus:
+        raise ErreurCorrection(refus)
+    try:
+        return decaisser_cheque_impaye(user, f["cheque"]["idcheque"], texte, date_emission_du_jour(), definitif=True)
+    except (APIException, ErreurDjango) as erreur:
+        raise ErreurCorrection(_message(erreur)) from erreur
+
+
+def _liens_reencaissement(cursor, f, pieces):
+    """Chèque impayé ou règlement annulé que ces pièces réencaissaient : le nouveau règlement le réencaisse à leur place."""
+    if _table(cursor, "lephare_decaissement_reencaissement"):
+        cursor.execute("""SELECT DISTINCT e.idchequeimpaye, r.iddecaissement FROM stdencaissement e
+                          LEFT JOIN lephare_decaissement_reencaissement r ON r.idencaissement = e.idencaissement
+                          WHERE e.idencaissement = ANY(%s)""", [pieces])
+        liens = cursor.fetchall()
+    else:
+        liens = [(f["idchequeimpaye"], None)]
+    if len(liens) > 1:
+        raise ErreurCorrection("Les pièces de ce chèque réencaissent des règlements différents : annulez tout le chèque, puis encaissez de nouveau "
+                               "ses quittances à la caisse.")
+    id_cheque_impaye, id_decaissement = liens[0]
+    reference = {"reference_reencaissement": f["referencereencaissement"] or f["numeropiece"]}
+    if id_cheque_impaye:
+        return {"id_cheque_impaye": id_cheque_impaye, **reference}
+    return {"id_decaissement": id_decaissement, **reference} if id_decaissement else {}
+
+
+def _quittances_du_cheque(cursor, pieces):
+    """Quittances réglées par ces pièces, montants additionnés : ce que le nouveau règlement doit reprendre."""
+    return _lignes(cursor, """
+        SELECT TRIM(de.numeroquittance) AS numero, SUM(de.montant_encaissement) AS montant, MAX(TRIM(COALESCE(q.numeropolice, ''))) AS police,
+               MAX(NULLIF(TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')), '')) AS client
+        FROM stddetailencaissement de LEFT JOIN stdquittance q ON q.numeroquittance = de.numeroquittance LEFT JOIN stdclient cl ON cl.idclient = q.idclient
+        WHERE de.idencaissement = ANY(%s) GROUP BY 1 ORDER BY MIN(de.iddetailencaissement)""", [pieces])
+
+
 def _instrument(f, saisi):
     """Moyen de paiement du nouvel encaissement : celui de la pièce annulée, sinon celui corrigé à l'écran."""
     if saisi:
@@ -437,77 +543,123 @@ def _instrument(f, saisi):
     }
 
 
+def _liste_a_encaisser(lignes):
+    """Quittances et montants du nouvel encaissement, choisis à l'écran (plusieurs quittances possibles)."""
+    liste = [{"numero_quittance": str(q.get("numero_quittance") or "").strip(),
+              "montant_encaissement": str(_montant(q.get("montant_encaissement"), "Montant"))} for q in (lignes or [])]
+    liste = [q for q in liste if q["numero_quittance"] and Decimal(q["montant_encaissement"]) > 0]
+    if not liste:
+        raise ErreurCorrection("Choisissez la bonne quittance et le montant à encaisser.")
+    if len({q["numero_quittance"] for q in liste}) != len(liste):
+        raise ErreurCorrection("Une même quittance est choisie deux fois.")
+    return liste
+
+
+def _meme_moyen(f, instrument):
+    """Le nouveau moyen de paiement est celui de la pièce : même mode, même banque, même numéro."""
+    cle = lambda v: re.sub(r"[^0-9A-Z]", "", str(v or "").upper())
+    return (int(instrument.get("mode_encaissement") or 0) == f["idmodepaiement"] and int(instrument.get("banque") or 1) == (f["idbanque"] or 1)
+            and cle(instrument.get("numero_cheque")) == cle(f["numerocheque"]) and cle(instrument.get("numero_recu_operateur")) == cle(f["numerorecuoperateur"]))
+
+
+def _francs(montant):
+    return f"{montant:,.0f}".replace(",", " ") + " F"
+
+
 def annuler(user, id_encaissement, donnees):
+    """Annulation de la pièce, seule ou suivie du bon encaissement, ou de tout son chèque. donnees : motif et cas (CAS_ANNULATION) ;
+    REAFFECTATION : reaffectation {liste_quittance, instrument} ; REMPLACEMENT : remplacement {instrument, ancien_cheque : ANNULER, GARDER}.
+    Une seule transaction : tout ou rien."""
     from .database import save_premium_collection
 
     motif = _motif(donnees.get("motif"))
-    reaffectation = donnees.get("reaffectation") or None
-    liste, quittances_apres = [], []
+    reaffectation, remplacement = donnees.get("reaffectation") or None, donnees.get("remplacement") or None
+    cas = str(donnees.get("cas") or ("REAFFECTATION" if reaffectation else "REMPLACEMENT" if remplacement else "ANNULATION")).strip().upper()
+    if cas not in CAS_ANNULATION:
+        raise ErreurCorrection("Correction inconnue.")
+    texte = f"Correction : {motif}"
+    nouveau, quittances_apres = None, []
     with transaction.atomic(), connection.cursor() as cursor:
         f = _fiche(cursor, id_encaissement, verrou=True)
-        refus = droits(user, f)["Reaffectation" if reaffectation else "Annulation"]
-        if refus:
-            raise ErreurCorrection(refus)
-        quittances_avant = [{"Quittance": q["numero"], "Police": q["police"], "Client": q["client"] or "", "Montant": _nombre(q["montant"])}
-                            for q in f["quittances"]]
-        nouveau = None
-        if reaffectation:
-            liste = [{"numero_quittance": str(q.get("numero_quittance") or "").strip(),
-                      "montant_encaissement": str(_montant(q.get("montant_encaissement"), "Montant"))}
-                     for q in (reaffectation.get("liste_quittance") or [])]
-            liste = [q for q in liste if q["numero_quittance"] and Decimal(q["montant_encaissement"]) > 0]
-            if not liste:
-                raise ErreurCorrection("Choisissez la bonne quittance et le montant à encaisser.")
-        texte = f"Correction : {motif}"
-        cursor.execute("CALL sp_annulation_encaissement(%s, %s, %s, %s, %s, %s);", [id_encaissement, user.id, date_emission_du_jour(), texte[:255], 0, ""])
-        ligne = cursor.fetchone()
-        if not ligne or not ligne[0]:
-            raise ErreurCorrection((ligne[1] if ligne and ligne[1] else "L'annulation n'a pas pu être enregistrée.").split("\n")[0])
-        id_contre_passation = ligne[0]
-        _liberer_cheque(cursor, f)
-        if f["idchequeimpaye"]:
-            # Le chèque impayé que cette pièce réencaissait redevient impayé (réencaissé de nouveau par la réaffectation, s'il y a lieu)
-            cursor.execute("""UPDATE stdcheque c SET statut = 'IMPAYE' WHERE c.idcheque = %s AND c.statut = 'REENCAISSE'
-                                AND COALESCE((SELECT SUM(e.montantencaissement) FROM stdencaissement e WHERE e.idchequeimpaye = c.idcheque
-                                              AND NOT COALESCE(e.piece_annulee, FALSE) AND e.montantencaissement > 0), 0) < COALESCE(c.montantimpaye, 0)""",
-                           [f["idchequeimpaye"]])
-        if reaffectation:
-            charge = _instrument(f, reaffectation.get("instrument"))
-            charge.update({"liste_quittance": liste, "montant_total": str(sum(Decimal(q["montant_encaissement"]) for q in liste))})
+        refus = droits(user, f)
+        instrument = liste = None
+        # Le chèque entier est annulé : demandé, ou remplacé par un autre règlement et déclaré sans valeur
+        tout_le_cheque = cas == "CHEQUE"
+        if cas == "REMPLACEMENT":
+            instrument = dict((remplacement or {}).get("instrument") or {})
+            if not instrument.get("mode_encaissement"):
+                raise ErreurCorrection("Choisissez le nouveau moyen de paiement.")
+            if _meme_moyen(f, instrument):
+                raise ErreurCorrection("C'est le moyen de paiement déjà enregistré : choisissez-en un autre, ou corrigez une référence.")
+            tout_le_cheque = bool(f["cheque"]) and str((remplacement or {}).get("ancien_cheque") or "").upper() == "ANNULER"
+        elif cas == "REAFFECTATION":
+            liste = _liste_a_encaisser((reaffectation or {}).get("liste_quittance"))
+            instrument = _instrument(f, (reaffectation or {}).get("instrument"))
+        raison = refus[{"ANNULATION": "Annulation", "REAFFECTATION": "Reaffectation", "REMPLACEMENT": "Remplacement", "CHEQUE": "Cheque"}[cas]] or (
+            refus["Cheque"] if tout_le_cheque else "")
+        if raison:
+            raise ErreurCorrection(raison)
+
+        annulees = f["cheque"]["pieces"] if tout_le_cheque else [{"idencaissement": id_encaissement, "numeropiece": f["numeropiece"], "montant": f["montant"]}]
+        ids = [p["idencaissement"] for p in annulees]
+        quittances = _quittances_du_cheque(cursor, ids)
+        quittances_avant = [{"Quittance": q["numero"], "Police": q["police"], "Client": q["client"] or "", "Montant": _nombre(q["montant"])} for q in quittances]
+        if cas == "REMPLACEMENT":
+            liste = [{"numero_quittance": q["numero"], "montant_encaissement": str(q["montant"])} for q in quittances]
+        liens = _liens_reencaissement(cursor, f, ids) if liste else {}
+
+        id_contre_passation = None
+        if tout_le_cheque:
+            _annuler_cheque(cursor, user, f, texte)
+        else:
+            id_contre_passation = _contre_passer(cursor, user, id_encaissement, texte)
+            _liberer_cheque(cursor, f)
             if f["idchequeimpaye"]:
-                charge.update({"id_cheque_impaye": f["idchequeimpaye"], "reference_reencaissement": f["referencereencaissement"] or f["numeropiece"]})
-            if f["iddecaissement"]:
-                charge.update({"id_decaissement": f["iddecaissement"], "reference_reencaissement": f["referencereencaissement"] or f["numeropiece"]})
+                # Réencaissé de nouveau par le bon encaissement, s'il y a lieu
+                rouvrir_cheque_origine(cursor, f["idchequeimpaye"])
+
+        if liste:
+            charge = {**instrument, **liens, "liste_quittance": liste, "montant_total": str(sum(Decimal(q["montant_encaissement"]) for q in liste))}
             try:
                 resultat = save_premium_collection(user, charge)
             except (APIException, ErreurDjango, ValueError, KeyError) as erreur:
                 raise ErreurCorrection(f"Nouvel encaissement refusé, rien n'est annulé : {_message(erreur)}") from erreur
             nouveau = _lignes(cursor, """SELECT e.idencaissement, TRIM(e.numeropiece) AS numeropiece, e.montantencaissement AS montant,
+                                                LOWER(TRIM(COALESCE(m.libellemodepaiement, ''))) AS mode,
                                                 (SELECT MIN(iddetailencaissement) FROM stddetailencaissement d WHERE d.idencaissement = e.idencaissement) AS iddetail
-                                         FROM stdencaissement e WHERE e.idencaissement = %s""", [resultat["id_encaissement"]])[0]
-            cursor.execute("UPDATE stdencaissement SET motifannulation = %s WHERE idencaissement = %s",
-                           [f"{texte} - remplacée par la pièce {nouveau['numeropiece']}"[:255], id_encaissement])
-            cursor.execute("""SELECT TRIM(de.numeroquittance), de.montant_encaissement, TRIM(COALESCE(q.numeropolice, '')),
-                                     NULLIF(TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')), '')
-                              FROM stddetailencaissement de LEFT JOIN stdquittance q ON q.numeroquittance = de.numeroquittance
-                              LEFT JOIN stdclient cl ON cl.idclient = q.idclient WHERE de.idencaissement = %s""", [nouveau["idencaissement"]])
-            quittances_apres = [{"Quittance": n, "Police": p, "Client": c or "", "Montant": _nombre(m)} for n, m, p, c in cursor.fetchall()]
-        montant = f"{f['montant']:,.0f}".replace(",", " ")
-        if nouveau:
-            description = (f"Pièce {f['numeropiece']} ({f['mode'].lower()}, {montant} F) annulée et réaffectée : nouvelle pièce "
-                           f"{nouveau['numeropiece']} sur {', '.join(q['Quittance'] for q in quittances_apres)}")
+                                         FROM stdencaissement e LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = e.idmodepaiement
+                                         WHERE e.idencaissement = %s""", [resultat["id_encaissement"]])[0]
+            cursor.execute("UPDATE stdencaissement SET motifannulation = %s WHERE idencaissement = ANY(%s)",
+                           [f"{texte} - remplacée par la pièce {nouveau['numeropiece']}"[:255], ids])
+            quittances_apres = [{"Quittance": q["numero"], "Police": q["police"], "Client": q["client"] or "", "Montant": _nombre(q["montant"])}
+                                for q in _quittances_du_cheque(cursor, [nouveau["idencaissement"]])]
+
+        # Ce qui a été fait, en une phrase (écran et journal)
+        pieces = ", ".join(p["numeropiece"] or str(p["idencaissement"]) for p in annulees)
+        objet = f"Pièce {pieces}" if len(annulees) == 1 else f"Pièces {pieces}"
+        pluriel = "s" if len(annulees) > 1 else ""
+        total = _francs(sum((p["montant"] for p in annulees), Decimal("0")))
+        fin_du_cheque = f" ; chèque n° {f['cheque']['numero']} annulé définitivement" if tout_le_cheque else ""
+        if cas == "CHEQUE":
+            description = (f"Chèque n° {f['cheque']['numero']} annulé définitivement, avec {'ses' if pluriel else 'sa'} {len(annulees)} pièce{pluriel} "
+                           f"({pieces}, {total})")
+        elif cas == "REMPLACEMENT":
+            description = f"{objet} ({f['mode'].lower()}, {total}) remplacée{pluriel} par la pièce {nouveau['numeropiece']} ({nouveau['mode']}){fin_du_cheque}"
+        elif cas == "REAFFECTATION":
+            description = (f"{objet} ({f['mode'].lower()}, {total}) annulée et réaffectée : nouvelle pièce {nouveau['numeropiece']} sur "
+                           f"{', '.join(q['Quittance'] for q in quittances_apres)}")
         else:
-            description = f"Pièce {f['numeropiece']} ({f['mode'].lower()}, {montant} F) annulée : saisie en double ou sans objet"
+            description = f"{objet} ({f['mode'].lower()}, {total}) annulée : saisie en double ou sans objet"
         journaliser(utilisateur=user, module="encaissements", action=ACTION_JOURNAL, objet_type="encaissement", objet_id=id_encaissement,
-                    description=description, avant={"Pièce": f["numeropiece"], "Quittances": quittances_avant},
+                    description=description, avant={"Pièce": pieces, "Quittances": quittances_avant},
                     apres={"Pièce": nouveau["numeropiece"], "Quittances": quittances_apres} if nouveau else {"Annulée": True},
                     motif=motif, type_operation="ENCAISSEMENT",
-                    details={"Type": "REAFFECTATION" if nouveau else "ANNULATION", "Origine": id_encaissement,
-                             "ContrePassation": id_contre_passation, "Nouveau": nouveau["idencaissement"] if nouveau else None})
+                    details={"Type": cas, "Origine": id_encaissement, "Pieces": ids, "ContrePassation": id_contre_passation,
+                             "Cheque": f["cheque"]["idcheque"] if tout_le_cheque else None, "Nouveau": nouveau["idencaissement"] if nouveau else None})
     return {
-        "Message": description + ".", "IdContrePassation": id_contre_passation,
+        "Message": description + ".", "IdContrePassation": id_contre_passation, "Pieces": ids,
         "Nouveau": {"IdEncaissement": nouveau["idencaissement"], "NumeroPiece": nouveau["numeropiece"], "Montant": _nombre(nouveau["montant"]),
-                    "IdDetailEncaissement": nouveau["iddetail"]} if nouveau else None,
+                    "IdDetailEncaissement": nouveau["iddetail"], "NombreQuittances": len(quittances_apres)} if nouveau else None,
     }
 
 

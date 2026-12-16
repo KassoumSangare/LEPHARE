@@ -137,8 +137,8 @@ export const useDocumentsContrat = (contract, idContrat, { onSaveContract } = {}
         .map(([piece, libelle]) => imprimer(`piece-${piece}`, libelle, () => printPieceDommages(id, piece))),
     ] : []),
     // Dommages : la facture de prime est celle du modèle OREOLE ci-dessus ; autres branches : même modèle (printFacturePrime),
-    // sauf la Multirisque Professionnelle qui garde sa facture (2026-12-03)
-    ...(!contratVoyage && !contratDommages ? [imprimer('facture', idProduit === 7 || contrat.branche === 'MRP' ? 'Facture' : 'Facture de prime', () => printContratFacture(contrat))] : []),
+    // sauf la Multirisque Professionnelle qui garde sa facture (2026-12-03) ; Voyage : facture d'une ristourne seulement
+    ...((!contratVoyage || Number(contrat.prime_totale) < 0) && !contratDommages ? [imprimer('facture', idProduit === 7 || contrat.branche === 'MRP' ? 'Facture' : 'Facture de prime', () => printContratFacture(contrat))] : []),
     imprimer('cp', contratVoyage ? 'Attestation d’assurance et d’assistance voyage' : 'Conditions particulières',
       () => printContratConditionsParticulieres(contrat)),
     // Santé (gabarits URANUS) : liste des assurés ; MINENE : barème et ayants droit de l'IA MINENE de la police

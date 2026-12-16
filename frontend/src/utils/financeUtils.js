@@ -133,8 +133,9 @@ export const exporterEtatEncaissements = (etat, filtres, format = 'pdf') => {
       ...(filtres.filtres ? { 'Filtres': filtres.filtres } : {}),
       'Lignes encaissées': String(etat.Total.Nombre),
       'Montant encaissé': `${fcfa(etat.Total.Montant)} F`,
-      'Déjà reversé': `${fcfa(etat.Total.Reverse)} F`,
+      'Reversé ou transmis aux compagnies': `${fcfa(etat.Total.Reverse)} F`,
       'Reste à reverser': `${fcfa(etat.Total.ResteAReverser)} F`,
+      'Réglé à la compagnie, à transmettre': `${fcfa(etat.Total.DirectATransmettre)} F`,
       ...Object.fromEntries((etat.ParMode || []).map((m) => [`Mode ${m.Libelle}`, `${m.Nombre} - ${fcfa(m.Montant)} F`])),
     },
     // « Saisi par » : seulement si le serveur l'a envoyé (droit « Voir qui a encaissé »)

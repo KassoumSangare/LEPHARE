@@ -281,7 +281,7 @@ def _alertes(s):
     alertes = []
     if r["EnRetard"]["Nombre"]:
         alertes.append({
-            "Code": "reversements_retard", "Ton": "critique", "Vers": "/admin/remittances", "Droit": "reversements.view",
+            "Code": "reversements_retard", "Ton": "critique", "Vers": "/admin/remittances?nature=REVERSEMENT", "Droit": "reversements.view",
             "Libelle": f"Primes encaissées non reversées au-delà du délai de la convention ({r['DelaiJours']} jours sinon)",
             "Nombre": r["EnRetard"]["Nombre"], "Montant": r["EnRetard"]["Montant"],
         })

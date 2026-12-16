@@ -32,12 +32,14 @@ from datetime import date, datetime
 from decimal import Decimal
 
 from django.db import connection, transaction
+from django.db.models.expressions import RawSQL
 from django.http import HttpResponse
 from django.utils import timezone
 from rest_framework import permissions, status
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
 
+from autorisations.journal import completer_audit
 from configuration_api.parametrage import valeur_parametre
 
 from .filtres_finance import libelle_produits
@@ -45,12 +47,15 @@ from .models import BordereauReversement
 from .reste_encaissement import reste_a_encaisser
 from .views_finance import (
     AUTHENTIFICATION,
+    COMPAGNIE,
+    MODE_A_LA_COMPAGNIE,
     ZERO,
     EcrituresAdministrateur,
     ErreurFinance,
     SQL_ACC_COURTIER,
     SQL_EST_OREOLE,
     SQL_LIGNES_ENCAISSEMENT,
+    SQL_ORDRE,
     SQL_PART_COMPAGNIE,
     SANS_REVERSEMENT,
     _date,
@@ -63,8 +68,10 @@ from .views_finance import (
     _produits,
     _restes_nets,
     controle_paiement_cabinet,
+    date_paiement_cabinet,
     debut_reversements,
     part_compagnie,
+    reclamer_bordereau_direct,
 )
 
 REVERSEMENT = BordereauReversement.NATURE_REVERSEMENT
@@ -80,7 +87,6 @@ AVENANTS_JOINTS = {
     "SUS": "l'avenant de suspension", "REV": "l'avenant de remise en vigueur", "PRG": "l'avenant de prorogation",
     "ANL": "l'avenant d'annulation", "ANP": "l'avenant d'annulation",
 }
-MODE_A_LA_COMPAGNIE = 28  # stdmodeencaissement « A la compagnie » (CHQ, banque) : chèque du client transmis
 MODE_ESPECES = 2
 LIBELLES_BRANCHE = {
     1: "Automobile", 2: "Individuelle Accidents", 3: "Voyage", 4: "Multirisque Habitation", 5: "Santé",
@@ -277,28 +283,23 @@ def _paiement_de(paiements, numero, id_detail):
 
 SQL_REGLEMENTS = """
     SELECT e.idencaissement, e.idmodepaiement, UPPER(TRIM(COALESCE(m.abregereglement, ''))) AS abrege,
-           m.libellemodepaiement AS mode, e.dateencaissement::date AS dateencaissement, e.datecheque,
-           -- Espèces : transmises directement à la compagnie (réclamation de commission), sans reversement par le
-           -- cabinet (demande du 2026-10-20), quel que soit l'ordre saisi auparavant. Package Oreole Santé : l'argent reste au
-           -- cabinet, qui reverse leur part à NSIA (IA) et ALLIANZ (AFA), quel que soit le mode (décision du 2026-11-05) ; la part
-           -- Santé ne se reverse pas (gérée sans assureur, consigne du 2026-11-24 : views_finance.SQL_EST_OREOLE)
-           CASE WHEN pk.package THEN 'CABINET'
-                WHEN e.idmodepaiement = %s OR e.ordrereglement = 'COMPAGNIE'
-                     OR UPPER(TRIM(COALESCE(m.abregereglement, ''))) = 'ESP' THEN 'COMPAGNIE' ELSE 'CABINET' END AS ordre,
+           m.libellemodepaiement AS mode, e.dateencaissement::date AS dateencaissement, COALESCE(e.datecheque, dt.datecheque) AS datecheque,
+           COALESCE(dt.dates, 0) AS datesducheque,
+           """ + SQL_ORDRE + """ AS ordre,
            NULLIF(TRIM(e.numerocheque), '') AS numerocheque, NULLIF(TRIM(e.numerobordereau), '') AS numerobordereau,
            NULLIF(TRIM(e.numerorecuoperateur), '') AS recu, NULLIF(TRIM(e.compte_compensation), '') AS compensation,
            e.idbanque, CASE WHEN UPPER(TRIM(COALESCE(b.libelle, ''))) IN ('', 'NEANT', 'AUCUNE', 'AUCUN') THEN NULL
                             ELSE TRIM(b.libelle) END AS banque,
-           e.montantencaissement, ch.montantinitial
+           e.montantencaissement, ch.montantinitial, TRIM(COALESCE(e.numeropiece, '')) AS numeropiece
     FROM stdencaissement e
     LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = e.idmodepaiement
     LEFT JOIN stdbanque b ON b.idbanque = e.idbanque
-    LEFT JOIN LATERAL (SELECT c.montantinitial FROM stdchequeoperation op JOIN stdcheque c ON c.idcheque = op.idcheque
+    LEFT JOIN LATERAL (SELECT c.idcheque, c.montantinitial FROM stdchequeoperation op JOIN stdcheque c ON c.idcheque = op.idcheque
                        WHERE op.idencaissement = e.idencaissement ORDER BY op.idoperation LIMIT 1) ch ON TRUE
-    CROSS JOIN LATERAL (SELECT EXISTS (SELECT 1 FROM stddetailencaissement dx JOIN stdquittance qx ON qx.numeroquittance = dx.numeroquittance
-                                       JOIN stdcontrat cx ON cx.idquittance = qx.idquittance
-                                       JOIN lephare_oreole_package px ON cx.iddevis IN (px.iddevis_sante, px.iddevis_ia, px.iddevis_afa)
-                                       WHERE dx.idencaissement = e.idencaissement) AS package) pk
+    -- Date d'émission du chèque : portée par une autre de ses pièces si celle-ci ne l'a pas ; nombre de dates différentes saisies
+    LEFT JOIN LATERAL (SELECT (ARRAY_AGG(e2.datecheque ORDER BY e2.idencaissement DESC))[1] AS datecheque, COUNT(DISTINCT e2.datecheque) AS dates
+                       FROM stdchequeoperation o2 JOIN stdencaissement e2 ON e2.idencaissement = o2.idencaissement
+                       WHERE o2.idcheque = ch.idcheque AND e2.datecheque IS NOT NULL AND NOT COALESCE(e2.piece_annulee, FALSE)) dt ON TRUE
     WHERE e.idencaissement = ANY(%s)
 """
 
@@ -306,7 +307,7 @@ SQL_REGLEMENTS = """
 def _reglements(ids_encaissement):
     if not ids_encaissement:
         return {}
-    return {r["idencaissement"]: r for r in _lignes(SQL_REGLEMENTS, [MODE_A_LA_COMPAGNIE, list(ids_encaissement)])}
+    return {r["idencaissement"]: r for r in _lignes(SQL_REGLEMENTS, [list(ids_encaissement)])}
 
 
 def _montant_instrument(r):
@@ -314,14 +315,72 @@ def _montant_instrument(r):
     return r["montantinitial"] or r["montantencaissement"]
 
 
+PLUSIEURS_DATES = "Ce chèque est saisi avec plusieurs dates"
+
+
+def _est_cheque(r):
+    return r["abrege"] == "CHQ" or r["idmodepaiement"] == MODE_A_LA_COMPAGNIE
+
+
+def _date_instrument(r):
+    """Date imprimée pour un règlement du client. Chèque : sa date d'émission, et elle seule (demande du 2026-12-16) ; inconnue, elle
+    n'est pas imprimée, la date de l'encaissement ne la remplace plus. Autres modes : date du règlement."""
+    return r["datecheque"] if _est_cheque(r) else (r["datecheque"] or r["dateencaissement"])
+
+
+def _date_a_verifier(r):
+    """Ce qui empêche d'être sûr de la date du chèque imprimée, ou chaîne vide."""
+    if not _est_cheque(r):
+        return ""
+    if not r["datecheque"]:
+        return "Date du chèque à renseigner"
+    return PLUSIEURS_DATES if (r.get("datesducheque") or 0) > 1 else ""
+
+
+def _dates_a_verifier(ids_reversement):
+    """{idreversement: raison} des bordereaux dont la date imprimée au bas n'est pas sûre : chèque du client sans date ou à plusieurs
+    dates, paiement du cabinet daté d'un jour à venir, chèque du cabinet saisi avec plusieurs dates."""
+    ids = [i for i in ids_reversement if i]
+    if not ids:
+        return {}
+    raisons = {}
+    for l in _lignes(
+        """
+        WITH paiements AS (
+            SELECT r.idreversement, r.datereversement::date AS jour, r.idbanque, UPPER(TRIM(COALESCE(r.numerocheque, ''))) AS numero,
+                   UPPER(TRIM(COALESCE(m.abregereglement, ''))) = 'CHQ' AS cheque
+            FROM stdreversementcompagnie r
+            LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = r.idmodereversement
+            LEFT JOIN lephare_bordereau_reversement b ON b.idreversement = r.idreversement
+            WHERE r.valide AND NOT COALESCE(r.pieceannulee, FALSE) AND COALESCE(b.nature, 'REVERSEMENT') = 'REVERSEMENT')
+        SELECT p.idreversement, p.jour, p.cheque,
+               (SELECT COUNT(DISTINCT x.jour) FROM paiements x WHERE x.cheque AND x.idbanque = p.idbanque AND x.numero = p.numero) AS dates
+        FROM paiements p WHERE p.idreversement = ANY(%s)""", [ids]):
+        if l["jour"] and l["jour"] > date.today():
+            raisons[l["idreversement"]] = f"Date du {'chèque' if l['cheque'] else 'paiement'} postérieure à aujourd'hui"
+        elif l["cheque"] and l["dates"] > 1:
+            raisons[l["idreversement"]] = PLUSIEURS_DATES
+    directs = _lignes(
+        """SELECT DISTINCT d.idreversement, de.idencaissement FROM stddetailreversement d
+           JOIN lephare_bordereau_reversement b ON b.idreversement = d.idreversement AND b.nature = 'RECLAMATION'
+           JOIN stddetailencaissement de ON de.iddetailencaissement = d.iddetailencaissement WHERE d.idreversement = ANY(%s)""", [ids])
+    reglements = _reglements({l["idencaissement"] for l in directs})
+    for l in directs:
+        raison = _date_a_verifier(reglements[l["idencaissement"]]) if l["idencaissement"] in reglements else ""
+        if raison:
+            raisons.setdefault(l["idreversement"], raison)
+    return raisons
+
+
 def _instrument(r, pour_courrier=False):
     """Description d'un règlement du client : colonne « Nature du reversement » du tableau, ou texte du courrier."""
-    jour = _jma(r["datecheque"] or r["dateencaissement"])
+    jour = _jma(_date_instrument(r))
     montant = _f(_montant_instrument(r))
     banque = f"{r['banque']} " if r["banque"] else ""
-    if r["abrege"] == "CHQ" or r["idmodepaiement"] == MODE_A_LA_COMPAGNIE:
-        return (f"le chèque {banque}N°{r['numerocheque'] or ''} du {jour} de FCFA {montant}" if pour_courrier
-                else f"CHQ {banque}N°{r['numerocheque'] or ''} du {jour} de FCFA {montant}")
+    if _est_cheque(r):
+        du = f" du {jour}" if jour else ""
+        return (f"le chèque {banque}N°{r['numerocheque'] or ''}{du} de FCFA {montant}" if pour_courrier
+                else f"CHQ {banque}N°{r['numerocheque'] or ''}{du} de FCFA {montant}")
     if r["abrege"] == "VIR":
         return (f"l'avis de virement {banque}N°{r['numerocheque'] or ''} du {jour} de FCFA {montant}" if pour_courrier
                 else f"VIR {banque}N°{r['numerocheque'] or ''} du {jour} de FCFA {montant}")
@@ -413,8 +472,10 @@ def a_transmettre(request):
             "Reference": l["reference"] or "",
             "Banque": l["banque"] or "",
             "Reglement": _instrument(r) if r else "",
+            # La date du chèque n'est imprimée que sur le bordereau d'un règlement direct
+            "DateAVerifier": _date_a_verifier(r) if r and ordre == COMPAGNIE else "",
             "Ordre": ordre,
-            "Nature": RECLAMATION if ordre == "COMPAGNIE" else REVERSEMENT,
+            "Nature": RECLAMATION if ordre == COMPAGNIE else REVERSEMENT,
             "Montant": _nombre(l["montant_encaissement"]),
             "ResteAReverser": _nombre(reste),
             "CumulEncaisse": _nombre(p["Cumul"] if p else cumul_total),
@@ -429,7 +490,7 @@ def a_transmettre(request):
 SQL_ENTETES = """
     SELECT r.idreversement, r.numeroreversement, r.datereversement, r.idcompagnie, cie.raisonsociale AS compagnie,
            r.montantreversement, COALESCE(r.valide, FALSE) AS valide, r.datevalidation,
-           NULLIF(TRIM(r.numerocheque), '') AS numerocheque, r.idmodereversement, m.libellemodepaiement AS mode,
+           NULLIF(TRIM(r.numerocheque), '') AS numerocheque, r.idmodereversement, m.libellemodepaiement AS mode, r.idbanque,
            UPPER(TRIM(COALESCE(m.abregereglement, ''))) AS abrege,
            CASE WHEN UPPER(TRIM(COALESCE(bq.libelle, ''))) IN ('', 'NEANT', 'AUCUNE', 'AUCUN') THEN NULL ELSE TRIM(bq.libelle) END AS banque,
            b.id AS idbordereau, b.numero, COALESCE(b.nature, %s) AS nature, b.datebordereau, b.datedecharge,
@@ -479,7 +540,7 @@ def _entete_json(e):
         "MontantAReverser": 0.0 if direct else _nombre(e["montantreversement"]),
         "Direct": direct,
         "Valide": bool(e["valide"]),
-        "Paiement": _paiement_cabinet(e) if not direct else "Chèque(s) du client transmis",
+        "Paiement": _paiement_cabinet(e) if not direct else "Règlement du client à la compagnie",
         "Statut": "TRANSMIS" if direct else ("PAYE" if e["valide"] else "A_PAYER"),
         "LibelleStatut": ("Transmis (direct)" if direct else ("Payé à la compagnie" if e["valide"] else "À payer à la compagnie")),
     }
@@ -579,14 +640,16 @@ def lire_bordereau(id_reversement):
         cheques = [{"Texte": _instrument(r), "TexteCourrier": _instrument(r, pour_courrier=True),
                     "Libelle": _libelle_instrument(r["abrege"], r["idmodepaiement"], r["mode"]), "Especes": r["abrege"] == "ESP",
                     "Banque": "" if r["abrege"] == "ESP" else r["banque"] or "", "Numero": r["numerocheque"] or r["numerobordereau"] or "",
-                    "Date": _iso(r["datecheque"] or r["dateencaissement"]), "Montant": _nombre(_montant_instrument(r))}
+                    "Date": _iso(_date_instrument(r)), "Montant": _nombre(_montant_instrument(r)),
+                    "IdEncaissement": r["idencaissement"], "DateAVerifier": _date_a_verifier(r)}
                    for r in vus.values()]
     else:
         cheques = ([{"Texte": _paiement_cabinet(e), "TexteCourrier": _paiement_cabinet(e, pour_courrier=True),
                      # Reversement en espèces : le courrier informe la compagnie du règlement, sans pièce en annexe
                      "Libelle": _libelle_instrument(e["abrege"], e["idmodereversement"], e["mode"]), "Especes": e["abrege"] == "ESP",
                      "Banque": e["banque"] or "", "Numero": e["numerocheque"] or "", "Date": _iso(e["datereversement"]),
-                     "Montant": _nombre(e["montantreversement"])}] if e["valide"] else [])
+                     "Montant": _nombre(e["montantreversement"]),
+                     "DateAVerifier": _dates_a_verifier([id_reversement]).get(id_reversement, "")}] if e["valide"] else [])
 
     reglages = reglages_compagnie(e["idcompagnie"], e["compagnie"])
     precedents = _bordereaux_precedents(numeros, id_reversement, date_bordereau)
@@ -596,6 +659,9 @@ def lire_bordereau(id_reversement):
         **entete,
         # Annulation refusée tant qu'une commission est réclamée ou payée sur ses quittances (annuler_bordereau)
         "Annulable": not commission_engagee,
+        # Paiement du cabinet tel qu'enregistré, pour le corriger (corriger_paiement)
+        "PaiementSaisi": {"IdMode": e["idmodereversement"], "IdBanque": e["idbanque"], "NumeroCheque": e["numerocheque"] or "",
+                          "DatePaiement": _iso(e["datereversement"])} if e["valide"] and not entete["Direct"] else None,
         "NomBordereau": reglages["NomBordereau"],
         "Lignes": lignes,
         "Blocs": blocs,
@@ -766,7 +832,9 @@ def bordereaux(request):
             return _erreur(erreur)
         sql = SQL_ENTETES + "".join(f" AND {c}" for c in conditions) + \
             " ORDER BY COALESCE(b.datebordereau, r.datereversement) DESC, b.numero DESC NULLS LAST, r.idreversement DESC"
-        return Response({"Bordereaux": [_entete_json(e) for e in _lignes(sql, params)]})
+        entetes = _lignes(sql, params)
+        a_verifier = _dates_a_verifier([e["idreversement"] for e in entetes])
+        return Response({"Bordereaux": [{**_entete_json(e), "DateAVerifier": a_verifier.get(e["idreversement"], "")} for e in entetes]})
 
     try:
         donnees = request.data
@@ -804,13 +872,14 @@ def bordereaux(request):
                 if reste <= 0:
                     raise ErreurFinance(f"La quittance {ligne['numeroquittance']} n'a plus rien à transmettre.")
                 r = reglements.get(ligne["idencaissement"])
-                nature = RECLAMATION if r and r["ordre"] == "COMPAGNIE" else REVERSEMENT
+                nature = RECLAMATION if r and r["ordre"] == COMPAGNIE else REVERSEMENT
                 groupes[nature].append((ligne, reste))
             # Bordereau de reversement : le paiement du cabinet (chèque, virement ou espèces) est saisi à la génération
             if groupes[REVERSEMENT]:
                 if not paiement.get("IdMode"):
                     raise ErreurFinance("Bordereau de reversement de prime : saisissez le paiement (chèque, virement ou espèces) pour le générer.")
-                controle_paiement_cabinet(paiement)
+                id_mode = controle_paiement_cabinet(paiement)
+                jour_paiement = date_paiement_cabinet(paiement.get("DatePaiement"), id_mode, paiement.get("IdBanque"), paiement.get("NumeroCheque"))
             for nature, lignes in groupes.items():
                 if not lignes:
                     continue
@@ -843,7 +912,7 @@ def bordereaux(request):
                         cursor.execute(
                             "CALL sp_validation_reversement(%s, %s, %s, %s, %s, %s, %s, '', '', '')",
                             [request.user.id, id_reversement, _entier(paiement.get("IdMode"), "Mode de paiement"),
-                             _date(paiement.get("DatePaiement") or date_bordereau, "Date du paiement"),
+                             jour_paiement,
                              _entier(paiement.get("IdBanque"), "Banque", obligatoire=False) or 1,
                              _texte(paiement.get("NumeroCheque"), 20), _texte(paiement.get("NomEmetteur"), 50)],
                         )
@@ -851,6 +920,9 @@ def bordereaux(request):
                     id_reversement=id_reversement, numero=numero, nature=nature, date_bordereau=date_bordereau,
                     cree_par=request.user,
                 )
+                if nature == RECLAMATION:
+                    jours = [l["dateencaissement"] for l, _ in lignes]
+                    reclamer_bordereau_direct(id_reversement, id_compagnie, numero, date_bordereau, min(jours), max(jours), request.user)
                 resultats.append(id_reversement)
     except ErreurFinance as erreur:
         return _erreur(erreur)
@@ -891,19 +963,71 @@ def decharge(request, id_reversement):
     return Response(lire_bordereau(id_reversement))
 
 
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated, EcrituresAdministrateur])
+def corriger_paiement(request, id_reversement):
+    """POST /api/finance/bordereaux/<idreversement>/paiement/ {IdMode, IdBanque, NumeroCheque, DatePaiement, Motif} : paiement du cabinet
+    mal saisi (date, numéro ou banque du chèque), corrigé sans annuler le bordereau. Primes et montant ne changent pas."""
+    motif = _texte(request.data.get("Motif"), 255)
+    if len(motif) < 5:
+        return _erreur("Motif de la correction : à préciser (5 caractères au moins).")
+    try:
+        with transaction.atomic(), connection.cursor() as cursor:
+            cursor.execute("SELECT idreversement FROM stdreversementcompagnie WHERE idreversement = %s AND NOT COALESCE(pieceannulee, FALSE) FOR UPDATE",
+                           [id_reversement])
+            avant = _lignes(SQL_ENTETES + " AND r.idreversement = %s", [REVERSEMENT, id_reversement])
+            if not cursor.fetchone() or not avant:
+                return Response({"error": "Bordereau introuvable ou annulé."}, status=status.HTTP_404_NOT_FOUND)
+            avant = avant[0]
+            if avant["nature"] == RECLAMATION:
+                raise ErreurFinance("Ce bordereau transmet le chèque du client : corrigez son encaissement.")
+            if not avant["valide"]:
+                raise ErreurFinance("Le paiement de ce bordereau n'est pas encore enregistré.")
+            id_mode = controle_paiement_cabinet(request.data)
+            especes = _lignes("SELECT UPPER(TRIM(COALESCE(abregereglement, ''))) AS abrege FROM stdmodeencaissement WHERE idmodeencaissement = %s",
+                              [id_mode])[0]["abrege"] == "ESP"
+            id_banque = 1 if especes else _entier(request.data.get("IdBanque"), "Banque")
+            numero = "" if especes else _texte(request.data.get("NumeroCheque"), 20)
+            # Autre chèque : sa date doit s'accorder avec ses autres bordereaux ; même chèque : c'est justement elle que l'on corrige
+            meme = id_banque == avant["idbanque"] and numero.upper() == (avant["numerocheque"] or "").upper()
+            jour = date_paiement_cabinet(request.data.get("DatePaiement"), id_mode, id_banque, "" if meme else numero, id_reversement)
+            cursor.execute("UPDATE stdreversementcompagnie SET idmodereversement = %s, idbanque = %s, numerocheque = %s, datereversement = %s WHERE idreversement = %s",
+                           [id_mode, id_banque, numero, jour, id_reversement])
+            apres = _lignes(SQL_ENTETES + " AND r.idreversement = %s", [REVERSEMENT, id_reversement])[0]
+            autres = _lignes(
+                """SELECT COALESCE(NULLIF(TRIM(b.numero), ''), TRIM(r.numeroreversement)) AS numero, r.datereversement FROM stdreversementcompagnie r
+                   LEFT JOIN lephare_bordereau_reversement b ON b.idreversement = r.idreversement
+                   WHERE r.valide AND NOT COALESCE(r.pieceannulee, FALSE) AND COALESCE(b.nature, 'REVERSEMENT') = 'REVERSEMENT' AND r.idbanque = %s
+                     AND UPPER(TRIM(r.numerocheque)) = UPPER(%s) AND r.datereversement <> %s AND r.idreversement <> %s ORDER BY r.idreversement""",
+                [id_banque, numero, jour, id_reversement]) if numero else []
+    except ErreurFinance as erreur:
+        return _erreur(erreur)
+    completer_audit(request, objet_type="reversement", objet_id=id_reversement, motif=motif, avant={"Paiement": _paiement_cabinet(avant)},
+                    apres={"Paiement": _paiement_cabinet(apres)}, description=f"Paiement du bordereau N° {apres['numero'] or apres['numeroreversement']} corrigé")
+    resultat = lire_bordereau(id_reversement)
+    if autres:
+        resultat["Avertissement"] = ("Le même numéro porte une autre date sur " + ", ".join(
+            f"le bordereau N° {a['numero']} ({a['datereversement']:%d/%m/%Y})" for a in autres[:5]) + " : à vérifier.")
+    return Response(resultat)
+
+
 COMMISSION_ENGAGEE = "La commission de ce bordereau est déjà réclamée ou payée : annulez d'abord la réclamation."
 
 
 def _commission_engagee(cursor, id_reversement):
-    """Vrai si une réclamation (non annulée) ou un règlement de commission porte sur une quittance du bordereau."""
+    """Vrai si une réclamation (non annulée) ou un règlement de commission porte sur une quittance du bordereau. Bordereau direct :
+    sa propre réclamation (même n°, views_finance.reclamer_bordereau_direct) s'annule avec lui tant qu'elle n'est pas réglée."""
     cursor.execute(
         """
         SELECT EXISTS (SELECT 1 FROM std_detail_reclamation_commission dx JOIN std_reclamation_commission x ON x.id = dx.reclamation_id
-                       WHERE x.statut <> 'ANNULEE' AND dx.detail_reversement_id IN (SELECT iddetailreversement FROM stddetailreversement WHERE idreversement = %s))
+                       WHERE x.statut <> 'ANNULEE' AND dx.detail_reversement_id IN (SELECT iddetailreversement FROM stddetailreversement WHERE idreversement = %s)
+                         AND NOT EXISTS (SELECT 1 FROM lephare_bordereau_reversement b
+                                         WHERE b.idreversement = %s AND b.nature = 'RECLAMATION' AND b.numero = x.reference))
             OR EXISTS (SELECT 1 FROM std_detail_paiement_commission dp
                        WHERE NOT dp.est_annule AND dp.detail_reversement_id IN (SELECT iddetailreversement FROM stddetailreversement WHERE idreversement = %s))
         """,
-        [id_reversement, id_reversement],
+        [id_reversement] * 3,
     )
     return bool(cursor.fetchone()[0])
 
@@ -915,6 +1039,8 @@ def annuler_bordereau(request, id_reversement):
     """POST /api/finance/bordereaux/<idreversement>/annuler/ {Motif} : bordereau émis par erreur. Les primes
     redeviennent à transmettre ; refusé si une commission a été réclamée ou payée sur ses quittances. Droit « Annuler un
     reversement » (reversements.cancel, garde centrale), motif obligatoire."""
+    from commissions.models import ReclamationCommission
+
     motif = _texte(request.data.get("Motif"), 255)
     if len(motif) < 5:
         return _erreur("Motif de l'annulation : à préciser.")
@@ -925,6 +1051,9 @@ def annuler_bordereau(request, id_reversement):
         )
         if not cursor.fetchone():
             return Response({"error": "Bordereau introuvable ou déjà annulé."}, status=status.HTTP_404_NOT_FOUND)
+        # Réclamations du bordereau verrouillées : un règlement de commission enregistré en même temps ne se perd pas
+        list(ReclamationCommission.objects.select_for_update().filter(details__detail_reversement__in=RawSQL(
+            "SELECT iddetailreversement FROM stddetailreversement WHERE idreversement = %s", [id_reversement])).values_list("pk", flat=True))
         if _commission_engagee(cursor, id_reversement):
             return _erreur(COMMISSION_ENGAGEE)
         # Primes de nouveau à transmettre : montants reversés retirés des encaissements et des quittances
@@ -954,6 +1083,11 @@ def annuler_bordereau(request, id_reversement):
             """,
             [nom, motif[:60], id_reversement],
         )
+        fiche = BordereauReversement.objects.filter(id_reversement=id_reversement).first()
+        if fiche and fiche.nature == RECLAMATION:
+            # Bordereau direct : la réclamation de commission qu'il portait tombe avec lui
+            ReclamationCommission.objects.filter(reference=fiche.numero).exclude(statut="ANNULEE").update(
+                statut="ANNULEE", notes=f"Annulée le {date.today():%d/%m/%Y} avec le bordereau N° {fiche.numero} : {motif}")
         BordereauReversement.objects.filter(id_reversement=id_reversement).update(
             annule=True, motif_annulation=motif, date_annulation=timezone.now()
         )
