@@ -11,6 +11,7 @@ import { nomCabinet } from '../../utils/parametrage';
 import { ouvrirApercuImpression } from '../../utils/apercuImpression';
 import { printRecuEncaissement, printRecuReglementCommun } from '../../utils/exportUtils';
 import { ChoixBanque } from './BanqueModal';
+import { BlocRistournes, champsRistourne, ristournesDuClient, totalRistournes } from './RistournesGuichet';
 import { MontantSaisi } from '../common/MontantSaisi';
 import { champsReglementApi, disponibleCheque, modesGuichet, natureMode, reglementVide, useChequeConnu } from './ChampsReglement';
 
@@ -26,6 +27,8 @@ import { champsReglementApi, disponibleCheque, modesGuichet, natureMode, regleme
       chèque, un virement ou une traite ; « À l'ordre de » à choisir ; chèques déjà remis par le client proposés ; date
       d'émission du chèque obligatoire à l'ordre de la compagnie, elle figure au bas de son bordereau (2026-12-16) ;
    4. Vérification : récapitulatif en clair, alertes (acompte, quittance déjà réglée aujourd'hui), validation au montant.
+   Ristournes à régler (2026-12-17) : trouvées par la même recherche à l'étape 1, signalées sur la carte du client et
+   rappelées à l'étape 2 ; elles se règlent dans Caisse > Ristournes à régler (RistournesGuichet.jsx).
    Le serveur garde ses contrôles (production/database.py save_premium_collection) : l'écran les rend visibles avant.
    ========================================================================= */
 
@@ -159,11 +162,11 @@ const ChampMontant = ({ valeur, onChange, id, disabled, invalide, libelle, autoF
 );
 
 /* ------------------------------------------------------------------ guichet */
-// lignes : construireLignes(...) ; modes, banques : listes de référence ; demande : { cleLigne } ou { cleClient } pour ouvrir
+// lignes : construireLignes(...) ; ristournes : ristournes à régler (caisse/a-encaisser/) ; modes, banques : listes de référence ; demande : { cleLigne } ou { cleClient } pour ouvrir
 // directement un client (bouton « Encaisser » de la liste, lien d'une fiche contrat) ; chequeAReutiliser : chèque annulé
 // remis en service depuis le Portefeuille des règlements ; onEnregistre(reponse, reglement) après chaque encaissement
 export const GuichetEncaissement = ({
-  lignes, chargement, erreurChargement, onRecharger, modes, banques, onBanqueCreee, demande, chequeAReutiliser, onEnregistre,
+  lignes, ristournes = [], chargement, erreurChargement, onRecharger, modes, banques, onBanqueCreee, demande, chequeAReutiliser, onEnregistre,
 }) => {
   const { error: toastError } = useToast();
   const [etape, setEtape] = useState(1);
@@ -211,7 +214,15 @@ export const GuichetEncaissement = ({
     return { groupes: trouves.slice(0, MAX_CLIENTS), total: trouves.length, recents: false, ciblees };
   }, [groupes, recherche]);
 
+  // Ristournes : toutes sans recherche (liste repliée), sinon celles qui répondent à la recherche
+  const ristournesTrouvees = useMemo(() => {
+    const texte = recherche.trim();
+    return texte ? ristournes.filter((r) => correspondRecherche(texte, champsRistourne(r))) : ristournes;
+  }, [ristournes, recherche]);
+  const ristourneDuGroupe = (g) => totalRistournes(ristournesDuClient(ristournes, g.idClient));
+
   const groupeChoisi = groupes.find((g) => g.cle === cleClientChoisi) || null;
+  const ristournesClient = useMemo(() => ristournesDuClient(ristournes, groupeChoisi?.idClient), [ristournes, groupeChoisi?.idClient]);
   // Quittances cochables : celles du client, un package étant remplacé par ses polices restant dues
   const lignesClient = groupeChoisi ? groupeChoisi.lignes.flatMap((l) => (l.package ? l.sousLignes : [l])) : [];
 
@@ -603,6 +614,7 @@ export const GuichetEncaissement = ({
                     <span className="guichet-client-reste">
                       <strong>{fcfa(g.reste)} F</strong>
                       <span>{pluriel(g.lignes.length, 'quittance')}</span>
+                      {ristourneDuGroupe(g) > 0 && <span className="guichet-client-ristourne">Ristourne {fcfa(ristourneDuGroupe(g))} F</span>}
                     </span>
                     <ArrowRight size={16} aria-hidden="true" className="guichet-fleche" />
                   </button>
@@ -614,6 +626,7 @@ export const GuichetEncaissement = ({
                   </div>
                 )}
               </div>
+              <BlocRistournes key={recherche.trim() ? 'trouvees' : 'toutes'} ristournes={ristournesTrouvees} replie={!recherche.trim()} />
             </>
           )}
         </section>
@@ -641,6 +654,7 @@ export const GuichetEncaissement = ({
             </div>
             <button type="button" className="btn btn-secondary" onClick={nouveauClient}><UserRound size={14} /> Changer de client</button>
           </div>
+          <BlocRistournes ristournes={ristournesClient} titre="Ristourne de ce client" />
           <div className="guichet-entete-liste">
             <h2 id="guichet-titre-2" className="guichet-titre">Quelles quittances règle-t-il ?</h2>
             {lignesClient.filter((l) => !l.package).length > 1 && (

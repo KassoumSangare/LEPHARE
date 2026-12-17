@@ -847,6 +847,7 @@ export const PARTIES_GUIDE = [
         ecran: 'Ristournes à régler',
         lien: '/user/cash/ristournes',
         etapes: [
+          'Ou depuis « Encaisser Primes » : « Contrats avec ristourne », puis « Régler ».',
           '« Rembourser » : mode, montant et bénéficiaire.',
           '« Imputer » : la ristourne paie une autre prime du même client.',
           '« Bon » imprime la pièce à faire signer, « Facture » celle de la ristourne.',

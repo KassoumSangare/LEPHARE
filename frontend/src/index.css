@@ -6129,6 +6129,15 @@ button.pc-renvoi:hover svg { transform: translateY(2px); }
   border-top: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
   animation: slideUp 0.35s ease-out both;
 }
+.ristournes-guichet-tete { display: flex; align-items: center; flex-wrap: wrap; gap: 0.45rem; font-size: 1rem; font-weight: 700; }
+.ristournes-guichet-total { margin-left: auto; font-size: 0.82rem; font-weight: 400; color: var(--text-muted); }
+details.ristournes-guichet > summary { cursor: pointer; list-style: none; border-radius: var(--radius-md); }
+details.ristournes-guichet > summary::-webkit-details-marker { display: none; }
+details.ristournes-guichet > summary::after { content: '\25B8'; color: var(--text-muted); transition: transform 0.2s ease; }
+details.ristournes-guichet[open] > summary::after { transform: rotate(90deg); }
+details.ristournes-guichet[open] > .table-wrapper { animation: slideUp 0.3s ease-out both; }
+.guichet-client-ristourne { color: var(--accent-amber); font-weight: 600; white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) {
-  .ristournes-guichet { animation: none; }
+  .ristournes-guichet, details.ristournes-guichet[open] > .table-wrapper { animation: none; }
+  details.ristournes-guichet > summary::after { transition: none; }
 }
