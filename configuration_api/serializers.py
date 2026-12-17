@@ -132,6 +132,12 @@ class PrimeCalculationInputSerializer(serializers.Serializer):
         input_formats=["%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%Y-%m-%d"],
     )
     id_offre = serializers.IntegerField(required=True)
+    # Barème daté (production/accessoires.py) : courtes périodes et flotte ; facultatifs (un an, un véhicule)
+    date_expiration = serializers.DateField(
+        required=False, allow_null=True,
+        input_formats=["%d/%m/%Y", "%d-%m-%Y", "%Y/%m/%d", "%Y-%m-%d"],
+    )
+    nombre_vehicules = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
 
 class PrimeCalculationOutputSerializer(serializers.Serializer):

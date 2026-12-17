@@ -10,7 +10,7 @@ export const EditQuoteModal = ({ isOpen, onClose, quote, onSuccess }) => {
   const { success, error: toastError } = useToast();
   const [formData, setFormData] = useState({
     prime_nette: 0,
-    accessoires: 15000,
+    accessoires: 0,
     taxes: 0,
     prime_totale: 0,
   });
@@ -23,7 +23,7 @@ export const EditQuoteModal = ({ isOpen, onClose, quote, onSuccess }) => {
       setTaxRate(tarif.taxRate || 0.145);
 
       const pNette = Number(quote.prime_nette || 0);
-      const acc = Number(quote.accessoires ?? tarif.accessoires ?? 15000);
+      const acc = Number(quote.accessoires ?? 0);
       const taxes = Number(quote.taxes ?? Math.round(pNette * (tarif.taxRate || 0.145)));
       const pTotale = Number(quote.prime_totale || pNette + acc + taxes);
 

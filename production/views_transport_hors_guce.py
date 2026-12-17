@@ -13,6 +13,9 @@ Prime = valeur assurée × (taux de la garantie de base + taux des extensions re
 taxe sur la prime nette et les accessoires selon le mode de transport (maritime et fluvial : 0 %, aérien : 7 %,
 terrestre et ferroviaire : 14,5 %), sauf affaire exonérée. Les taux sont réglables par mode dans Administration >
 Réglages par branche > Transport, sauf le FAP Sauf : jamais sous le taux minimum réglementaire.
+Accessoires : barème daté de la compagnie s'il existe à la date d'effet (production/accessoires.py : montant par mode, par
+camion en terrestre, pourcentage de la prime en corps et responsabilité civile), sinon réglages transport.cout_*. Un voyage
+déclaré suit les conditions de sa police d'abonnement, donc le barème de la date d'effet de la police.
 
 - GET  /api/transport/hors-guce/catalogue/                         modes, types de police, garanties, listes, réglages
 - POST /api/transport/hors-guce/calcul/                            décompte sans écriture
@@ -38,6 +41,7 @@ from configuration_api.models import TransportGarantie, TransportMode
 from configuration_api.parametrage import compagnie_par_defaut, valeur_parametre
 from core.date_parser import date_emission_du_jour
 
+from .accessoires import CAS_TRANSPORT, TRANSPORT_CORPS_RC, calculer_cas
 from .models import AffaireTransport, VoyageTransport
 from .views_devis_dommages import AUTHENTIFICATION
 from .views_devis_dommages import ErreurDevisDommages as ErreurSaisie
@@ -48,6 +52,10 @@ ID_INTERMEDIAIRE = 1
 ID_AVENANT_AFFAIRE_NOUVELLE = 1
 ID_AVENANT_CERTIFICAT = 18  # ECT « Émission de certificat » : ressortie d'une police d'abonnement (comme GUCE)
 CENT = Decimal("100")
+# Risque assuré : marchandises transportées, ou corps du moyen de transport et responsabilité civile (accessoires différents)
+RISQUES = [{"Code": "FACULTES", "Libelle": "Facultés, marchandises transportées"},
+           {"Code": "CORPS_RC", "Libelle": "Corps ou responsabilité civile"}]
+CAMIONS_MAX = 500
 TAUX_TAXE_ORIGINE = {
     "MARITIME": Decimal("0"),
     "FLUVIAL": Decimal("0"),
@@ -280,6 +288,7 @@ def catalogue_transport(request):
                             compagnies[0]["IdCompagnie"] if compagnies else 0),
         "Listes": _listes(),
         "Reglages": _reglages(),
+        "Risques": RISQUES,
     })
 
 
@@ -316,7 +325,8 @@ def _lire_garanties(donnees, mode):
     return lignes
 
 
-def calculer(cursor, type_police, mode, id_compagnie, valeur, garanties, accessoire=None, exonere=False, par_voyage=False):
+def calculer(cursor, type_police, mode, id_compagnie, valeur, garanties, accessoire=None, exonere=False, par_voyage=False,
+             date_effet=None, camions=1, risque="FACULTES"):
     """Décompte d'une police (ou d'un voyage déclaré sur une police d'abonnement si par_voyage)."""
     sous_garanties = _sous_garanties(cursor)
     lignes = []
@@ -341,7 +351,13 @@ def calculer(cursor, type_police, mode, id_compagnie, valeur, garanties, accesso
     prime_nette = max(prime_calculee, minimum)
     if prime_nette > prime_calculee and lignes:
         lignes[0]["Prime"] += prime_nette - prime_calculee  # complément de la prime minimum sur la garantie de base
-    acc = _arrondi(accessoire if accessoire is not None else (cout or 0))
+    detail_accessoire = None
+    if accessoire is None:
+        cas = TRANSPORT_CORPS_RC if risque == "CORPS_RC" else CAS_TRANSPORT.get(mode)
+        detail_accessoire = calculer_cas(cursor, id_compagnie, cas, prime_nette, date_effet or date_emission_du_jour(),
+                                         unites=camions if mode == "TERRESTRE" else 1)
+        accessoire = detail_accessoire["Total"] if detail_accessoire else (cout or 0)
+    acc = _arrondi(accessoire)
     taux_taxe = Decimal(0) if exonere else _taux_taxe(mode)
     for l in lignes:
         l["Taxe"] = _arrondi(l["Prime"] * taux_taxe / CENT)
@@ -350,7 +366,9 @@ def calculer(cursor, type_police, mode, id_compagnie, valeur, garanties, accesso
 
     if abonnement:
         # La police d'abonnement n'a pas de prime : décompte d'un voyage au plein, à titre d'exemple
-        exemple = calculer(cursor, type_police, mode, id_compagnie, valeur, garanties, None, exonere, par_voyage=True)
+        exemple = calculer(cursor, type_police, mode, id_compagnie, valeur, garanties, None, exonere, par_voyage=True,
+                           date_effet=date_effet, camions=camions, risque=risque)
+        detail_accessoire = None
         lignes = [{**l, "Prime": Decimal(0), "Taxe": Decimal(0)} for l in lignes]
         prime_calculee = prime_nette = acc = taxe = ttc = Decimal(0)
     id_offre = None
@@ -387,6 +405,7 @@ def calculer(cursor, type_police, mode, id_compagnie, valeur, garanties, accesso
         "Accessoire": acc,
         "AccessoireCompagnie": acc - acc_intermediaire,
         "AccessoireIntermediaire": acc_intermediaire,
+        "DetailAccessoire": detail_accessoire,
         "TauxTaxe": taux_taxe,
         "Taxe": taxe,
         "TaxeAccessoire": taxe - sum((l["Taxe"] for l in lignes), Decimal(0)),
@@ -427,8 +446,21 @@ def _lire_calcul(donnees):
     garanties = _lire_garanties(donnees.get("Garanties") or {}, mode)
     accessoire = donnees.get("Accessoire")
     accessoire = None if accessoire is None or str(accessoire).strip() == "" else _decimal(accessoire, "Accessoires")
+    risque = str(donnees.get("Risque") or "FACULTES")
+    if risque not in {r["Code"] for r in RISQUES}:
+        raise ErreurSaisie("Choisissez le risque assuré.")
     return {"type_police": type_police, "mode": mode, "id_compagnie": id_compagnie, "valeur": valeur,
-            "garanties": garanties, "accessoire": accessoire, "exonere": bool(donnees.get("ExonereTaxe"))}
+            "garanties": garanties, "accessoire": accessoire, "exonere": bool(donnees.get("ExonereTaxe")),
+            "risque": risque, "camions": _camions(donnees, mode),
+            "date_effet": _date(donnees.get("DateEffet"), "Date d'effet") if donnees.get("DateEffet") else None}
+
+
+def _camions(donnees, mode):
+    """Nombre de camions (terrestre) : 1 sans saisie."""
+    camions = _entier(donnees.get("Camions"), "Nombre de camions", obligatoire=False) or 1
+    if mode == "TERRESTRE" and not 1 <= camions <= CAMIONS_MAX:
+        raise ErreurSaisie(f"Nombre de camions : entre 1 et {CAMIONS_MAX}.")
+    return camions if mode == "TERRESTRE" else 1
 
 
 @api_view(["POST"])
@@ -498,6 +530,8 @@ def _saisie_propre(donnees, p):
                       "extensions": [{"code": g["Code"], "taux": _nombre(t)} for g, t in p["garanties"][1:]]},
         "accessoire_impose": _nombre(p["accessoire"]) if p["accessoire"] is not None else None,
         "exonere_taxe": p["exonere"],
+        "risque": p["risque"],
+        "camions": p["camions"],
         "questionnaire": _entier(donnees.get("IdQuestionnaire"), "Questionnaire", obligatoire=False) or None,
     })
     return fiche
@@ -881,7 +915,9 @@ def declarer_voyage(id_contrat, donnees, id_utilisateur):
             raise ErreurSaisie("À renseigner : " + ", ".join(manquants) + ".")
         saisie = police["affaire"].saisie or {}
         calcul = calculer(cursor, AffaireTransport.POLICE_ABONNEMENT, police["affaire"].mode, police["IdCompagnie"], valeur,
-                          _conditions(police), None, bool(saisie.get("exonere_taxe")), par_voyage=True)
+                          _conditions(police), None, bool(saisie.get("exonere_taxe")), par_voyage=True,
+                          date_effet=police["DateEffet"], camions=_camions(donnees, police["affaire"].mode),
+                          risque=saisie.get("risque") or "FACULTES")
         dernier = VoyageTransport.objects.filter(id_contrat=id_contrat).order_by("-numero").values_list("numero", flat=True).first()
         voyage = VoyageTransport.objects.create(
             id_contrat=id_contrat, numero_police=police["NumeroPolice"], numero=(dernier or 0) + 1, date_depart=depart,

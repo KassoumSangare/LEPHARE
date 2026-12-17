@@ -3332,6 +3332,42 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 .rb-unite[data-unite="% de la PN"] .form-control { padding-right: 5rem; }
 .rb-badge { display: inline-block; margin-top: 0.2rem; padding: 0.05rem 0.5rem; border-radius: 999px; font-size: 0.68rem; font-weight: 800; color: var(--text-muted); background: var(--bg-surface-elevated); }
 .rb-badge.base { color: var(--primary-500); background: color-mix(in srgb, var(--primary-500) 12%, transparent); }
+/* Barèmes d'accessoires datés (components/admin/BaremesAccessoires.jsx) */
+.ba-liste { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr)); gap: 0.75rem; margin-bottom: 1rem; }
+.ba-carte { display: flex; align-items: center; gap: 0.7rem; padding: 0.8rem 0.95rem; border: 1px solid var(--border-subtle); border-radius: 12px; background: var(--bg-surface); color: var(--text-primary); text-align: left; cursor: pointer; transition: border-color var(--mouvement-rapide), transform var(--mouvement-rapide); animation: mouvement-zoom var(--mouvement-lent) var(--courbe-entree) backwards; }
+.ba-carte:hover, .ba-carte:focus-visible { border-color: var(--primary-500); transform: translateY(-1px); }
+.ba-carte.actif { border-color: var(--primary-500); background: color-mix(in srgb, var(--primary-500) 8%, var(--bg-surface)); }
+.ba-carte svg { color: var(--primary-500); flex: none; }
+.ba-carte > span:not(.rb-pastille) { display: flex; flex: 1; min-width: 0; flex-direction: column; font-size: 0.86rem; }
+.ba-carte small { overflow: hidden; color: var(--text-muted); text-overflow: ellipsis; white-space: nowrap; }
+.ba-carte .rb-pastille { flex: none; font-size: 0.72rem; }
+.rb-pastille.attente { color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 14%, transparent); }
+.ba-nouveau { justify-content: center; border-style: dashed; color: var(--text-secondary); font-weight: 700; }
+.ba-fiche { animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree); }
+.ba-entete { display: grid; grid-template-columns: minmax(220px, 2fr) repeat(2, minmax(150px, 1fr)) auto; gap: 0.9rem; align-items: end; padding: 1.1rem 1.25rem; margin-bottom: 1rem; }
+.ba-actif { display: flex; align-items: center; min-height: 40px; }
+.ba-a-saisir { border-color: var(--accent-amber); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent-amber) 18%, transparent); }
+.ba-source { grid-column: 1 / -1; margin: 0; }
+.ba-groupes { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 1rem; align-items: start; }
+.ba-groupe { padding: 1.1rem 1.25rem; animation: mouvement-apparait var(--mouvement-lent) var(--courbe-entree) backwards; }
+.ba-groupe h3 { display: flex; align-items: center; gap: 0.5rem; margin: 0 0 0.6rem; color: var(--text-primary); font-size: 0.95rem; font-weight: 700; }
+.ba-groupe h3 svg { color: var(--primary-500); }
+.ba-cas + .ba-cas { margin-top: 1rem; }
+.ba-cas-titre { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; margin-bottom: 0.2rem; color: var(--text-secondary); font-size: 0.8rem; font-weight: 650; }
+.ba-cas-titre em { margin-left: 0.5rem; color: var(--text-muted); font-style: normal; font-weight: 400; }
+.ba-cas .rb-table .form-control { min-width: 84px; }
+.ba-cas .rb-table th { padding-inline: 0.4rem; vertical-align: bottom; white-space: normal; }
+.ba-cas .rb-table td { padding-inline: 0.4rem; }
+.ba-cas .rb-table td .btn-link { padding-inline: 0.2rem; }
+.rb-unite[data-unite="véh."] .form-control { padding-right: 2.7rem; }
+.ba-duree { display: inline-flex; align-items: center; gap: 0.35rem; color: var(--text-muted); font-size: 0.78rem; }
+.ba-cas .ba-duree .form-control { width: 46px; min-width: 0; padding-inline: 0.4rem; text-align: center; }
+.ba-ajout { display: inline-flex; align-items: center; gap: 0.3rem; margin-top: 0.35rem; }
+.ba-barre { position: sticky; bottom: 0.75rem; z-index: 5; display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 1rem; padding: 0.7rem 0.9rem; border: 1px solid var(--border-medium); border-radius: 12px; background: var(--bg-surface); box-shadow: var(--shadow-lg); }
+.ba-barre .btn { display: inline-flex; align-items: center; gap: 0.35rem; }
+.ba-espace { flex: 1; }
+.ba-creation { display: flex; flex-direction: column; gap: 0.9rem; }
+@media (max-width: 760px) { .ba-entete { grid-template-columns: 1fr; } }
 .rb-modes { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 420px), 1fr)); gap: 0.85rem; }
 .rb-mode { padding: 1rem; border-radius: 12px; border: 1px solid var(--border-subtle); background: var(--bg-surface); margin-bottom: 0.85rem; transition: opacity var(--mouvement-normal); }
 .rb-modes .rb-mode { margin-bottom: 0; }
@@ -6025,3 +6061,16 @@ button.pc-renvoi:hover svg { transform: translateY(2px); }
   .pc-renvoi, .pc-section, .pc-personne, .pc-citation { animation: none; transition: none; }
   .pc-renvoi svg, .pc-suite svg { transition: none; }
 }
+
+/* Détail de l'accessoire au barème daté (components/common/DetailAccessoire) */
+.da-bouton { display: inline-flex; align-items: center; gap: 0.25rem; margin-left: 0.45rem; padding: 0.1rem 0.5rem; border: 1px solid color-mix(in srgb, var(--primary-500) 35%, transparent); border-radius: 999px; background: color-mix(in srgb, var(--primary-500) 10%, transparent); color: var(--primary-500); font-size: 0.7rem; font-weight: 700; letter-spacing: 0; text-transform: none; vertical-align: middle; cursor: pointer; transition: background var(--mouvement-rapide), transform var(--mouvement-rapide); animation: mouvement-zoom var(--mouvement-normal) var(--courbe-entree) backwards; }
+.da-bouton:hover, .da-bouton:focus-visible { background: color-mix(in srgb, var(--primary-500) 20%, transparent); transform: translateY(-1px); }
+.da-refus { margin: 0.4rem 0 0; color: #dc2626; font-size: 0.85rem; font-weight: 650; animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+.da-detail { display: flex; flex-direction: column; margin: 0; }
+.da-detail > div { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; padding: 0.6rem 0; border-bottom: 1px solid var(--border-subtle); animation: mouvement-apparait var(--mouvement-normal) var(--courbe-entree) backwards; }
+.da-detail dt { flex: none; color: var(--text-muted); font-size: 0.82rem; }
+.da-detail dd { margin: 0; color: var(--text-primary); font-size: 0.9rem; font-weight: 650; text-align: right; }
+.da-detail .da-total { border-bottom: 0; }
+.da-detail .da-total dd { color: var(--primary-500); font-size: 1.15rem; font-weight: 800; }
+.da-detail .da-retenu { padding-top: 0; border-bottom: 0; }
+@media (prefers-reduced-motion: reduce) { .da-bouton, .da-detail > div { animation: none; transition: none; } }

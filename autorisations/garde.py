@@ -397,6 +397,8 @@ REGLES = [
     R("GET", r"rafas/", "rafas.view"),
     R("POST", r"afa/devis/?$", _devis_creer_ou_modifier, objet="devis", cles=CLES_DEVIS, instantane=instantane_devis),
     R("POST", r"(importationassureia/|importationaffilie)", "imports.excel", objet="import"),
+    # Accessoires du barème d'une affaire, sans écriture (production/accessoires.py)
+    R("POST", r"accessoires/calcul/?$", "devis.view", lecture=True),
     # Transport hors GUCE : décompte sans écriture, devis, voyages déclarés et ressortie d'une police d'abonnement
     R("POST", r"transport/hors-guce/calcul/$", "devis.view", lecture=True),
     R("POST", r"transport/hors-guce/devis/$", _devis_creer_ou_modifier, objet="devis", cles=CLES_DEVIS,
@@ -599,8 +601,8 @@ REGLES = [
     R("GET", r"(cimaetate1|cimaetate2|etatdecisionnel|bordereaurecapemission)", "reporting.view"),
     R("POST,PUT,PATCH,DELETE", r"etatdecisionnel", "reporting.view", objet="etat", cles=("pk",)),
     # ---- tarifs et barèmes
-    R("POST,PUT,PATCH,DELETE", r"(parametrage/dommages/|parametrage/sante/|parametrage/oreole/|parametrage/auto/|parametrage/transport/|parametrage/ia/|parametrage/mrh/|parametrage/vie/|grillesvoyage/)", "tarifs.update", objet="bareme",
-      cles=("id_tarif", "id_compagnie", "id_ligne", "id_offre", "id_pays", "cle", "id_repartition", "code")),
+    R("POST,PUT,PATCH,DELETE", r"(parametrage/accessoires/|parametrage/dommages/|parametrage/sante/|parametrage/oreole/|parametrage/auto/|parametrage/transport/|parametrage/ia/|parametrage/mrh/|parametrage/vie/|grillesvoyage/)", "tarifs.update", objet="bareme",
+      cles=("id_tarif", "id_compagnie", "id_ligne", "id_offre", "id_pays", "cle", "id_repartition", "code", "pk")),
     # Valeur vénale d'après le tableau de dépréciation, primes d'un tarif à lecture directe (calculs sans écriture,
     # écrans de devis)
     R("POST", r"auto/(valeur-venale|tarif-direct)/?$", "devis.view", lecture=True),

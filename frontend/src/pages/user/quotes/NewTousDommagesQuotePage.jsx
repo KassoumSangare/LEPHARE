@@ -13,6 +13,7 @@ import { DUREES_CONTRAT, ID_DUREE_LIBRE, ID_TERME_AUTRE, ID_TERME_PAR_DEFAUT, te
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { numberToFrenchWords } from '../../../utils/exportUtils';
 import { Champ, RechercheClient, personneDepuisClient } from '../../../components/common/RechercheClient';
+import { DetailAccessoire, useAccessoireBareme } from '../../../components/common/DetailAccessoire';
 import {
   Layers, Users, CheckCircle2, ChevronLeft, AlertTriangle, Loader2, ClipboardList,
   HardHat, Wrench, Cog, TrendingDown, Building2, Gem, Zap, MapPin, Landmark, Monitor,
@@ -330,6 +331,10 @@ export const NewTousDommagesQuotePage = () => {
   }, [catalogueAJour, categorie?.IdTarif, compagnie, dateEffet, dateExpiration, reduction, garantiesPayload, accessoireImpose, accessoire]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const cumul = calcul?.Cumul || null;
+  // Détail de l'accessoire au barème daté de la compagnie (montant déjà compris dans le décompte)
+  const bareme = useAccessoireBareme({
+    idCompagnie: compagnie, idProduit: 9, idOffre: categorie?.IdOffre, primeNette: cumul?.PrimeNette, dateEffet, dateExpiration,
+  });
 
   // ---------------------------------------------------------------- Modifier (?edit=)
   useEffect(() => {
@@ -714,7 +719,7 @@ export const NewTousDommagesQuotePage = () => {
                   ? <input type="text" className="form-control" readOnly value={cumul ? `${fcfa(cumul.PrimeNette)} FCFA` : '-'} style={{ fontWeight: 700 }} />
                   : <AmountInput value={montantPrime} onChange={setMontantPrime} />}
               </Champ>
-              <Champ label="Accessoires - optionnel"
+              <Champ label={<>Accessoires - optionnel<DetailAccessoire detail={bareme?.Detail} retenu={cumul?.Accessoire} /></>}
                 aide={accessoireImpose ? 'Montant imposé, partagé compagnie / cabinet comme le barème' : `Vide : barème ${nomCompagnie || 'de la compagnie'}${cumul ? ` (${fcfa(cumul.Accessoire)} F)` : ''}`}>
                 <AmountInput value={accessoire} onChange={(v) => setAccessoire(Number(v) || 0)} />
               </Champ>

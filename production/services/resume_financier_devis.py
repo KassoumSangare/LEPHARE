@@ -51,7 +51,7 @@ class ResumeFinancierDevis:
             # Charger le devis
             cursor.execute("""
                 SELECT iddevis, numerodevis, primenette, taxe, accessoire, primettc,
-                       idproduit, idcompagnie
+                       idproduit, idcompagnie, dateeffet
                 FROM StdDevis
                 WHERE iddevis = %s
             """, [self.id_devis])
@@ -69,6 +69,7 @@ class ResumeFinancierDevis:
                 'primettc_db': Decimal(str(devis_row[5])) if devis_row[5] else Decimal('0'),
                 'idproduit': devis_row[6],
                 'idcompagnie': devis_row[7],
+                'dateeffet': devis_row[8],
             }
             
             # Charger les maisons du devis
@@ -161,10 +162,21 @@ class ResumeFinancierDevis:
             Dict avec accessoire, taxe_accessoire, accessoire_ttc
         """
         from django.db import connection
-        
+
+        from ..accessoires import calculer_cas, cas_du_produit
+
         accessoire = Decimal('0')
         palier_info = None
-        
+
+        # Barème daté de la compagnie à la date d'effet du devis, sinon paliers stdaccessoire
+        with connection.cursor() as cursor:
+            bareme = calculer_cas(cursor, self.devis['idcompagnie'], cas_du_produit(self.devis['idproduit']),
+                                  prime_nette_totale, self.devis['dateeffet'])
+        if bareme:
+            taxe_accessoire = (bareme['Total'] * self.TAUX_TAXE_ACCESSOIRE).quantize(Decimal('0.01'))
+            return {'accessoire': bareme['Total'], 'taxe_accessoire': taxe_accessoire,
+                    'accessoire_ttc': bareme['Total'] + taxe_accessoire, 'palier': None}
+
         try:
             with connection.cursor() as cursor:
                 cursor.execute("""

@@ -1,16 +1,20 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, useSearchParams } from 'react-router-dom';
-import { AlertTriangle, ArrowLeft, ArrowRight, Ban, Car, FileSignature, Loader2, Search, UserMinus } from 'lucide-react';
+import { AlertTriangle, ArrowLeft, ArrowRight, Ban, Car, FileSignature, FileX2, Loader2, Search, UserMinus, UserPen } from 'lucide-react';
 import { contractApi } from '../../../api/endpoints';
+import { DetailAccessoire } from '../../../components/common/DetailAccessoire';
 import { MontantSaisi } from '../../../components/common/MontantSaisi';
+import { RechercheClient, personneDepuisClient } from '../../../components/common/RechercheClient';
 import { useToast } from '../../../context/ToastContext';
 import { confirmer } from '../../../utils/dialogue';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { imprimerAvenantPolice } from '../../../utils/impressionsAvenants';
+import { QuickAddClientModal } from '../clients/QuickAddClientModal';
 
 /* =========================================================================
    AVENANTS DE LA POLICE (production/avenants.py, demande du 2026-11-19)
-   Retrait d'objets (flotte Automobile, polices de groupe), résiliation, changement d'immatriculation.
+   Retrait d'objets (flotte Automobile, polices de groupe), résiliation, changement d'immatriculation ; changement de nom
+   et annulation d'attestation depuis le 2026-12-16. La saisie suit l'avenant choisi.
    Les montants viennent du serveur (simulation, rien n'est écrit) ; l'émission crée l'avenant et sa quittance.
    Police déjà renouvelée : l'avenant porte sur la période du contrat ouvert, l'autre période s'ouvre par son lien.
    ========================================================================= */
@@ -19,8 +23,21 @@ const ACTES = {
   RET: { libelle: 'Retrait', icone: UserMinus, date: 'Date du retrait' },
   RES: { libelle: 'Résiliation', icone: Ban, date: 'Date de résiliation' },
   CHI: { libelle: 'Changement d’immatriculation', icone: Car, date: 'Date du changement' },
+  CHN: { libelle: 'Changement de nom', icone: UserPen, date: 'Date du changement' },
+  ANA: { libelle: 'Annulation d’attestation', icone: FileX2, date: 'Date de l’annulation' },
 };
-const ORDRE = ['RET', 'CHI', 'RES'];
+const ORDRE = ['RET', 'CHI', 'CHN', 'ANA', 'RES'];
+// Avenants sans incidence sur la prime : jamais de ristourne
+const SANS_RISTOURNE = ['CHI', 'CHN', 'ANA'];
+const EXEMPLES_MOTIF = {
+  RES: 'Ex. : demande du client du 12/11/2026, vente du véhicule…', RET: 'Ex. : véhicule vendu, salarié sorti de l’entreprise…',
+  CHI: 'Ex. : mutation du véhicule, nouvelle carte grise…', CHN: 'Ex. : vente du véhicule, changement de raison sociale…',
+  ANA: 'Ex. : attestation perdue, erreur d’impression…',
+};
+const ATTENTE = {
+  RET: 'Cochez le ou les objets à retirer.', CHI: 'Choisissez le véhicule et sa nouvelle immatriculation.',
+  CHN: 'Choisissez le nouveau souscripteur.', ANA: 'Choisissez le véhicule.', RES: 'Saisissez la date de résiliation.',
+};
 const libelleRetrait = (idProduit) => ({ 1: 'Retirer un véhicule', 4: 'Retirer une maison' }[idProduit] || 'Retirer une personne');
 
 const dateFr = (iso) => (iso ? String(iso).slice(0, 10).split('-').reverse().join('/') : '');
@@ -43,6 +60,9 @@ export const AvenantPolicePage = () => {
   const [objets, setObjets] = useState([]);
   const [vehicule, setVehicule] = useState('');
   const [immatriculation, setImmatriculation] = useState('');
+  const [nouveauSouscripteur, setNouveauSouscripteur] = useState(null);
+  const [creationClient, setCreationClient] = useState(false);
+  const [attestation, setAttestation] = useState('');
   const [ristourne, setRistourne] = useState(true);
   // Accessoires : null tant qu'ils ne sont pas saisis, ceux du barème de la compagnie sont alors repris du serveur
   const [accessoire, setAccessoire] = useState(null);
@@ -81,6 +101,8 @@ export const AvenantPolicePage = () => {
     setObjets([]);
     setVehicule('');
     setImmatriculation('');
+    setNouveauSouscripteur(null);
+    setAttestation('');
     setAccessoire(null);
   }, [type]);
 
@@ -90,13 +112,15 @@ export const AvenantPolicePage = () => {
   const payload = useMemo(() => ({
     Type: type,
     DateEffet: dateEffet,
-    Objets: type === 'RET' ? objets : type === 'CHI' && vehicule ? [vehicule] : [],
+    Objets: type === 'RET' ? objets : ['CHI', 'ANA'].includes(type) && vehicule ? [vehicule] : [],
     NouvelleImmatriculation: type === 'CHI' ? immatriculation.trim().toUpperCase() : '',
-    Ristourne: type !== 'CHI' && ristourne && !aEcheance,
+    NouveauSouscripteur: type === 'CHN' ? Number(nouveauSouscripteur?.IdClient) || 0 : 0,
+    Ristourne: !SANS_RISTOURNE.includes(type) && ristourne && !aEcheance,
     Accessoire: accessoire,
-  }), [type, dateEffet, objets, vehicule, immatriculation, ristourne, aEcheance, accessoire]);
+  }), [type, dateEffet, objets, vehicule, immatriculation, nouveauSouscripteur, ristourne, aEcheance, accessoire]);
   const complet = Boolean(type && dateEffet) && (type !== 'RET' || objets.length > 0)
-    && (type !== 'CHI' || (vehicule && payload.NouvelleImmatriculation.length >= 4));
+    && (type !== 'CHI' || (vehicule && payload.NouvelleImmatriculation.length >= 4))
+    && (type !== 'CHN' || payload.NouveauSouscripteur > 0) && (type !== 'ANA' || Boolean(vehicule));
 
   // Montants de l'avenant calculés par le serveur à chaque saisie ; une réponse dépassée est ignorée
   useEffect(() => {
@@ -129,7 +153,8 @@ export const AvenantPolicePage = () => {
     const ttc = Number(r.PrimeTtc) || 0;
     const suite = contrat.Renouvele
       ? ` Le renouvellement du ${dateFr(contrat.Renouvele)} n’est pas modifié : refaites l’avenant sur cette période s’il doit s’y appliquer.`
-      : type === 'RES' ? ' La police ne pourra plus être renouvelée.' : '';
+      : type === 'RES' ? ' La police ne pourra plus être renouvelée.'
+        : type === 'CHN' ? ` Nouveau souscripteur : ${r.NouveauNom}. Les pièces déjà émises gardent l’ancien nom.` : '';
     const incidence = ttc < 0 ? `Ristourne de ${montant(-ttc)} TTC au client.` : ttc > 0 ? `Prime de ${montant(ttc)} TTC.` : 'Sans incidence financière.';
     if (!(await confirmer({
       ton: type === 'RES' ? 'danger' : 'attention',
@@ -140,7 +165,7 @@ export const AvenantPolicePage = () => {
     }))) return;
     setEnvoi(true);
     try {
-      const resultat = await contractApi.emettreAvenant(id, { ...payload, Motif: motif.trim() });
+      const resultat = await contractApi.emettreAvenant(id, { ...payload, Motif: motif.trim(), Attestation: type === 'ANA' ? attestation.trim() : '' });
       success(`Avenant n° ${resultat.NumeroAvenant} émis${resultat.NumeroQuittance ? `, quittance ${resultat.NumeroQuittance}` : ''}.`
         + (Number(resultat.PrimeTtc) < 0 && resultat.NumeroQuittance ? ' La ristourne se règle dans Caisse > Ristournes à régler.' : ''));
       imprimerAvenantPolice(resultat.IdContrat);
@@ -185,6 +210,7 @@ export const AvenantPolicePage = () => {
           <nav className="avenant-actes" role="tablist" aria-label="Avenant">
             {ORDRE.map((code) => {
               const a = prep.Actes[code];
+              if (!a) return null;
               const Icone = ACTES[code].icone;
               return (
                 <button key={code} type="button" role="tab" aria-selected={type === code} disabled={!a.Possible}
@@ -216,14 +242,14 @@ export const AvenantPolicePage = () => {
                       </button>
                     </div>
                   )}
-                  <label className="avenant-champ">
-                    <span>Accessoires de l’avenant</span>
+                  <div className="avenant-champ">
+                    <span>Accessoires de l’avenant<DetailAccessoire detail={accessoire === null ? calcul.resultat?.DetailAccessoire : null} retenu={calcul.resultat?.Accessoire} /></span>
                     <MontantSaisi decimales={false} value={accessoire ?? calcul.resultat?.Accessoire ?? 0}
                       onChange={(n) => setAccessoire(n ?? 0)} aria-label="Accessoires de l’avenant" />
-                  </label>
+                  </div>
                 </div>
 
-                {type !== 'CHI' && (
+                {!SANS_RISTOURNE.includes(type) && (
                   <label className="avenant-option">
                     <input type="checkbox" checked={ristourne && !aEcheance} disabled={aEcheance} onChange={(e) => setRistourne(e.target.checked)} />
                     <span>Ristourne au prorata du temps restant à courir</span>
@@ -271,17 +297,40 @@ export const AvenantPolicePage = () => {
                   </div>
                 )}
 
+                {type === 'CHN' && (
+                  <div className="avenant-champs">
+                    <RechercheClient label="Nouveau souscripteur" personne={nouveauSouscripteur} onChoisir={setNouveauSouscripteur}
+                      onNouveau={() => setCreationClient(true)} />
+                  </div>
+                )}
+
+                {type === 'ANA' && (
+                  <div className="avenant-champs">
+                    <label className="avenant-champ">
+                      <span>Véhicule *</span>
+                      <select className="form-control" value={vehicule} onChange={(e) => setVehicule(e.target.value)}>
+                        <option value="">Choisir le véhicule</option>
+                        {prep.Objets.map((o) => <option key={o.Matricule} value={o.Matricule}>{o.Libelle}</option>)}
+                      </select>
+                    </label>
+                    <label className="avenant-champ">
+                      <span>N° de l’attestation annulée</span>
+                      <input type="text" className="form-control" value={attestation} maxLength={40} onChange={(e) => setAttestation(e.target.value)} />
+                    </label>
+                  </div>
+                )}
+
                 <label className="avenant-champ avenant-motif">
                   <span>Motif *</span>
                   <textarea className="form-control" rows={3} value={motif} onChange={(e) => setMotif(e.target.value)}
-                    placeholder={type === 'RES' ? 'Ex. : demande du client du 12/11/2026, vente du véhicule…' : 'Ex. : véhicule vendu, salarié sorti de l’entreprise…'} />
+                    placeholder={EXEMPLES_MOTIF[type]} />
                 </label>
               </section>
 
               <aside className="glass-panel avenant-montants" aria-label="Montants de l'avenant" aria-busy={calcul.enCours}>
                 <h2>Montants {calcul.enCours && <Loader2 size={14} className="spin" aria-label="Calcul en cours" />}</h2>
                 {!r && !calcul.erreur && (
-                  <p className="avenant-vide">{type === 'RET' ? 'Cochez le ou les objets à retirer.' : type === 'CHI' ? 'Choisissez le véhicule et sa nouvelle immatriculation.' : 'Saisissez la date de résiliation.'}</p>
+                  <p className="avenant-vide">{ATTENTE[type]}</p>
                 )}
                 {calcul.erreur && <p className="avenant-alerte" role="alert"><AlertTriangle size={15} /> {calcul.erreur}</p>}
                 {r && (
@@ -312,6 +361,12 @@ export const AvenantPolicePage = () => {
               </aside>
             </div>
           )}
+          <QuickAddClientModal isOpen={creationClient} onClose={() => setCreationClient(false)}
+            onClientCreated={(client) => {
+              const personne = personneDepuisClient(client);
+              if (personne?.IdClient) setNouveauSouscripteur(personne);
+              setCreationClient(false);
+            }} />
         </>
       )}
     </main>

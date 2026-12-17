@@ -62,7 +62,7 @@ export const ContractDocumentsModal = ({ isOpen, onClose, docType, contract, onS
   };
 
   const primeNette = Number(contract.prime_nette || 0);
-  const accessoire = Number(contract.accessoire || 9000);
+  const accessoire = Number(contract.accessoire || 0);
   const taxe = Number(contract.taxe || 0);
   const primeTtc = Number(contract.prime_totale || (primeNette + accessoire + taxe));
 

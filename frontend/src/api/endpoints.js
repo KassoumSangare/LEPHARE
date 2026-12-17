@@ -898,18 +898,20 @@ export const quoteApi = {
   chercherTarifDirectAuto: async (payload) => (await apiClient.post('/auto/tarif-direct/', payload)).data,
   // POST /api/calculprime/ : accessoire Automobile (fn_get_accessoire, tranche de prime nette) et
   // taux de taxe, pour une prime nette CEDEAO et FGA compris
-  calculerAccessoireAuto: async ({ primeNette, idOffre, idCompagnie, dateEffet }) => {
+  calculerAccessoireAuto: async ({ primeNette, idOffre, idCompagnie, dateEffet, dateExpiration }) => {
     const { data } = await apiClient.post('/calculprime/', {
       id_produit: 1,
       id_compagnie: Number(idCompagnie),
       id_offre: Number(idOffre),
       prime_nette: Math.round(Number(primeNette) || 0),
       date_effet: dateEffet,
+      date_expiration: dateExpiration || null,
     });
     const accessoire = Math.round(Number(data?.accessoire) || 0);
     const taux = Number(data?.taux_taxe) || 0;
-    // Même arrondi que fn_get_accessoire : ROUND(accessoire × taux / 100, 0) ; taux : celui de la taxe Auto
-    return { accessoire, taxeAccessoire: Math.round((accessoire * taux) / 100), taux };
+    // Même arrondi que fn_get_accessoire : ROUND(accessoire × taux / 100, 0) ; taux : celui de la taxe Auto.
+    // detail : ligne du barème daté appliquée (null : ancien barème)
+    return { accessoire, taxeAccessoire: Math.round((accessoire * taux) / 100), taux, detail: data?.detail_accessoire || null };
   },
   // POST /api/correctiondevis/ (Enregistrement des primes & garanties imposées / modifiées)
   correctQuote: (payload) => apiClient.post('/correctiondevis/', payload),
@@ -1269,7 +1271,10 @@ export const risquesDiversApi = {
       prime_nette: Math.round(Number(primeNette) || 0),
       date_effet: dateEffet,
     });
-    return { accessoire: Math.round(Number(data?.accessoire) || 0), tauxTaxe: Number(data?.taux_taxe) || 0 };
+    return {
+      accessoire: Math.round(Number(data?.accessoire) || 0), tauxTaxe: Number(data?.taux_taxe) || 0,
+      detail: data?.detail_accessoire || null,
+    };
   },
   // POST /api/domaineactiviterc/ : nouveau domaine d'activité RC (« + » du formulaire, comme URANUS)
   creerDomaine: async (libelle) => (await apiClient.post('/domaineactiviterc/', { libelle })).data,
@@ -1607,6 +1612,12 @@ export const voyageApi = {
 /* =========================================================================
    PARAMÉTRAGE (Administration) : configuration_api/parametrage.py et barèmes d'URANUS
    ========================================================================= */
+// POST /api/accessoires/calcul/ : accessoire d'une affaire au barème daté de la compagnie, avec son détail (branche, tranche,
+// formule) ; BaremeDate false : la compagnie garde son ancien barème à cette date
+export const accessoiresApi = {
+  calculer: async (donnees) => (await apiClient.post('/accessoires/calcul/', donnees)).data,
+};
+
 export const parametrageApi = {
   // Règles de gestion et réglages des documents (lephare_parametre)
   getParametres: async () => (await apiClient.get('/parametrage/parametres/')).data,
@@ -1651,6 +1662,11 @@ export const parametrageApi = {
   getTransport: async () => (await apiClient.get('/parametrage/transport/')).data,
   modifierGarantiesTransport: async (garanties) => (await apiClient.put('/parametrage/transport/garanties/', { Garanties: garanties })).data,
   modifierModeTransport: async (code, donnees) => (await apiClient.patch(`/parametrage/transport/modes/${code}/`, donnees)).data,
+  // Barèmes d'accessoires datés par compagnie
+  getBaremesAccessoires: async () => (await apiClient.get('/parametrage/accessoires/')).data,
+  creerBaremeAccessoires: async (donnees) => (await apiClient.post('/parametrage/accessoires/', donnees)).data,
+  modifierBaremeAccessoires: async (id, donnees) => (await apiClient.put(`/parametrage/accessoires/${id}/`, donnees)).data,
+  supprimerBaremeAccessoires: async (id) => (await apiClient.delete(`/parametrage/accessoires/${id}/`)).data,
   getIa: async () => (await apiClient.get('/parametrage/ia/')).data,
   modifierClasseIa: async (classe, donnees) => (await apiClient.patch(`/parametrage/ia/classes/${classe}/`, donnees)).data,
   modifierTranchesIa: async (tranches) => (await apiClient.put('/parametrage/ia/tranches/', { Tranches: tranches })).data,

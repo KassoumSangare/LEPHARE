@@ -199,6 +199,7 @@ from .utils import (
     get_tarif_par_produit,
     get_tarif_voyage,
     get_zone_couverture_sante,
+    refus_offre_vtc,
     save_offre_garantie,
 )
 
@@ -246,6 +247,8 @@ class PrimeCalculationView(APIView):
         prime_nette = input_serializer.validated_data["prime_nette"]
         date_effet = input_serializer.validated_data["date_effet"]
         id_offre = input_serializer.validated_data["id_offre"]
+        date_expiration = input_serializer.validated_data.get("date_expiration")
+        nombre_vehicules = input_serializer.validated_data.get("nombre_vehicules") or 1
 
         # 2. Taux de taxe
         with connection.cursor() as cursor:
@@ -256,19 +259,13 @@ class PrimeCalculationView(APIView):
             row = cursor.fetchone()
             taux_taxe = row[0] if row is not None else Decimal("0")
 
-        # 3. Accessoires
+        # 3. Accessoires : service unique (production/accessoires.py), durée et flotte comprises
+        from production.accessoires import accessoire_police, vers_json
+
         with connection.cursor() as cursor:
-            cursor.execute(
-                "SELECT accessoire_compagnie, accessoire_intermediaire "
-                "FROM public.fn_get_accessoire(%s, %s, %s, %s, %s)",
-                [prime_nette, id_produit, id_offre, id_compagnie, date_effet],
-            )
-            row = cursor.fetchone()
-
-            accessoire_compagnie = row[0] if row else Decimal("0")
-            accessoire_intermediaire = row[1] if row else Decimal("0")
-
-            cout_police = accessoire_compagnie + accessoire_intermediaire
+            accessoires = accessoire_police(cursor, id_compagnie, id_produit, id_offre, prime_nette, date_effet,
+                                            date_expiration, nombre_vehicules)
+            cout_police = accessoires["Total"]
 
         # 4. Taxe
         base_taxe = (
@@ -286,7 +283,7 @@ class PrimeCalculationView(APIView):
         }
 
         output_serializer = PrimeCalculationOutputSerializer(output_data)
-        return Response(output_serializer.data, status=status.HTTP_200_OK)
+        return Response({**output_serializer.data, "detail_accessoire": vers_json(accessoires["Detail"])}, status=status.HTTP_200_OK)
 
 
 class RepartitionPrimeSanteViewSet(SettingsModelViewSet):
@@ -1241,6 +1238,10 @@ def get_garantie(request):
         data=garantiedemandee_data
     )
     if garantiedemandee_serializer.is_valid():
+        # Offre VTC : un an ferme, véhicule de 0 à 2 ans (production/offres_vtc.py)
+        motif = refus_offre_vtc(garantiedemandee_data)
+        if motif:
+            return JsonResponse({"error": motif, "Refus": True}, status=status.HTTP_400_BAD_REQUEST)
         garantieproposee_serializer = GarantieProposeeSerializer(
             get_garantie_offre(garantiedemandee_data), many=True
         )

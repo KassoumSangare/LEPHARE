@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { Receipt, Building2, Briefcase } from 'lucide-react';
+import { Receipt, Building2, Briefcase, CalendarClock } from 'lucide-react';
 import { EnTeteParametrage } from '../../../components/admin/EnTeteParametrage';
 import { TableBareme } from '../../../components/admin/TableBareme';
+import { BaremesAccessoires } from '../../../components/admin/BaremesAccessoires';
 
 // Accessoires (frais de dossier) par tranche de prime nette : celui de la compagnie, par produit
 // (stdaccessoire, fn_get_accessoire) et la part du cabinet (stdaccessoirecourtierparcompagnie,
@@ -15,6 +16,8 @@ const chevauchement = (ligne, autres, memeBareme, champMin, champMax) => {
 };
 
 const ONGLETS = [
+  // Barèmes datés par compagnie : ils remplacent les deux autres onglets à partir de leur date d'effet
+  { id: 'bareme', libelle: 'Barèmes datés', icone: CalendarClock, Contenu: BaremesAccessoires },
   {
     id: 'compagnie',
     libelle: 'Accessoires de la compagnie',
@@ -62,7 +65,7 @@ const ONGLETS = [
 
 export const CatalogTarifsPage = () => {
   const [parametresUrl] = useSearchParams();
-  const [onglet, setOnglet] = useState(parametresUrl.get('onglet') === 'courtier' ? 'courtier' : 'compagnie');
+  const [onglet, setOnglet] = useState(ONGLETS.some((o) => o.id === parametresUrl.get('onglet')) ? parametresUrl.get('onglet') : 'bareme');
   const actif = ONGLETS.find((o) => o.id === onglet);
 
   return (
@@ -71,7 +74,7 @@ export const CatalogTarifsPage = () => {
         icone={Receipt}
         titre="Accessoires"
         description="Frais de dossier ajoutés à la prime nette, par tranche de prime : ceux de la compagnie et la part du cabinet."
-        usage="Lus par le calcul de chaque devis (tranche de la prime nette du devis). Les catégories et tarifs des offres se règlent dans « Offres »."
+        usage="Un barème daté remplace les deux autres pour sa compagnie, à partir de sa date d'effet. Ce qui est émis ne change pas."
       />
       <div style={{ display: 'flex', gap: '0.4rem', marginBottom: '0.9rem', flexWrap: 'wrap' }}>
         {ONGLETS.map((o) => (
@@ -80,10 +83,12 @@ export const CatalogTarifsPage = () => {
           </button>
         ))}
       </div>
-      <div className="glass-panel" style={{ padding: '1.25rem' }}>
-        <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 0 }}>{actif.aide}</p>
-        <TableBareme key={actif.id} {...actif.props} />
-      </div>
+      {actif.Contenu ? <actif.Contenu /> : (
+        <div className="glass-panel" style={{ padding: '1.25rem' }}>
+          <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', marginTop: 0 }}>{actif.aide}</p>
+          <TableBareme key={actif.id} {...actif.props} />
+        </div>
+      )}
     </div>
   );
 };

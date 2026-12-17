@@ -20,7 +20,7 @@ from typing import Dict, List, Optional, Tuple
 from dateutil.relativedelta import relativedelta
 from django.core.exceptions import ValidationError
 from django.core.serializers.json import DjangoJSONEncoder
-from django.db import transaction
+from django.db import connection, transaction
 from django.utils import timezone
 
 from configuration_api.models import (
@@ -35,6 +35,7 @@ from configuration_api.models import (
 from production.models import Devis
 from production.services.recapitulatif_primes_mrh import RecapitulatifPrimesMRH
 
+from ..accessoires import calculer_cas, cas_du_produit
 from ..database import obtenir_code_categorie, obtenir_nouveau_numero_devis
 
 
@@ -541,10 +542,11 @@ class MRHCalculService:
     # ========================================================================
 
     def calculer_accessoire(
-        self, prime_nette_totale: Decimal, id_produit: int, id_compagnie: int
+        self, prime_nette_totale: Decimal, id_produit: int, id_compagnie: int, date_effet: Optional[date] = None
     ) -> Dict:
         """
-        Calcule l'accessoire selon les paliers de prime nette définis dans stdaccessoire.
+        Calcule l'accessoire : barème daté de la compagnie à la date d'effet (production/accessoires.py), sinon selon les
+        paliers de prime nette définis dans stdaccessoire.
 
         La logique suit la requête SQL :
         SELECT COALESCE(NULLIF(montantforfait, 0), accessoires)
@@ -556,6 +558,7 @@ class MRHCalculService:
             prime_nette_totale: Prime nette totale du devis (après options)
             id_produit: ID du produit MRH
             id_compagnie: ID de la compagnie
+            date_effet: Date d'effet du devis
 
         Returns:
             Dict contenant:
@@ -569,6 +572,13 @@ class MRHCalculService:
         from django.db.models import Q
 
         accessoire = Decimal("0")
+
+        with connection.cursor() as cursor:
+            bareme = calculer_cas(cursor, id_compagnie, cas_du_produit(id_produit), prime_nette_totale, date_effet)
+        if bareme:
+            taxe_accessoire = self._arrondir(bareme["Total"] * self.TAUX_TAXE_ACCESSOIRE)
+            return {"accessoire": bareme["Total"], "taxe_accessoire": taxe_accessoire,
+                    "accessoire_ttc": bareme["Total"] + taxe_accessoire}
 
         try:
             # primemax peut être NULL pour le dernier palier (= sans plafond)
@@ -887,6 +897,7 @@ class MRHCalculService:
                     prime_nette_totale=prime_nette_totale,
                     id_produit=id_produit,
                     id_compagnie=id_compagnie,
+                    date_effet=Devis.objects.filter(iddevis=id_devis).values_list("dateeffet", flat=True).first(),
                 )
                 accessoire = result_accessoire["accessoire"]
                 taxe_accessoire = result_accessoire["taxe_accessoire"]

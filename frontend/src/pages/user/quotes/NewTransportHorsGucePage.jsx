@@ -15,6 +15,7 @@ import { BandeauQuestionnaire, useQuestionnaireDevis } from './QuestionnaireDevi
 import { AmountInput } from '../../../components/common/AmountInput';
 import { BoutonBrouillon, useBrouillon } from '../../../utils/brouillons';
 import { Champ, RechercheClient, personneDepuisClient } from '../../../components/common/RechercheClient';
+import { DetailAccessoire } from '../../../components/common/DetailAccessoire';
 import { numberToFrenchWords } from '../../../utils/exportUtils';
 import { trierParLibelle } from '../../../utils/sortUtils';
 
@@ -142,6 +143,9 @@ export const NewTransportHorsGucePage = () => {
   const [vehicules, setVehicules] = useState([]);
   // Étape 4 : valeur, garanties, prime
   const [valeur, setValeur] = useState(0);
+  const [risque, setRisque] = useState('FACULTES'); // marchandises, ou corps et responsabilité civile
+  const [camionsSaisis, setCamionsSaisis] = useState(''); // terrestre ; vide : camions listés à l'étape Trajet
+  const camions = mode === 'TERRESTRE' ? Math.max(1, Number(camionsSaisis) || vehicules.length) : 1;
   const [chiffreAffaires, setChiffreAffaires] = useState(0);
   const [base, setBase] = useState('');
   const [extensions, setExtensions] = useState([]);
@@ -166,7 +170,7 @@ export const NewTransportHorsGucePage = () => {
       marchandise: [marchandise, setMarchandise], trajet: [trajet, setTrajet], vehicules: [vehicules, setVehicules], valeur: [valeur, setValeur],
       chiffreAffaires: [chiffreAffaires, setChiffreAffaires], base: [base, setBase], extensions: [extensions, setExtensions], taux: [taux, setTaux],
       franchise: [franchise, setFranchise], accessoireImpose: [accessoireImpose, setAccessoireImpose], accessoire: [accessoire, setAccessoire],
-      exonere: [exonere, setExonere],
+      exonere: [exonere, setExonere], risque: [risque, setRisque], camionsSaisis: [camionsSaisis, setCamionsSaisis],
     },
     libelle: () => [souscripteur?.Nom, marchandise?.nature, [trajet?.depart, trajet?.arrivee].filter(Boolean).join(' → ')].filter(Boolean).join(' - '),
   });
@@ -274,6 +278,8 @@ export const NewTransportHorsGucePage = () => {
         setExtensions((g.extensions || []).map((x) => x.code));
         setTaux(Object.fromEntries([g.base, ...(g.extensions || [])].filter((x) => x?.code).map((x) => [x.code, String(x.taux)])));
         setFranchise(s.franchise || '');
+        setRisque(s.risque || 'FACULTES');
+        setCamionsSaisis(Number(s.camions) > 0 && Number(s.camions) !== (s.vehicules || []).length ? String(s.camions) : '');
         setAccessoireImpose(s.accessoire_impose !== null && s.accessoire_impose !== undefined);
         setAccessoire(Math.round(Number(s.accessoire_impose) || 0));
         setExonere(Boolean(s.exonere_taxe));
@@ -307,6 +313,7 @@ export const NewTransportHorsGucePage = () => {
         const r = await transportHorsGuceApi.calculer({
           TypePolice: typePolice, Mode: mode, IdCompagnie: Number(compagnie), Valeur: Number(valeur),
           Garanties: garantiesPayload, Accessoire: accessoireImpose ? Number(accessoire) || 0 : null, ExonereTaxe: exonere,
+          DateEffet: dateEffet || null, Risque: risque, Camions: camions,
         });
         if (actif) setCalcul(r);
       } catch (err) {
@@ -316,7 +323,7 @@ export const NewTransportHorsGucePage = () => {
       }
     }, 320);
     return () => { actif = false; clearTimeout(minuterie); };
-  }, [typePolice, mode, compagnie, valeur, garantiesPayload, accessoireImpose, accessoire, exonere]);
+  }, [typePolice, mode, compagnie, valeur, garantiesPayload, accessoireImpose, accessoire, exonere, dateEffet, risque, camions]);
   const ok = calcul && !calcul.erreur ? calcul : null;
   const voyageType = ok?.ParVoyage || null;
   const primeLigne = (code) => (ok?.Lignes || []).find((l) => l.Code === code);
@@ -410,7 +417,7 @@ export const NewTransportHorsGucePage = () => {
         DateEffet: dateEffet, DateExpiration: dateFin, NumeroPoliceCompagnie: numeroPoliceCompagnie.trim(),
         Valeur: Number(valeur), ChiffreAffaires: Number(chiffreAffaires) || 0,
         Garanties: garantiesPayload, Franchise: franchise.trim(),
-        Accessoire: accessoireImpose ? Number(accessoire) || 0 : null, ExonereTaxe: exonere,
+        Accessoire: accessoireImpose ? Number(accessoire) || 0 : null, ExonereTaxe: exonere, Risque: risque, Camions: camions,
         Marchandise: { Nature: marchandise.nature, Etat: marchandise.etat, Emballage: marchandise.emballage, Conditionnement: marchandise.conditionnement, RisquesSpeciaux: marchandise.risques, Poids: marchandise.poids },
         Trajet: { Depart: trajet.depart, Embarquement: trajet.embarquement, Debarquement: trajet.debarquement, Arrivee: trajet.arrivee, Chargement: trajet.chargement, Moyen: trajet.moyen, Document: trajet.document },
         Vehicules: vehicules.map((v) => ({ Marque: v.marque, Immatriculation: v.immatriculation, ChargeUtile: v.chargeUtile, Valeur: Number(v.valeur) || 0 })),
@@ -773,6 +780,19 @@ export const NewTransportHorsGucePage = () => {
                   aide={typePolice === 'ABONNEMENT' ? 'Valeur la plus forte d\'un envoi ; chaque voyage déclaré porte sa propre valeur' : undefined}>
                   <AmountInput value={valeur} onChange={setValeur} />
                 </Champ>
+                {(catalogue.Risques || []).length > 0 && (
+                  <Champ label="Risque assuré">
+                    <select className="form-control" value={risque} onChange={(e) => setRisque(e.target.value)}>
+                      {catalogue.Risques.map((r) => <option key={r.Code} value={r.Code}>{r.Libelle}</option>)}
+                    </select>
+                  </Champ>
+                )}
+                {mode === 'TERRESTRE' && risque === 'FACULTES' && typePolice !== 'ABONNEMENT' && (
+                  <Champ label="Nombre de camions">
+                    <input type="number" className="form-control" min={1} max={500} step={1} value={camionsSaisis} placeholder={String(camions)}
+                      onChange={(e) => setCamionsSaisis(e.target.value.replace(/\D/g, '').slice(0, 3))} />
+                  </Champ>
+                )}
                 {periodeAnnuelle && (
                   <Champ label="Chiffre d'affaires prévisionnel" aide="Facultatif : achats FOB à l'importation, ventes CIF à l'exportation">
                     <AmountInput value={chiffreAffaires} onChange={setChiffreAffaires} />
@@ -818,7 +838,12 @@ export const NewTransportHorsGucePage = () => {
                 <Champ label="Franchise" aide="Facultatif, ex. 10 % du sinistre, 500 000 F minimum">
                   <input type="text" className="form-control" maxLength={200} value={franchise} onChange={(e) => setFranchise(e.target.value)} />
                 </Champ>
-                <Champ label={typePolice === 'ABONNEMENT' ? 'Accessoires, coût par voyage' : 'Accessoires, coût de police'}
+                <Champ label={(
+                  <>
+                    {typePolice === 'ABONNEMENT' ? 'Accessoires, coût par voyage' : 'Accessoires, coût de police'}
+                    <DetailAccessoire detail={(typePolice === 'ABONNEMENT' ? voyageType : ok)?.DetailAccessoire} />
+                  </>
+                )}
                   aide={accessoireImpose ? 'Montant imposé' : `Barème : ${ok ? `${fcfa(typePolice === 'ABONNEMENT' ? voyageType?.Accessoire : ok.Accessoire)} F` : 'selon les réglages'}`}>
                   <div style={{ display: 'grid', gap: '0.4rem' }}>
                     <label style={{ display: 'flex', alignItems: 'center', gap: '0.45rem', fontSize: '0.82rem', cursor: 'pointer' }}>
@@ -882,7 +907,7 @@ export const NewTransportHorsGucePage = () => {
                     <dt>Chargement</dt><dd>{trajet.chargement}</dd>
                     {trajet.moyen && <><dt>{modeChoisi?.Moyen || 'Moyen'}</dt><dd>{trajet.moyen}</dd></>}
                     {trajet.document && <><dt>Document</dt><dd>{trajet.document}</dd></>}
-                    {vehicules.length > 0 && <><dt>Camions</dt><dd>{vehicules.length}</dd></>}
+                    {mode === 'TERRESTRE' && (vehicules.length > 0 || camions > 1) && <><dt>Camions</dt><dd>{camions}</dd></>}
                   </dl>
                 </div>
                 <div className="trp-resume-bloc">

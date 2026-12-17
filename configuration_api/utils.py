@@ -187,6 +187,15 @@ def tarification_demandee(request_data):
     return tarification_incorporation(mode)
 
 
+def refus_offre_vtc(request_data):
+    """Motif du refus d'une offre VTC demandée à /api/offregarantie (production/offres_vtc.py), ou None."""
+    from production.offres_vtc import refus_vtc
+
+    p = parametres_garantie_offre(request_data)
+    incorporation = bool(request_data.get("IdDevisIncorporation"))
+    return refus_vtc(p[0], p[1], p[11], p[12], p[14], controler_duree=not incorporation)
+
+
 def get_garantie_offre(request_data):
     parametres = parametres_garantie_offre(request_data)
     try:

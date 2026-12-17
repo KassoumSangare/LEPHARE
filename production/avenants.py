@@ -1,5 +1,6 @@
 """
-Avenants de retrait, de résiliation et de changement d'immatriculation (demande du 2026-11-19). Ils matérialisent un
+Avenants de retrait, de résiliation, de changement d'immatriculation (demande du 2026-11-19), de changement de nom et
+d'annulation d'attestation (2026-12-16). Ils matérialisent un
 changement de la police en cours d'exercice, sous le même numéro de police ; le renouvellement (renouvellement.py) et
 l'incorporation (incorporation.py, sante/avenant.py) ont leurs propres parcours.
 
@@ -11,6 +12,14 @@ l'incorporation (incorporation.py, sante/avenant.py) ont leurs propres parcours.
   Le contrat de base est marqué résilié (IdContratAnnulation, sp_confirmation_devis), la police ne se renouvelle plus.
 - CHANGEMENT D'IMMATRICULATION (CHI) : Automobile ; la ligne du véhicule passe sous sa nouvelle immatriculation
   (oldmatricule = ancienne), sans prime ; fn_liste_objets_assures v3 (migration 0222) le prend en compte.
+- CHANGEMENT DE NOM (CHN) : Automobile et risques divers ; l'avenant et sa quittance sont au nom du nouveau souscripteur,
+  sans prime. Les contrats et quittances déjà émis gardent l'ancien nom ; les avenants suivants et le renouvellement sont
+  créés au nouveau nom (renouvellement.reporter_nouveau_nom).
+- ANNULATION D'ATTESTATION (ANA) : Automobile ; le véhicule reste assuré, l'avenant facture les accessoires, sans prime.
+
+Accessoires : au barème daté de la compagnie (production/accessoires.py, NSIA), montant fixe pour un changement
+d'immatriculation, de nom ou une annulation d'attestation, et pour une résiliation dans la limite de la ristourne ; retrait :
+barème de la branche. Sans barème daté : aucun accessoire hors ristourne, comme avant.
 
 Ristourne : pour chaque objet, chaque contrat de la période qui le porte (affaire nouvelle ou renouvellement,
 incorporation, modification, retrait déjà émis) compte pour la part de sa propre période qui reste à courir après la
@@ -48,20 +57,22 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from . import vie_offres
+from .accessoires import AVENANT, accessoire_police, calculer_cas, vers_json
 from .recalcul_contrat import repartir
 from .renouvellement import (AUTHENTIFICATION, CODES_BASE, ErreurRenouvellement, _date, _iso, _lignes, avenants_par_periode,
-                             contrat_base_periode)
+                             au_nom_actuel, contrat_base_periode, reporter_nouveau_nom)
 from .taxe_auto import ID_PRODUIT_AUTO, taux_taxe_auto
 
 logger = logging.getLogger(__name__)
 
-RETRAIT, RESILIATION, IMMATRICULATION = "RET", "RES", "CHI"
-LIBELLES = {RETRAIT: "Retrait", RESILIATION: "Résiliation", IMMATRICULATION: "Changement d'immatriculation"}
+RETRAIT, RESILIATION, IMMATRICULATION, NOM, ATTESTATION = "RET", "RES", "CHI", "CHN", "ANA"
+LIBELLES = {RETRAIT: "Retrait", RESILIATION: "Résiliation", IMMATRICULATION: "Changement d'immatriculation",
+            NOM: "Changement de nom", ATTESTATION: "Annulation d'attestation"}
 ID_PRODUIT_IA, ID_PRODUIT_MRH, ID_PRODUIT_SANTE, ID_PRODUIT_TRANSPORT, ID_PRODUIT_VIE = 2, 4, 5, 6, 10
 ID_FGA, ID_CEDEAO = 2, 3
 # Contrats dont la prime court sur la période (un retrait déjà émis compte en moins)
 CODES_PRIME = ("AFN", "REN", "RPP", "TRP", "INC", "MOD", "RET")
-CODES_HISTORIQUE = ("AFN", "REN", "RPP", "TRP", "INC", "MOD", "RET", "RES", "CHI", "ANL", "ANP")
+CODES_HISTORIQUE = ("AFN", "REN", "RPP", "TRP", "INC", "MOD", "RET", "RES", "CHI", "CHN", "ANA", "ANL", "ANP")
 NATURE_RISTOURNE, NATURE_COMPTANT, STATUT_EN_COURS = "R", "C", 1
 MOTIF_MINIMUM = 5
 # Branches dont l'avenant avec ristourne porte les accessoires du barème (stdaccessoire) ; tarifs forfaitaires, Santé et
@@ -114,6 +125,7 @@ def _base(cursor, id_contrat):
                (SELECT idoffre FROM stdcontratdetail x WHERE x.idcontrat = c.idcontrat ORDER BY x.idcontratdetail LIMIT 1) AS idoffre
         FROM stdcontrat c WHERE c.idcontrat = %s""", [base["idcontrat"]])[0]
     base.update(complement)
+    au_nom_actuel(cursor, base)
     suivant = _lignes(cursor, f"""
         SELECT c.idcontrat, c.dateeffet::date AS dateeffet, c.dateexpiration::date AS dateexpiration
         FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
@@ -210,6 +222,20 @@ def _actes(cursor, base, objets):
         "Raison": "" if produit == ID_PRODUIT_AUTO else "Le changement d'immatriculation concerne l'Automobile.",
         "RistourneParDefaut": False,
     }
+    cursor.execute("SELECT codeavenant FROM stdavenant WHERE codeavenant = ANY(%s)", [[NOM, ATTESTATION]])
+    ouverts = {str(code).strip() for (code,) in cursor.fetchall()}  # migration production 0258
+    if oreole:
+        raison = "Police du package Oreole Santé : ses trois polices changent de nom ensemble, pas une seule."
+    elif produit not in PRODUITS_ACCESSOIRE:
+        raison = "Le changement de nom concerne l'Automobile et les risques divers."
+    else:
+        raison = "" if NOM in ouverts else "Le mouvement « Changement de nom » n'est pas encore configuré."
+    actes[NOM] = {"Possible": not raison and bool(objets), "Raison": raison, "RistourneParDefaut": False}
+    if produit != ID_PRODUIT_AUTO:
+        raison = "L'annulation d'attestation concerne l'Automobile."
+    else:
+        raison = "" if ATTESTATION in ouverts else "Le mouvement « Annulation d'attestation » n'est pas encore configuré."
+    actes[ATTESTATION] = {"Possible": not raison and bool(objets), "Raison": raison, "RistourneParDefaut": False}
     return actes
 
 
@@ -348,15 +374,21 @@ def _taux_produit(cursor, base, date_acte):
         return None
 
 
-def _accessoire_bareme(cursor, base, prime, date_acte):
-    """Accessoires du barème de la compagnie pour une ristourne de prime ; aucun s'ils la dépassent (la ristourne
-    deviendrait une prime à payer)."""
-    if base["idproduit"] not in PRODUITS_ACCESSOIRE or prime <= 0:
-        return ZERO
-    cursor.execute("SELECT SUM(accessoire_compagnie + accessoire_intermediaire) FROM fn_get_accessoire(%s::numeric, %s, %s, %s, %s)",
-                   [prime, base["idproduit"], base["idoffre"] or 0, base["idcompagnie"], date_acte])
-    bareme = _franc(cursor.fetchone()[0])
-    return bareme if bareme < prime else ZERO
+def _accessoire_bareme(cursor, base, acte, ht, fga, date_acte, nombre):
+    """(accessoires du barème pour l'avenant, détail du barème daté ou None). ht, fga : ristourne en positif ; nombre : objets
+    de l'avenant. Barème daté : montant fixe de l'acte, résiliation limitée à la ristourne hors FGA (elle ne devient jamais une
+    prime à payer). Sinon barème de la branche pour une ristourne, aucun s'il la dépasse."""
+    if base["idproduit"] not in PRODUITS_ACCESSOIRE:
+        return ZERO, None
+    detail = calculer_cas(cursor, base["idcompagnie"], AVENANT + acte, ht, date_acte, unites=nombre, offre=base["idoffre"])
+    if detail:
+        return (min(detail["Total"], max(ht, ZERO)) if acte == RESILIATION else detail["Total"]), detail
+    prime = ht + fga
+    if prime <= 0:
+        return ZERO, None
+    calcul = accessoire_police(cursor, base["idcompagnie"], base["idproduit"], base["idoffre"], prime, date_acte, vehicules=nombre)
+    bareme = _franc(calcul["Total"])
+    return (bareme, calcul["Detail"]) if bareme < prime else (ZERO, None)
 
 
 def _part_cabinet(cursor, base, accessoire):
@@ -369,7 +401,7 @@ def _donnees(donnees):
     """Saisie de l'écran : type, date, objets, ristourne, accessoires (vides : barème), nouvelle immatriculation, motif."""
     acte = str(donnees.get("Type") or "").upper()
     if acte not in LIBELLES:
-        raise ErreurAvenant("Choisissez l'avenant : retrait, résiliation ou changement d'immatriculation.")
+        raise ErreurAvenant("Choisissez l'avenant.")
     date_acte = _date(donnees.get("DateEffet"))
     if not date_acte:
         raise ErreurAvenant("Saisissez la date d'effet de l'avenant.")
@@ -385,6 +417,7 @@ def _donnees(donnees):
         "Objets": [_cle(m) for m in (donnees.get("Objets") or [])],
         "Ristourne": donnees.get("Ristourne") not in (False, "false", "0", 0),
         "Immatriculation": _cle(donnees.get("NouvelleImmatriculation")).upper(),
+        "Souscripteur": int(donnees.get("NouveauSouscripteur") or 0), "Attestation": str(donnees.get("Attestation") or "").strip()[:40],
         "Motif": str(donnees.get("Motif") or "").strip(),
     }
 
@@ -412,12 +445,15 @@ def calculer(cursor, base, saisie):
             raise ErreurAvenant("Cochez le ou les objets à retirer.")
         if len(choisis) >= len(objets):
             raise ErreurAvenant("Tous les objets de la police seraient retirés : faites une résiliation.")
-    elif acte == RESILIATION:
+    elif acte in (RESILIATION, NOM):
         choisis = list(par_matricule)
     else:
         choisis = [m for m in saisie["Objets"][:1] if m in par_matricule]
         if not choisis:
-            raise ErreurAvenant("Choisissez le véhicule dont l'immatriculation change.")
+            raise ErreurAvenant("Choisissez le véhicule dont l'immatriculation change." if acte == IMMATRICULATION
+                                else "Choisissez le véhicule dont l'attestation est annulée.")
+    nouveau_nom = _nouveau_souscripteur(cursor, base, saisie["Souscripteur"]) if acte == NOM else ""
+    if acte == IMMATRICULATION:
         nouvelle = saisie["Immatriculation"]
         if len(nouvelle) < 4:
             raise ErreurAvenant("Saisissez la nouvelle immatriculation.")
@@ -449,9 +485,10 @@ def calculer(cursor, base, saisie):
         })
     ht_total = sum((l["PrimeNette"] for l in lignes), ZERO)
     fga_total = sum((l["Fga"] for l in lignes), ZERO)
-    accessoire = saisie["Accessoire"]
-    if accessoire is None:
-        accessoire = _accessoire_bareme(cursor, base, -(ht_total + fga_total), date_acte)
+    accessoire, detail_accessoire = saisie["Accessoire"], None
+    if accessoire is None and not a_echeance:
+        accessoire, detail_accessoire = _accessoire_bareme(cursor, base, acte, -ht_total, -fga_total, date_acte, 1 if acte == NOM else len(choisis))
+    accessoire = accessoire or ZERO
     if auto:
         taxe = _franc((ht_total + accessoire) * taux_taxe_auto(cursor, date_acte) / 100)
     else:
@@ -462,11 +499,23 @@ def calculer(cursor, base, saisie):
     return {
         "Type": acte, "Libelle": LIBELLES[acte], "DateEffet": date_acte, "DateExpiration": max(date_acte, echeance),
         "AEcheance": a_echeance, "Ristourne": avec_ristourne, "Lignes": lignes,
-        "PrimeNette": prime_nette, "Fga": fga_total, "Accessoire": accessoire, "Taxe": taxe,
-        "PrimeTtc": prime_nette + accessoire + taxe,
+        "PrimeNette": prime_nette, "Fga": fga_total, "Accessoire": accessoire, "DetailAccessoire": detail_accessoire, "Taxe": taxe,
+        "NouveauNom": nouveau_nom, "PrimeTtc": prime_nette + accessoire + taxe,
         "Commission": _franc(ht_total * taux_commission / 100), "TauxCommission": taux_commission,
         "JoursRestants": max(0, (echeance - date_acte).days), "JoursPeriode": (echeance - debut).days + 1,
     }
+
+
+def _nouveau_souscripteur(cursor, base, id_client):
+    """Nom du nouveau souscripteur d'un changement de nom ; refus s'il est inconnu ou déjà le souscripteur de la police."""
+    if not id_client:
+        raise ErreurAvenant("Choisissez le nouveau souscripteur.")
+    client = _lignes(cursor, "SELECT TRIM(COALESCE(nom, '') || ' ' || COALESCE(prenoms, '')) AS nom FROM stdclient WHERE idclient = %s", [id_client])
+    if not client:
+        raise ErreurAvenant("Nouveau souscripteur introuvable dans le fichier clients.")
+    if id_client == base["souscripteur"]:
+        raise ErreurAvenant("La police est déjà au nom de ce souscripteur.")
+    return client[0]["nom"]
 
 
 def _vers_json(calcul):
@@ -477,6 +526,7 @@ def _vers_json(calcul):
     return {
         **{cle: valeur for cle, valeur in calcul.items() if cle not in ("Lignes",)},
         "DateEffet": _iso(calcul["DateEffet"]), "DateExpiration": _iso(calcul["DateExpiration"]), "Lignes": lignes,
+        "DetailAccessoire": vers_json(calcul["DetailAccessoire"]),
         **{cle: _nombre(calcul[cle]) for cle in ("PrimeNette", "Fga", "Accessoire", "Taxe", "PrimeTtc", "Commission", "TauxCommission")},
     }
 
@@ -617,6 +667,8 @@ def emettre(cursor, utilisateur, base, saisie):
         raise ErreurAvenant("Indiquez le motif de l'avenant (5 caractères au moins).")
     cursor.execute("SELECT 1 FROM stdcontrat WHERE idcontrat = %s FOR UPDATE", [base["idcontrat"]])
     calcul = calculer(cursor, base, saisie)
+    if calcul["Type"] == ATTESTATION and saisie["Attestation"]:
+        saisie = {**saisie, "Motif": f"Attestation n° {saisie['Attestation']} annulée. {saisie['Motif']}"}
     cursor.execute("SELECT idavenant FROM stdavenant WHERE codeavenant = %s", [calcul["Type"]])
     avenant = cursor.fetchone()
     if not avenant:
@@ -645,6 +697,8 @@ def emettre(cursor, utilisateur, base, saisie):
         [calcul["PrimeNette"], calcul["PrimeNette"], calcul["Fga"], calcul["Accessoire"], calcul["Accessoire"] - part_cabinet,
          part_cabinet, calcul["Taxe"], calcul["PrimeTtc"], saisie["Motif"][:250], plusieurs, id_devis],
     )
+    # Souscripteur : le nouveau pour un changement de nom, sinon celui de la police à ce jour
+    reporter_nouveau_nom(cursor, base, id_devis, saisie["Souscripteur"] if calcul["Type"] == NOM else None)
     _ecrire_lignes(cursor, base, id_devis, calcul)
     # Confirmation sans la quittance d'URANUS (elle annulerait la quittance d'origine) : réglage lu par sp_generation_quittance
     cursor.execute("SELECT set_config('lephare.reprise', 'on', true)")
@@ -697,7 +751,7 @@ def _contrat_json(base):
         "IdContrat": base["idcontrat"], "NumeroPolice": base["numeropolice"], "Client": base["client"], "Compagnie": base["compagnie"],
         "Produit": base["produit"], "IdProduit": base["idproduit"], "Flotte": bool(base["flotte"]),
         "DateEffet": _iso(base["dateeffet"]), "DateExpiration": _iso(base["dateexpiration"]), "PrimeTtc": _nombre(base["primettc"]),
-        "DateLimite": _iso(base["limite"]), "Renouvele": _iso(base["suivant"]["dateeffet"]) if base["suivant"] else None,
+        "Souscripteur": base["souscripteur"], "DateLimite": _iso(base["limite"]), "Renouvele": _iso(base["suivant"]["dateeffet"]) if base["suivant"] else None,
     }
 
 
@@ -787,7 +841,7 @@ def historique(request, pk):
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
 def document(request, pk):
-    """Données de l'avenant imprimé (retrait, résiliation, changement d'immatriculation) : contrat, objets, montants."""
+    """Données de l'avenant imprimé : contrat, objets, montants, ancien souscripteur pour un changement de nom."""
     with connection.cursor() as cursor:
         entete = _lignes(cursor, """
             SELECT c.idcontrat, a.codeavenant, TRIM(a.libelleavenant) AS mouvement, c.numeropolice, TRIM(COALESCE(c.numeroavenant, '')) AS numeroavenant,
@@ -796,13 +850,16 @@ def document(request, pk):
                    TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')) AS client, TRIM(COALESCE(cl.adresse1, '')) AS adresse,
                    TRIM(co.raisonsociale) AS compagnie, TRIM(p.libelleproduit) AS produit, c.idproduit,
                    TRIM(COALESCE(q.numeroquittance, '')) AS quittance, TRIM(COALESCE(c.numeropolicecompagnie, '')) AS policecompagnie,
-                   (SELECT b.dateexpiration::date FROM stdcontrat b WHERE b.idcontrat = c.idoldhist) AS echeance
+                   (SELECT b.dateexpiration::date FROM stdcontrat b WHERE b.idcontrat = c.idoldhist) AS echeance,
+                   (SELECT TRIM(COALESCE(x.nom, '') || ' ' || COALESCE(x.prenoms, '')) FROM stdcontrat b JOIN stdclient x ON x.idclient = b.idclient
+                    WHERE b.numeropolice = c.numeropolice AND b.idcontrat < c.idcontrat AND b.idclient <> c.idclient
+                      AND COALESCE(b.idcontratannulation, 0) = 0 ORDER BY b.idcontrat DESC LIMIT 1) AS ancien_client
             FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
             LEFT JOIN stdclient cl ON cl.idclient = c.idclient LEFT JOIN stdcompagnie co ON co.idcompagnie = c.idcompagnie
             LEFT JOIN stdproduit p ON p.idproduit = c.idproduit LEFT JOIN stdquittance q ON q.idquittance = c.idquittance
             WHERE c.idcontrat = %s""", [pk])
         if not entete or entete[0]["codeavenant"] not in LIBELLES:
-            return Response({"error": "Ce contrat n'est pas un avenant de retrait, de résiliation ou de changement d'immatriculation."},
+            return Response({"error": "Ce contrat n'est pas un avenant émis depuis la police."},
                             status=status.HTTP_404_NOT_FOUND)
         e = entete[0]
         lignes = _lignes(cursor, """
@@ -819,7 +876,7 @@ def document(request, pk):
         "Type": e["codeavenant"], "Libelle": LIBELLES[e["codeavenant"]], "IdProduit": e["idproduit"], "NumeroPolice": e["numeropolice"],
         "PoliceCompagnie": e["policecompagnie"], "NumeroAvenant": e["numeroavenant"], "Quittance": e["quittance"],
         "DateEmission": _iso(e["dateemission"]), "DateEffet": _iso(e["dateeffet"]), "Echeance": _iso(e["echeance"]),
-        "Client": e["client"], "Adresse": e["adresse"], "Compagnie": e["compagnie"], "Produit": e["produit"],
+        "Client": e["client"], "AncienClient": (e["ancien_client"] or "") if e["codeavenant"] == NOM else "", "Adresse": e["adresse"], "Compagnie": e["compagnie"], "Produit": e["produit"],
         "Automobile": e["idproduit"] == ID_PRODUIT_AUTO, "Motif": e["motif"],
         "PrimeNette": _nombre(e["primenette"]), "Fga": _nombre(e["fga"]), "Accessoire": _nombre(e["accessoire"]),
         "Taxe": _nombre(e["taxe"]), "PrimeTtc": _nombre(e["primettc"]),

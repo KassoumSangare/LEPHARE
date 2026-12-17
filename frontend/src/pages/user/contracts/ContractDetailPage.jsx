@@ -32,6 +32,8 @@ import {
   Trash2,
   UserPlus,
   UserMinus,
+  UserPen,
+  FileX2,
   Home,
   Ban,
   ExternalLink,
@@ -288,7 +290,8 @@ export const ContractDetailPage = () => {
             </button>
           )}
 
-          {/* Retrait, changement d'immatriculation, résiliation (production/avenants.py), selon ce que permet la police */}
+          {/* Retrait, changement d'immatriculation ou de nom, annulation d'attestation, résiliation (production/avenants.py),
+              selon ce que permet la police */}
           {acteOuvert('RET', 'contrats.avenant') && (
             <button className="btn btn-secondary" onClick={() => navigate(`/user/contracts/${id}/avenant?type=RET`)}
               title="Retirer un ou plusieurs objets de la police, avec ou sans ristourne" style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -301,6 +304,20 @@ export const ContractDetailPage = () => {
               style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
               <Car size={16} />
               <span>Changer l’immatriculation</span>
+            </button>
+          )}
+          {acteOuvert('CHN', 'contrats.avenant') && (
+            <button className="btn btn-secondary" onClick={() => navigate(`/user/contracts/${id}/avenant?type=CHN`)}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <UserPen size={16} />
+              <span>Changer le nom</span>
+            </button>
+          )}
+          {acteOuvert('ANA', 'contrats.avenant') && (
+            <button className="btn btn-secondary" onClick={() => navigate(`/user/contracts/${id}/avenant?type=ANA`)}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
+              <FileX2 size={16} />
+              <span>Annuler une attestation</span>
             </button>
           )}
           {acteOuvert('RES', 'contrats.cancel') && (

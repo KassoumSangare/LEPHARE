@@ -1404,6 +1404,13 @@ def save_quotation(input_data, user_id=None):
 
             with connection.cursor() as cursor:
                 Bns = bns_a_appliquer(cursor, IdAssure or IdClient, DateEffet, Bns)
+        # Offre VTC : un an ferme, véhicule de 0 à 2 ans (production/offres_vtc.py)
+        if IdProduit == 1:
+            from .offres_vtc import refus_vtc
+
+            refus = refus_vtc(IdCompagnie, IdOffre, DateEffet, DateExpiration, DateMec, controler_duree=mode_tarif is None)
+            if refus:
+                raise ValueError(refus)
         with tarification_incorporation(mode_tarif), connection.cursor() as cursor:
             cursor.execute(
                 "CALL sp_creation_devis(%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s);",

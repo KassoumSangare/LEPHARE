@@ -12,7 +12,7 @@ Règles retenues :
   sp_application_reduction_flotte.
 - Garanties réduites : celles où le moteur applique la réduction commerciale (fn_lephare_auto_taux_reduction_cp), jamais la
   RC ni le FGA ni la CEDEAO (règle de l'utilisateur du 2026-12-03 : « en automobile aucune réduction ne doit s'appliquer sur
-  la RC »), ni le Pool TPV. Prime nette seule, comme le BNS et la réduction commerciale du moteur : la prime annuelle reste
+  la RC »), ni le Pool TPV, ni les offres VTC (manuel NSIA v4). Prime nette seule, comme le BNS et la réduction commerciale du moteur : la prime annuelle reste
   celle du barème.
 - Véhicules tarifés au barème seulement (sp_creation_devis, marqués par marquer_bareme) : un véhicule recopié d'un contrat
   par un avenant garde sa prime ; une prime imposée (garantie saisie à la main, prime ventilée d'un récapitulatif imposé,
@@ -181,11 +181,13 @@ def appliquer(cursor, id_devis):
         cursor.execute(
             """SELECT g.iddevisdetgarantie, g.iddevisdet, g.primenette, t.primenettebase, t.primenette, COALESCE(t.fixe, FALSE),
                       t.iddevisdetgarantie IS NOT NULL,
-                      public.fn_lephare_auto_taux_reduction_cp(%s, tr.codecategorie, g.idgarantie, 'COMMERCIALE', 1) > 0,
+                      public.fn_lephare_auto_taux_reduction_cp(%s, tr.codecategorie, g.idgarantie, 'COMMERCIALE', 1) > 0
+                          AND UPPER(COALESCE(o.libelleoffre, '')) NOT LIKE '%%VTC%%',
                       COALESCE(tx.tauxtaxe, 0)
                FROM stddevisdetgarantie g
                JOIN stddevisdetail d ON d.iddevisdetail = g.iddevisdet
                LEFT JOIN stdtarif tr ON tr.idtarif = d.idtarif
+               LEFT JOIN stdoffre o ON o.idoffre = d.idoffre
                LEFT JOIN lephare_auto_flotte_garantie t ON t.iddevisdetgarantie = g.iddevisdetgarantie
                LEFT JOIN LATERAL (
                    SELECT tt.tauxtaxe FROM stdtauxtaxegarantieproduit tt

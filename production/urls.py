@@ -27,6 +27,7 @@ from . import apporteurs, cheques_commission, decaissements, views_bordereaux, v
 from . import caisse_guichet, corrections, corrections_encaissement, registre_avenants, ristournes
 from . import views_suivi_commercial, views_tableau_de_bord
 from . import views_transport_hors_guce as transport_hors_guce
+from . import accessoires as accessoires_views
 from . import avenants as avenants_views
 from . import renouvellement as renouvellement_views
 from . import renouvellement_ia
@@ -678,6 +679,8 @@ urlpatterns = [
         name="avenant_renouvellement",
     ),
     # Avenants de retrait, de résiliation et de changement d'immatriculation : préparation, montants, émission, document
+    # Accessoires : montant et détail du barème, sans écriture (production/accessoires.py)
+    path("accessoires/calcul/", accessoires_views.calcul, name="accessoires-calcul"),
     # Registre des avenants : actes émis et avenants en préparation, toutes polices (production/registre_avenants.py)
     path("avenants/registre/", registre_avenants.registre, name="avenants-registre"),
     path("avenants/<int:pk>/", avenants_views.avenants, name="avenants-contrat"),

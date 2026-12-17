@@ -83,6 +83,7 @@ CODES_CONTRAT_DE_BASE = ("AFN", "REN", "RPP", "TRP")
 AVENANTS_JOINTS = {
     "INC": "l'avenant d'incorporation", "MOD": "l'avenant de modification", "RET": "l'avenant de retrait",
     "RES": "l'avenant de résiliation", "CHI": "l'avenant de changement d'immatriculation",
+    "CHN": "l'avenant de changement de nom", "ANA": "l'avenant d'annulation d'attestation",
     "CHV": "l'avenant de changement de véhicule", "MPE": "l'avenant de modification de prise d'effet",
     "SUS": "l'avenant de suspension", "REV": "l'avenant de remise en vigueur", "PRG": "l'avenant de prorogation",
     "ANL": "l'avenant d'annulation", "ANP": "l'avenant d'annulation",

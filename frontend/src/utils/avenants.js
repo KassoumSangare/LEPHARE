@@ -13,6 +13,8 @@ export const LIBELLES_AVENANT = {
   RET: 'Retrait',
   RES: 'Résiliation',
   CHI: "Changement d'immatriculation",
+  CHN: 'Changement de nom',
+  ANA: "Annulation d'attestation",
   CHV: 'Changement de véhicule',
   SUS: 'Suspension',
   REV: 'Remise en vigueur',

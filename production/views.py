@@ -5334,6 +5334,7 @@ class DevisMRHViewSet(viewsets.ViewSet):
             prime_nette_totale=prime_nette,
             id_produit=idproduit,
             id_compagnie=idcompagnie,
+            date_effet=request.data.get("date_effet") or None,
         )
         return Response(
             {k: float(v) for k, v in resultat.items()},
@@ -6264,6 +6265,7 @@ class RepartirGarantiesView(APIView):
                 prime_nette_totale=prime_nette_totale,
                 id_produit=devis.produit_id,
                 id_compagnie=devis.compagnie_id,
+                date_effet=devis.dateeffet,
             )
             accessoire = accessoire_result["accessoire"]
             taxe_accessoire = accessoire_result["taxe_accessoire"]

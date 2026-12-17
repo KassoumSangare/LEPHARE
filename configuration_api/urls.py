@@ -2,7 +2,7 @@ from django.urls import include, path
 from rest_framework import routers
 
 from . import parametrage_courriers
-from . import parametrage, parametrage_auto, parametrage_dommages, parametrage_ia, parametrage_mrh, parametrage_oreole, parametrage_sante, parametrage_transport, parametrage_vie, views_grilles_voyage
+from . import parametrage, parametrage_accessoires, parametrage_auto, parametrage_dommages, parametrage_ia, parametrage_mrh, parametrage_oreole, parametrage_sante, parametrage_transport, parametrage_vie, views_grilles_voyage
 from .views import (
     AccessoireCourtierParCompagnieViewSet,
     AccessoireViewSet,
@@ -186,6 +186,9 @@ urlpatterns = [
     path("parametrage/transport/", parametrage_transport.transport, name="parametrage-transport"),
     path("parametrage/transport/garanties/", parametrage_transport.garanties, name="parametrage-transport-garanties"),
     path("parametrage/transport/modes/<str:code>/", parametrage_transport.mode, name="parametrage-transport-mode"),
+    # Barèmes d'accessoires datés par compagnie (parametrage_accessoires.py)
+    path("parametrage/accessoires/", parametrage_accessoires.baremes, name="parametrage-accessoires"),
+    path("parametrage/accessoires/<int:pk>/", parametrage_accessoires.bareme, name="parametrage-accessoires-bareme"),
     path("parametrage/ia/", parametrage_ia.ia, name="parametrage-ia"),
     path("parametrage/ia/classes/<str:classe>/", parametrage_ia.classe, name="parametrage-ia-classe"),
     path("parametrage/ia/tranches/", parametrage_ia.tranches, name="parametrage-ia-tranches"),

@@ -330,6 +330,7 @@ export const PARTIES_GUIDE = [
           '« Offre & décompte » : offre, garanties, primes calculées.',
           '« Client » : souscripteur, assuré, conducteur, puis « Enregistrer le Devis ».',
         ],
+        retenir: 'Les offres VTC de NSIA se font pour un an, sur un véhicule de 2 ans au plus.',
       },
       {
         cle: 'devis-flotte-excel',
@@ -474,6 +475,7 @@ export const PARTIES_GUIDE = [
         etapes: [
           '« Cotation hors GUCE », puis le type de police : voyage, annuelle ou abonnement.',
           'Avancez : « Police », « Marchandise », « Trajet », « Garanties et prime ».',
+          'Dans « Garanties et prime » : le risque assuré et, par la route, le nombre de camions.',
           'Vérifiez le « Récapitulatif », puis enregistrez.',
         ],
       },
@@ -612,6 +614,32 @@ export const PARTIES_GUIDE = [
           "Sur la fiche, « Changer l'immatriculation ».",
           'Choisissez le véhicule, saisissez le nouveau numéro et le motif.',
           "« Émettre l'avenant » : la prime ne change pas.",
+        ],
+      },
+      {
+        cle: 'contrat-nom',
+        titre: 'Changer le nom du souscripteur',
+        droit: 'contrats.avenant',
+        ecran: 'Contrats',
+        lien: '/user/contracts',
+        etapes: [
+          'Sur la fiche, « Changer le nom » : Auto, MRH, RC, MRP et Dommages.',
+          'Choisissez le nouveau souscripteur, la date et le motif.',
+          "« Émettre l'avenant », puis imprimez-le.",
+        ],
+        retenir: 'Les pièces déjà émises gardent l\'ancien nom.',
+      },
+      {
+        cle: 'contrat-attestation',
+        titre: 'Annuler une attestation',
+        droit: 'contrats.avenant',
+        branche: 'auto',
+        ecran: 'Contrats',
+        lien: '/user/contracts',
+        etapes: [
+          'Sur la fiche, « Annuler une attestation ».',
+          "Choisissez le véhicule, saisissez le n° de l'attestation et le motif.",
+          "« Émettre l'avenant » : le véhicule reste assuré.",
         ],
       },
       {
@@ -1388,6 +1416,19 @@ export const PARTIES_GUIDE = [
           'Contrôlez la prime sur un nouveau devis, sans l\'enregistrer.',
         ],
         retenir: 'Les devis et contrats déjà enregistrés ne changent pas.',
+      },
+      {
+        cle: 'admin-accessoires',
+        titre: 'Appliquer un barème d\'accessoires',
+        droit: 'tarifs.update',
+        ecran: 'Accessoires',
+        lien: '/admin/settings/tarifs',
+        etapes: [
+          '« Barèmes datés », puis la compagnie.',
+          'Saisissez la date d\'effet, vérifiez les montants, puis « Enregistrer ».',
+          'Pour changer un barème déjà appliqué : « Nouvelle version », avec sa propre date.',
+        ],
+        retenir: 'Ce qui prend effet avant la date garde l\'ancien accessoire.',
       },
       {
         cle: 'admin-plan',

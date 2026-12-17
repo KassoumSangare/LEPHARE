@@ -28,7 +28,8 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from . import vie_offres
-from .renouvellement import AUTHENTIFICATION, ErreurRenouvellement, _date, _iso, _lignes, contrat_base_periode, objets_de_la_periode
+from .renouvellement import (AUTHENTIFICATION, ErreurRenouvellement, _date, _iso, _lignes, au_nom_actuel, contrat_base_periode,
+                             objets_de_la_periode, reporter_nouveau_nom)
 
 ID_PRODUIT_AUTO = 1
 ID_PRODUIT_IA = 2
@@ -263,7 +264,7 @@ def incorporation(request, pk):
     try:
         if request.method == "GET":
             with connection.cursor() as cursor:
-                base = _contrat_flottant(cursor, pk)
+                base = au_nom_actuel(cursor, _contrat_flottant(cursor, pk))
                 devis = _devis_en_cours(cursor, base["iddevis"])
                 for ligne in devis:
                     ligne["DateEffet"] = _iso(ligne["DateEffet"])
@@ -301,6 +302,7 @@ def incorporation(request, pk):
             id_devis, message = cursor.fetchone()
             if not id_devis:
                 raise ErreurRenouvellement(message or "Le devis d'incorporation n'a pas pu être créé.")
+            reporter_nouveau_nom(cursor, base, id_devis)
             cursor.execute(
                 """SELECT d.numerodevis, d.dateeffet::date, d.dateexpiration::date, d.flotte, a.codeavenant
                    FROM stddevis d JOIN stdavenant a ON a.idavenant = d.idavenant WHERE d.iddevis = %s""",

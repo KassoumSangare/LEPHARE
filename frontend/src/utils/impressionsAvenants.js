@@ -17,7 +17,7 @@ const jma = (iso) => (iso ? String(iso).slice(0, 10).split('-').reverse().join('
 // Branches imprimées aux conditions particulières : Automobile, MRH, MRP, RC, Dommages
 const PRODUITS_CP = [1, 4, 7, 8, 9];
 
-const TITRES = { RET: 'AVENANT DE RETRAIT', RES: 'AVENANT DE RÉSILIATION', CHI: 'AVENANT DE CHANGEMENT D’IMMATRICULATION' };
+const TITRES = { RET: 'AVENANT DE RETRAIT', RES: 'AVENANT DE RÉSILIATION', CHI: 'AVENANT DE CHANGEMENT D’IMMATRICULATION', CHN: 'AVENANT DE CHANGEMENT DE NOM', ANA: 'AVENANT D’ANNULATION D’ATTESTATION' };
 
 const STYLES = `
   .av { box-sizing: border-box; width: 100%; max-width: 210mm; min-height: 287mm; padding: 12mm 15mm; font-size: 10pt; line-height: 1.45; }
@@ -57,6 +57,15 @@ const texteAvenant = (d) => {
     return `Il est convenu qu’à compter du <b>${jma(d.DateEffet)}</b>, le véhicule assuré par ${police}, précédemment immatriculé <b>${e(o.Ancienne)}</b>, `
       + `porte désormais l’immatriculation <b>${e(o.Matricule)}</b>. Toutes les autres clauses et conditions du contrat demeurent inchangées.`;
   }
+  if (d.Type === 'CHN') {
+    return `Il est convenu qu’à compter du <b>${jma(d.DateEffet)}</b>, ${police}${d.AncienClient ? `, précédemment souscrite au nom de <b>${e(d.AncienClient)}</b>,` : ''} `
+      + `est établie au nom de <b>${e(d.Client)}</b>. Toutes les autres clauses et conditions du contrat demeurent inchangées.`;
+  }
+  if (d.Type === 'ANA') {
+    const o = d.Objets[0] || {};
+    return `Il est convenu que l’attestation d’assurance délivrée au titre de ${police} pour le véhicule <b>${e(o.Libelle || o.Matricule)}</b> est annulée à compter du <b>${jma(d.DateEffet)}</b>. `
+      + 'Le véhicule reste assuré. Toutes les autres clauses et conditions du contrat demeurent inchangées.';
+  }
   const pluriel = d.Objets.length > 1;
   return `Il est convenu qu’à compter du <b>${jma(d.DateEffet)}</b>, ${pluriel ? 'les risques désignés ci-après sont retirés' : 'le risque désigné ci-après est retiré'} des garanties de ${police}`
     + (d.PrimeTtc < 0 ? ', moyennant la ristourne de la prime correspondant à la période restant à courir jusqu’à l’échéance.' : ', sans ristourne de prime.')
@@ -65,7 +74,7 @@ const texteAvenant = (d) => {
 
 const corps = (d) => {
   const ristourne = d.PrimeTtc < 0;
-  const objets = d.Type === 'RES' ? [] : d.Objets;
+  const objets = ['RES', 'CHN'].includes(d.Type) ? [] : d.Objets;
   return `<div class="av">
   <div class="av-haut">
     <img class="av-logo" src="${e(logoCabinetEntete())}" alt="${e(nomCabinet())}" onerror="this.style.display='none'" />
@@ -101,7 +110,7 @@ const corps = (d) => {
 </div>`;
 };
 
-/** Avenant de retrait, de résiliation ou de changement d'immatriculation d'un contrat (aperçu dans l'application). */
+/** Avenant d'un contrat : retrait, résiliation, changement d'immatriculation ou de nom, annulation d'attestation (aperçu dans l'application). */
 export const imprimerAvenantPolice = async (idContrat) => {
   const fenetre = ouvrirApercuImpression();
   if (!fenetre) return;

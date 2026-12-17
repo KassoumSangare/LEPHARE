@@ -36,6 +36,15 @@ export const sansGarantiesNonAdmises = (garanties, motif) => (garanties || []).m
   g.acquise && !estGarantieRc(g) && !estGarantieCedeao(g) && motif(g.id_garantie) ? { ...g, acquise: false } : g
 ));
 
+// Offre VTC (tarif spécial de la compagnie, reconnue à son libellé) : individuelle chauffeur comprise d'office ; RC et recours
+// souscrits au Pool TPV, vol des accessoires, vandalisme, sécurité routière et protection conducteur non proposés.
+export const estOffreVtc = (libelle) => /\bVTC\b/i.test(String(libelle || ''));
+export const reglesOffreVtc = (codeCategorie) => [
+  { Type: 'OBLIGATOIRE', IdSousGarantie: 16, Commentaire: 'Comprise dans toute offre VTC' },
+  ...[1, 3, 4].map((id) => ({ Type: 'NON_PROPOSEE', IdSousGarantie: id, Categories: String(codeCategorie || ''), Commentaire: 'VTC : souscrite au Pool TPV' })),
+  ...[14, 15, 163, 169, 170].map((id) => ({ Type: 'NON_PROPOSEE', IdSousGarantie: id, Categories: String(codeCategorie || ''), Commentaire: 'Exclue du tarif VTC' })),
+];
+
 // Règles entre garanties de la compagnie (reglesInteractionsAuto, Administration > Réglages Automobile > Règles des
 // garanties), appliquées à la liste d'un véhicule à chaque changement :
 //   OBLIGATOIRE  : toujours cochée, ni décochée ni retirée ;
@@ -50,7 +59,7 @@ export const sansGarantiesNonAdmises = (garanties, motif) => (garanties || []).m
 //   PRIME_SI     : prime annuelle forfaitaire quand une des garanties liées est ajoutée et cochée, au prorata de la
 //                  prime de la ligne (durée, BNS).
 // Les deux dernières ne jouent que pour une garantie ajoutée à l'écran (is_new_garantie) : le barème les applique déjà
-// quand l'offre contient la garantie liée (NSIA : dommages ou collision dans l'offre → défense-recours 4 200 F, recours
+// quand l'offre contient la garantie liée (NSIA : dommages ou collision dans l'offre → défense-recours 4 240 F, recours
 // anticipé sans prime ; dommages → bris de glace sans prime), et les rejouer sur ses lignes en changerait les primes.
 // PRIME_MINIMUM n'est appliquée que par le barème (prime-garantie compris).
 // La prime du barème est gardée (primeAvantRegle) et rendue quand la condition disparaît ; une prime saisie à la main

@@ -4486,3 +4486,64 @@ class IaAccessoireOffre(models.Model):
         verbose_name = "Accessoire forfaitaire d'une offre IA"
         verbose_name_plural = "Accessoires forfaitaires des offres IA"
         ordering = ["IdOffre"]
+
+
+class BaremeAccessoire(models.Model):
+    """Barème d'accessoires (coûts de police) daté d'une compagnie : il s'applique aux affaires et avenants qui prennent effet à
+    partir de sa date d'effet, jusqu'au barème suivant de la compagnie. Sans date d'effet ou désactivé, il n'est pas appliqué.
+    Une affaire antérieure garde l'ancien barème (stdaccessoire). Lu par fn_lephare_accessoire_regle."""
+
+    IdCompagnie = models.IntegerField(db_column="idcompagnie")
+    Libelle = models.CharField(max_length=120, db_column="libelle")
+    Source = models.CharField(max_length=250, blank=True, default="", db_column="source")
+    DateEffet = models.DateField(null=True, blank=True, db_column="dateeffet")
+    Actif = models.BooleanField(default=True, db_column="actif")
+    # Offres qui gardent l'ancien barème (MINENE : accessoires de son propre tarif), identifiants séparés par des virgules
+    OffresExclues = models.CharField(max_length=250, blank=True, default="", db_column="offresexclues")
+    DateModification = models.DateTimeField(auto_now=True, db_column="datemodification")
+    ModifiePar = models.CharField(max_length=150, blank=True, default="", db_column="modifiepar")
+
+    class Meta:
+        db_table = "lephare_accessoire_bareme"
+        verbose_name = "Barème d'accessoires"
+        verbose_name_plural = "Barèmes d'accessoires"
+        ordering = ["IdCompagnie", "-DateEffet", "id"]
+        constraints = [models.UniqueConstraint(fields=["IdCompagnie", "DateEffet"], name="lephare_accessoire_bareme_unique")]
+
+
+class RegleAccessoire(models.Model):
+    """Ligne d'un barème d'accessoires. Accessoire = montant + taux % de la prime + montant par unité au-delà des unités
+    comprises (véhicules, camions), au moins le minimum. Plafond de prime vide : au-delà de la dernière tranche ; durée vide :
+    toutes les durées qui n'ont pas leur propre ligne."""
+
+    CAS = [
+        ("AUTO_MONO", "Automobile, un véhicule"),
+        ("AUTO_FLOTTE", "Automobile, flotte"),
+        ("RISQUES_DIVERS", "Risques divers et cautions"),
+        ("TRANSPORT_AERIEN", "Transport, facultés aériennes"),
+        ("TRANSPORT_MARITIME", "Transport, facultés maritimes"),
+        ("TRANSPORT_TERRESTRE", "Transport, facultés terrestres"),
+        ("TRANSPORT_CORPS_RC", "Transport, corps et responsabilité civile"),
+        ("AVENANT_CHI", "Avenant, changement d'immatriculation"),
+        ("AVENANT_CHN", "Avenant, changement de nom"),
+        ("AVENANT_ANA", "Avenant, annulation d'attestation"),
+        ("AVENANT_INC", "Avenant, incorporation de véhicule"),
+        ("AVENANT_RES", "Avenant, résiliation"),
+    ]
+
+    Bareme = models.ForeignKey(BaremeAccessoire, related_name="regles", on_delete=models.CASCADE, db_column="idbareme")
+    Cas = models.CharField(max_length=30, choices=CAS, db_column="cas")
+    DureeMin = models.SmallIntegerField(null=True, blank=True, db_column="dureemin")
+    DureeMax = models.SmallIntegerField(null=True, blank=True, db_column="dureemax")
+    PrimeMax = models.DecimalField(max_digits=15, decimal_places=2, null=True, blank=True, db_column="primemax")
+    Montant = models.DecimalField(max_digits=15, decimal_places=2, default=0, db_column="montant")
+    Taux = models.DecimalField(max_digits=8, decimal_places=4, default=0, db_column="taux")
+    MontantUnite = models.DecimalField(max_digits=15, decimal_places=2, default=0, db_column="montantunite")
+    UnitesComprises = models.SmallIntegerField(default=0, db_column="unitescomprises")
+    Minimum = models.DecimalField(max_digits=15, decimal_places=2, default=0, db_column="minimum")
+
+    class Meta:
+        db_table = "lephare_accessoire_regle"
+        verbose_name = "Règle d'accessoires"
+        verbose_name_plural = "Règles d'accessoires"
+        ordering = ["Bareme", "Cas", "DureeMax", "PrimeMax", "id"]

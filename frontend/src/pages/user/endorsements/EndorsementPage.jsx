@@ -25,9 +25,10 @@ import { estAvenantPolice, imprimerAvenantPolice, imprimerFactureAvenant } from 
    ========================================================================= */
 const TYPES = [
   ['', 'Tous'], ['REN', 'Renouvellements'], ['INC', 'Incorporations'], ['MOD', 'Modifications'], ['RET', 'Retraits'],
-  ['RES', 'Résiliations'], ['CHI', "Changements d'immatriculation"], ['ANL', 'Annulations'], ['AUTRES', 'Autres actes'],
+  ['RES', 'Résiliations'], ['CHI', "Changements d'immatriculation"], ['CHN', 'Changements de nom'],
+  ['ANA', "Annulations d'attestation"], ['ANL', 'Annulations'], ['AUTRES', 'Autres actes'],
 ];
-const COULEURS = { REN: 'emerald', INC: 'blue', MOD: 'purple', RET: 'amber', RES: 'rose', CHI: 'blue', ANL: 'rose', AUTRES: 'blue' };
+const COULEURS = { REN: 'emerald', INC: 'blue', MOD: 'purple', RET: 'amber', RES: 'rose', CHI: 'blue', CHN: 'blue', ANA: 'amber', ANL: 'rose', AUTRES: 'blue' };
 const TAILLE = 50;
 const STATUTS_POLICE = { en_cours: 'En cours', a_renouveler: 'À renouveler', echu: 'Échue', renouvele: 'Renouvelée', resilie: 'Résiliée', annule: 'Annulée' };
 const PETIT = { padding: '0.3rem 0.55rem', fontSize: '0.75rem', display: 'inline-flex', alignItems: 'center', gap: '0.3rem' };

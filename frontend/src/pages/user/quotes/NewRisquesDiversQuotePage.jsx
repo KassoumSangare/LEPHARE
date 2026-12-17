@@ -22,6 +22,7 @@ import { AmountInput } from '../../../components/common/AmountInput';
 import { ChampPropose, propositionMontant, propositionTaux, propositionsUsuelles, sansDoublon } from '../../../components/common/ListePropositions';
 import { arrondirMontant, parametre, reglagesMinene, compagnieParDefaut } from '../../../utils/parametrage';
 import { Champ, RechercheClient, FichePersonne, personneDepuisClient } from '../../../components/common/RechercheClient';
+import { DetailAccessoire, useAccessoirePropose } from '../../../components/common/DetailAccessoire';
 import { EtapesDevis, ResumeDevis } from '../../../components/common/ParcoursDevis';
 import { BoutonBrouillon, useBrouillon } from '../../../utils/brouillons';
 import { Modal } from '../../../components/common/Modal';
@@ -191,6 +192,9 @@ export const NewRisquesDiversQuotePage = ({ produit }) => {
   // la main n'est plus recalculé tant qu'on ne le remet pas au barème.
   const [tauxTaxe, setTauxTaxe] = useState(null);
   const [accessoireBareme, setAccessoireBareme] = useState(null);
+  // Barème daté de la compagnie : accessoire proposé d'office, même en saisie manuelle, et toujours modifiable
+  const [detailAccessoire, setDetailAccessoire] = useState(null);
+  useAccessoirePropose(detailAccessoire, accessoire, setAccessoire);
   const [accessoireManuel, setAccessoireManuel] = useState(false);
   const [taxeManuelle, setTaxeManuelle] = useState(false);
   const [calculEnCours, setCalculEnCours] = useState(false);
@@ -389,6 +393,7 @@ export const NewRisquesDiversQuotePage = ({ produit }) => {
         if (!actif) return;
         setTauxTaxe(r.tauxTaxe);
         setAccessoireBareme(r.accessoire);
+        setDetailAccessoire(r.detail);
         if (!accessoireManuel && !saisieManuelle) setAccessoire(r.accessoire);
       } catch (err) {
         if (actif && !saisieManuelle) toastError(`Accessoire et taxe non calculés : ${messageErreurApi(err)}. Saisissez-les.`);
@@ -1214,7 +1219,9 @@ export const NewRisquesDiversQuotePage = ({ produit }) => {
                 <>
                   <p style={texteAide}>
                     {saisieManuelle
-                      ? `Pas de barème ${infos.court} : la prime nette, l'accessoire et la taxe sont saisis à la main. La prime nette est répartie par la base sur les garanties cochées.`
+                      ? (detailAccessoire
+                        ? `Pas de tarif ${infos.court} : la prime nette et la taxe sont saisies à la main. La prime nette est répartie par la base sur les garanties cochées.`
+                        : `Pas de barème ${infos.court} : la prime nette, l'accessoire et la taxe sont saisis à la main. La prime nette est répartie par la base sur les garanties cochées.`)
                       : <>La prime nette est répartie par la base sur les garanties cochées. L'accessoire suit le barème de la compagnie et la taxe
                         {tauxTaxe !== null ? ` vaut ${tauxTaxe} %` : ' suit le taux du produit'} de (prime nette + accessoire) ; les deux restent modifiables.</>}
                   </p>
@@ -1240,8 +1247,8 @@ export const NewRisquesDiversQuotePage = ({ produit }) => {
                         <AmountInput value={primeNette} onChange={(v) => { setPrimeNette(montantSaisi(v)); setTaxeManuelle(false); }} />
                       </ChampPropose>
                     </Champ>
-                    <Champ label="Accessoire"
-                      aide={saisieManuelle ? 'À saisir ; vide : pas d\'accessoire' : (
+                    <Champ label={<>Accessoire<DetailAccessoire detail={detailAccessoire} retenu={accessoire} /></>}
+                      aide={saisieManuelle ? (detailAccessoire ? undefined : 'À saisir ; vide : pas d\'accessoire') : (
                         <>
                           {calculEnCours ? 'Calcul…' : accessoireBareme !== null ? `Barème : ${fcfa(accessoireBareme)} F${accessoireManuel && Number(accessoire) !== accessoireBareme ? ' (montant saisi)' : ''}` : 'Proposé dès la saisie de la prime nette'}
                           {accessoireManuel && accessoireBareme !== null && Number(accessoire) !== accessoireBareme && (

@@ -12,7 +12,7 @@ Le registre lit donc :
   continuent dans leur écran de saisie puis se confirment. Le retrait, la résiliation et le changement d'immatriculation
   s'émettent directement (production/avenants.py) : ils n'ont pas de préparation.
 
-GET /api/avenants/registre/?etat=emis|preparation&type=REN|INC|MOD|RET|RES|CHI|ANL|AUTRES&q=&du=&au=&page=&taille=
+GET /api/avenants/registre/?etat=emis|preparation&type=REN|INC|MOD|RET|RES|CHI|CHN|ANA|ANL|AUTRES&q=&du=&au=&page=&taille=
 Période : date d'émission de l'acte (du devis en préparation) ; par défaut, l'exercice en cours.
 """
 
@@ -35,6 +35,8 @@ TYPES = OrderedDict([
     ("RET", ("Retraits", ("RET",))),
     ("RES", ("Résiliations", ("RES",))),
     ("CHI", ("Changements d'immatriculation", ("CHI",))),
+    ("CHN", ("Changements de nom", ("CHN",))),
+    ("ANA", ("Annulations d'attestation", ("ANA",))),
     ("ANL", ("Annulations", ("ANL", "ANP"))),
 ])
 CODES_EXCLUS = ("AFN", "RPP", "TRP", "FIC")

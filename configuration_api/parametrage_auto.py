@@ -1054,7 +1054,8 @@ def tarif_direct(request):
     remplace cette RC (aucune réduction sur la RC depuis le 2026-12-03, FGA à 2 % de la RC), et la réduction commerciale
     (TauxReduction) et le BNS (Bns) de la demande sont déduits des autres garanties comme le barème les déduit
     (primes_bareme_vehicule, montants_grille_rc_pleine). La prime annuelle est celle de la grille de 12 mois, RC pleine,
-    avant réductions (comme la prime annuelle du barème) ; accessoires et CEDEAO ne changent pas."""
+    avant réductions (comme la prime annuelle du barème) ; accessoires et CEDEAO ne changent pas. Accessoires : ceux de la
+    ligne, sauf barème daté de la compagnie à la date d'effet (production/accessoires.py), sur la prime de la période."""
     d = request.data
     entier = lambda cle: int(_nombre(d.get(cle)) or 0)  # noqa: E731
     resultat, motif = chercher_tarif_direct(
@@ -1074,6 +1075,13 @@ def tarif_direct(request):
     except (DatabaseError, KeyError, TypeError, ValueError, InvalidOperation) as erreur:
         return Response({"Trouve": False, "Motif": f"RC, réduction commerciale et BNS non calculables : {str(erreur).splitlines()[0]}"})
     montants = montants_grille_rc_pleine(ligne, bareme)
+    from production.accessoires import AUTO_MONO, calculer_cas, vers_json
+
+    with connection.cursor() as cursor:
+        accessoires = calculer_cas(cursor, grille.IdCompagnie, AUTO_MONO, montants["PrimeNette"] + montants["Fga"] + montants["Cedeao"],
+                                   _date(d.get("DateEffet")), resultat["duree"], 1, entier("IdOffre"))
+    if accessoires:
+        montants["Accessoire"] = accessoires["Total"]
     reductions = _reductions_texte(bns, reduction)
     return Response({
         "Trouve": True, "IdGrille": grille.id, "Grille": grille.Libelle, "IdLigne": ligne.id, "Tranche": ligne.Libelle,
@@ -1081,7 +1089,7 @@ def tarif_direct(request):
         "PrimeAnnuelle": float(prime_annuelle_rc_pleine(annuelle or ligne, bareme)),
         # Montants de la grille, avant réductions
         "PrimeNetteGrille": float(ligne.PrimeNette), "FgaGrille": float(ligne.Fga),
-        "TauxReduction": float(reduction), "Bns": float(bns),
+        "TauxReduction": float(reduction), "Bns": float(bns), "DetailAccessoire": vers_json(accessoires),
         **{m: float(v) for m, v in montants.items()},
         # Taxe et TTC toujours à la règle, même pour une ligne enregistrée avant (TTC de la compagnie à 1 F près)
         **{m: float(v) for m, v in _taxe_et_ttc(montants).items()},
@@ -1099,6 +1107,7 @@ GROUPES_MOTEUR = [
     ("cat2", "Transport pour propre compte", "202"),
     ("cat3", "Transport public de marchandises", "203, 209"),
     ("cat5", "Deux et trois roues", "205"),
+    ("vtc", "Véhicules de transport avec chauffeur", "VTC"),
 ]
 
 

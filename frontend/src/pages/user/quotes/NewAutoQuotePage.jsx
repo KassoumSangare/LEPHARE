@@ -57,6 +57,7 @@ import {
 import { QuickAddClientModal } from '../clients/QuickAddClientModal';
 import { sortUniqueBy, trierParLibelle } from '../../../utils/sortUtils';
 import { AmountInput } from '../../../components/common/AmountInput';
+import { DetailAccessoire } from '../../../components/common/DetailAccessoire';
 import {
   ageAdmisGarantie, ageRestreintGaranties, ageVehiculeAns, arrondirMontant, garantieNonAdmise, parametre, reglesInteractionsAuto, compagnieParDefaut,
 } from '../../../utils/parametrage';
@@ -66,11 +67,13 @@ import {
   calculerTotauxDevisAuto,
   cedeaoDansPrimeNette,
   estGarantieRc,
+  estOffreVtc,
   extraireLigneCumul,
   ID_SOUS_GARANTIE_NSIA_AUTO_PLUS,
   ID_SOUS_GARANTIE_CEDEAO,
   noteCalculGarantie,
   primeNettePourTtc,
+  reglesOffreVtc,
   sansGarantiesNonAdmises,
   TAUX_TAXE_AUTO,
   taxeAuto,
@@ -580,6 +583,8 @@ export const NewAutoQuotePage = () => {
   // Ligne cumul (IdGarantie = 0) renvoyée par fn_garantie_offre : accessoire (fn_get_accessoire,
   // fonction de la tranche de prime nette) et taxe sur accessoire - introuvables autrement côté écran.
   const [ligneCumul, setLigneCumul] = useState(null);
+  // Motif du refus de l'offre choisie (offre VTC : durée, âge du véhicule)
+  const [refusOffre, setRefusOffre] = useState('');
   // Numéro du dernier calcul de garanties lancé (handleRecalculateApi)
   const dernierCalculRef = useRef(0);
   // Totaux réellement enregistrés d'un devis rouvert en édition (stddevis) : URANUS affiche ces
@@ -606,12 +611,12 @@ export const NewAutoQuotePage = () => {
     if (typeContrat === 'FLOTTE' || !offreId || !compagnieId || !dateEffet || baseAccessoire <= 0) return undefined;
     let actif = true;
     const timer = setTimeout(() => {
-      quoteApi.calculerAccessoireAuto({ primeNette: baseAccessoire, idOffre: offreId, idCompagnie: compagnieId, dateEffet })
+      quoteApi.calculerAccessoireAuto({ primeNette: baseAccessoire, idOffre: offreId, idCompagnie: compagnieId, dateEffet, dateExpiration: effectiveDateExpiration })
         .then((acc) => { if (actif) setAccessoireGaranties({ base: baseAccessoire, ...acc }); })
         .catch((e) => console.warn("Accessoire indisponible : celui du moteur est conservé", e));
     }, 300);
     return () => { actif = false; clearTimeout(timer); };
-  }, [typeContrat, baseAccessoire, offreId, compagnieId, dateEffet]);
+  }, [typeContrat, baseAccessoire, offreId, compagnieId, dateEffet, effectiveDateExpiration]);
 
   // Calcul financier aligné sur URANUS (voir utils/tarificationAuto) : le moteur CIMA a déjà
   // appliqué réduction commerciale, BNS et prorata. La taxe n'est jamais saisie : (prime nette +
@@ -931,6 +936,7 @@ export const NewAutoQuotePage = () => {
           (id) => !garantiesAccordeesRef.current.has(Number(id)) && motif(id),
         ), instantaneVehicule(), true);
 
+        setRefusOffre('');
         setLigneCumul(extraireLigneCumul(res.data));
         setGaranties(mapped);
         if (!silent) {
@@ -946,6 +952,16 @@ export const NewAutoQuotePage = () => {
         }
       }
     } catch (err) {
+      // Offre refusée pour ce véhicule ou cette durée (VTC : un an ferme, 0 à 2 ans) : aucune prime de l'offre précédente
+      if (err?.response?.data?.Refus) {
+        if (numero === dernierCalculRef.current) {
+          setRefusOffre(err.response.data.error);
+          setLigneCumul(null);
+          setAccessoireGaranties(null);
+          setGaranties([]);
+        }
+        return;
+      }
       console.warn('Recalcul API /api/offregarantie non disponible, tarification CIMA locale maintenue', err);
     } finally {
       if (numero === dernierCalculRef.current) setLoadingCalculation(false);
@@ -1090,12 +1106,17 @@ export const NewAutoQuotePage = () => {
   };
   // Règles entre garanties de la compagnie pour la catégorie du véhicule (Administration > Réglages Automobile >
   // Règles des garanties) : obligatoires, offertes, exigées, exclues, non commercialisées…
-  const reglesGarantiesPour = (v) => reglesInteractionsAuto(compagnieId, contexteAge(v).codeCategorie);
+  const reglesGarantiesPour = (v) => {
+    const { codeCategorie } = contexteAge(v);
+    const regles = reglesInteractionsAuto(compagnieId, codeCategorie);
+    const libelleOffre = offresList.find((o) => Number(o.id) === Number(v?.idOffre))?.libelle;
+    return estOffreVtc(libelleOffre) ? [...regles, ...reglesOffreVtc(codeCategorie)] : regles;
+  };
   // basculee : garantie que l'utilisateur vient de cocher, décocher ou ajouter (garanties vendues ensemble)
   const avecReglesGaranties = (liste, v, initial = false, basculee = null) => appliquerReglesGaranties(
     liste, reglesGarantiesPour(v), { codeCategorie: contexteAge(v).codeCategorie, initial, basculee },
   );
-  const reglesGarantiesEcran = reglesGarantiesPour({ idTarif: idTarifCalcul });
+  const reglesGarantiesEcran = reglesGarantiesPour({ idTarif: idTarifCalcul, idOffre: offreId });
   // Garanties proposées à l'ajout : sans celles que la compagnie ne commercialise pas dans la catégorie
   const codeCategorieEcran = contexteAge({ idTarif: idTarifCalcul }).codeCategorie;
   const garantiesAjoutables = sousGarantiesAll.filter((sg) => !reglesGarantiesEcran.some((r) => (
@@ -3640,6 +3661,9 @@ export const NewAutoQuotePage = () => {
                       </option>
                     ))}
                   </select>
+                  {refusOffre && (
+                    <p role="alert" className="da-refus">{refusOffre}</p>
+                  )}
                   {listeOffresCategorie && listeOffresCategorie.length === 0 && (
                     <div style={{ marginTop: '0.35rem', fontSize: '0.75rem', color: '#f59e0b' }}>
                       Aucune offre active pour la catégorie « {categorieContrat} ».
@@ -4608,6 +4632,9 @@ export const NewAutoQuotePage = () => {
                 </option>
               ))}
             </select>
+            {refusOffre && (
+              <p role="alert" className="da-refus">{refusOffre}</p>
+            )}
             {listeOffresCategorie && listeOffresCategorie.length === 0 && (
               <p style={{ color: '#f59e0b', fontSize: '0.8rem', marginTop: '0.4rem' }}>
                 ⚠ Aucune offre active pour la catégorie « {categorieContrat} ».
@@ -4651,7 +4678,7 @@ export const NewAutoQuotePage = () => {
                 {garanties.length === 0 && (
                   <tr>
                     <td colSpan={isEditingPrimes ? 7 : 6} style={{ padding: '1.25rem 1rem', textAlign: 'center', color: 'var(--text-muted)' }}>
-                      Aucune garantie configurée pour cette offre avec cette compagnie. Paramétrez-la dans « Offres & Garanties ».
+                      {refusOffre ? 'Aucune prime calculée.' : 'Aucune garantie configurée pour cette offre avec cette compagnie. Paramétrez-la dans « Offres & Garanties ».'}
                     </td>
                   </tr>
                 )}
@@ -4815,6 +4842,8 @@ export const NewAutoQuotePage = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', color: '#94a3b8', fontSize: '0.75rem', fontWeight: 700, textTransform: 'uppercase' }}>
                 <Layers size={15} color="#34d399" />
                 ACCESSOIRE
+                <DetailAccessoire retenu={calculFinancier.accessoire}
+                  detail={typeContrat === 'FLOTTE' ? null : tarifDirectActif ? tarifDirect.DetailAccessoire : accessoireGaranties?.detail} />
               </div>
               {isEditingPrimes ? (
                 <input
@@ -4915,7 +4944,7 @@ export const NewAutoQuotePage = () => {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => setStep(4)}
+              onClick={() => (refusOffre ? toastError(refusOffre) : setStep(4))}
               style={{ padding: '0.65rem 1.75rem', fontWeight: 700, borderRadius: '8px', background: '#2563eb' }}
             >
               Suivant →

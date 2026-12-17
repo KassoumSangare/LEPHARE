@@ -10,6 +10,7 @@ import { useAuth } from '../../../context/AuthContext';
 import { Modal } from '../../../components/common/Modal';
 import { AmountInput } from '../../../components/common/AmountInput';
 import { Champ } from '../../../components/common/RechercheClient';
+import { DetailAccessoire } from '../../../components/common/DetailAccessoire';
 import { confirmer, saisirTexte } from '../../../utils/dialogue';
 import { imprimerRessortie, moisEnLettres } from '../../../utils/impressionsTransport';
 
@@ -36,7 +37,7 @@ const messageErreurApi = (err) => {
 const Statut = ({ libelle }) => <span className="trp-statut" style={{ '--trp-teinte': TEINTES_STATUT[libelle] || 'var(--primary-500)' }}>{libelle}</span>;
 
 // ------------------------------------------------------------------ déclaration d'un voyage
-const VOYAGE_VIDE = { DateDepart: aujourdhui(), DateArrivee: '', Marchandise: '', Emballage: '', Conditionnement: '', LieuDepart: '', LieuArrivee: '', MoyenTransport: '', DocumentTransport: '', Valeur: 0 };
+const VOYAGE_VIDE = { DateDepart: aujourdhui(), DateArrivee: '', Marchandise: '', Emballage: '', Conditionnement: '', LieuDepart: '', LieuArrivee: '', MoyenTransport: '', DocumentTransport: '', Valeur: 0, Camions: '' };
 
 const ModalVoyage = ({ police, onClose, onDeclare }) => {
   const { success, error: toastError, warning } = useToast();
@@ -65,6 +66,7 @@ const ModalVoyage = ({ police, onClose, onDeclare }) => {
           TypePolice: 'ABONNEMENT', Mode: police.Mode, IdCompagnie: police.IdCompagnie, Valeur: Number(v.Valeur),
           Garanties: { Base: { Code: g.base?.code, Taux: g.base?.taux }, Extensions: (g.extensions || []).map((x) => ({ Code: x.code, Taux: x.taux })) },
           ExonereTaxe: Boolean(saisie.exonere_taxe),
+          DateEffet: police.DateEffet, Risque: saisie.risque || 'FACULTES', Camions: Number(v.Camions) || 1,
         });
         if (actif) setDecompte(r.ParVoyage || null);
       } catch (err) {
@@ -72,7 +74,7 @@ const ModalVoyage = ({ police, onClose, onDeclare }) => {
       }
     }, 300);
     return () => { actif = false; clearTimeout(minuterie); };
-  }, [v.Valeur]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [v.Valeur, v.Camions]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const erreurs = {};
   if (verifie) {
@@ -93,7 +95,7 @@ const ModalVoyage = ({ police, onClose, onDeclare }) => {
     if (manquants) { toastError('Complétez la déclaration du voyage.'); return; }
     setEnvoi(true);
     try {
-      const r = await transportHorsGuceApi.declarerVoyage(police.IdContrat, { ...v, Valeur: Number(v.Valeur) });
+      const r = await transportHorsGuceApi.declarerVoyage(police.IdContrat, { ...v, Valeur: Number(v.Valeur), Camions: Number(v.Camions) || 1 });
       success(`Voyage n° ${r.Numero} déclaré : ${fcfa(r.PrimeTtc)} F TTC, facturé avec la ressortie de ${moisEnLettres(r.Mois)}.`);
       if (r.Avertissement) warning(r.Avertissement);
       onDeclare(r);
@@ -117,6 +119,12 @@ const ModalVoyage = ({ police, onClose, onDeclare }) => {
           aide={police.Plein ? `Plein de la police : ${fcfa(police.Plein)} F` : undefined}>
           <AmountInput value={v.Valeur} onChange={maj('Valeur')} />
         </Champ>
+        {police.Mode === 'TERRESTRE' && (
+          <Champ label="Nombre de camions">
+            <input type="number" className="form-control" min={1} max={500} step={1} value={v.Camions} placeholder="1"
+              onChange={(e) => setV((x) => ({ ...x, Camions: e.target.value.replace(/\D/g, '').slice(0, 3) }))} />
+          </Champ>
+        )}
         <Champ label="Marchandise" requis erreur={erreurs.Marchandise} large>
           <input type="text" className="form-control" maxLength={255} value={v.Marchandise} onChange={maj('Marchandise')} />
         </Champ>
@@ -144,7 +152,7 @@ const ModalVoyage = ({ police, onClose, onDeclare }) => {
       <div className="trp-note" style={{ marginTop: '1rem' }} aria-live="polite">
         <Info size={16} />
         {decompte?.erreur ? decompte.erreur : decompte
-          ? <span>Prime du voyage : <b>{fcfa(decompte.PrimeNette)} F</b> nette{decompte.MinimumApplique ? ' (minimum)' : ''}, {fcfa(decompte.Accessoire)} F d'accessoires, {fcfa(decompte.Taxe)} F de taxe, soit <b>{fcfa(decompte.PrimeTtc)} F TTC</b>.</span>
+          ? <span>Prime du voyage : <b>{fcfa(decompte.PrimeNette)} F</b> nette{decompte.MinimumApplique ? ' (minimum)' : ''}, {fcfa(decompte.Accessoire)} F d'accessoires, {fcfa(decompte.Taxe)} F de taxe, soit <b>{fcfa(decompte.PrimeTtc)} F TTC</b>.<DetailAccessoire detail={decompte.DetailAccessoire} /></span>
           : 'Saisissez la valeur : la prime se calcule aux conditions de la police.'}
       </div>
       <div className="trp-navigation">

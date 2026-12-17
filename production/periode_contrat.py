@@ -101,6 +101,8 @@ def objets_periode(cursor, periode):
                    cd.idcontratdetail, c.idcontrat, c.dateeffet AS date_ligne
             FROM stdcontratdetail cd JOIN stdcontrat c ON c.idcontrat = cd.idcontrat
             WHERE c.idcontrat = ANY(%(contrats)s)
+              -- Changement de nom, annulation d'attestation : les objets ne changent pas (lignes à prime nulle)
+              AND NOT EXISTS (SELECT 1 FROM stdavenant ax WHERE ax.idavenant = c.idavenant AND ax.codeavenant IN ('CHN', 'ANA'))
             ORDER BY TRIM(COALESCE(cd.matricule, '')), c.dateeffet DESC, c.idcontrat DESC, cd.idcontratdetail DESC
         ) AS L
         WHERE NOT EXISTS (SELECT 1 FROM stdcontratdetail sd JOIN stdcontrat sr ON sr.idcontrat = sd.idcontrat

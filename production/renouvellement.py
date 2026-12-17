@@ -172,6 +172,38 @@ def contrat_base_periode(cursor, id_contrat, jour=None):
     return base
 
 
+def souscripteur_actuel(cursor, base):
+    """Souscripteur (idclient) de la police : celui du dernier avenant de changement de nom de la période du contrat de base, sinon
+    le sien. Les contrats déjà émis gardent leur nom."""
+    cursor.execute(
+        """SELECT c.idclient FROM stdcontrat c JOIN stdavenant a ON a.idavenant = c.idavenant
+           WHERE c.numeropolice = %s AND a.codeavenant = 'CHN' AND COALESCE(c.idcontratannulation, 0) = 0
+             AND c.dateeffet::date BETWEEN %s AND %s
+           ORDER BY c.dateeffet DESC, c.idcontrat DESC LIMIT 1""",
+        [base["numeropolice"], base["dateeffet"], base["dateexpiration"]],
+    )
+    ligne = cursor.fetchone()
+    return ligne[0] if ligne else base["idclient"]
+
+
+def au_nom_actuel(cursor, base):
+    """Complète le contrat de base du souscripteur actuel de la police (« souscripteur ») et de son nom (« client »)."""
+    base["souscripteur"] = souscripteur_actuel(cursor, base)
+    if base["souscripteur"] != base["idclient"]:
+        base["client"] = _lignes(cursor, "SELECT TRIM(COALESCE(nom, '') || ' ' || COALESCE(prenoms, '')) AS nom FROM stdclient WHERE idclient = %s",
+                                 [base["souscripteur"]])[0]["nom"]
+    return base
+
+
+def reporter_nouveau_nom(cursor, base, id_devis, id_client=None):
+    """Devis d'avenant ou de renouvellement recopié du contrat de base : mis au nom du souscripteur actuel de la police (ou de
+    id_client, avenant de changement de nom). L'assuré suit quand il était le souscripteur."""
+    id_client = id_client or souscripteur_actuel(cursor, base)
+    if id_client != base["idclient"]:
+        cursor.execute("""UPDATE stddevis SET idassure = CASE WHEN COALESCE(idassure, 0) IN (0, idclient) THEN %s ELSE idassure END, idclient = %s
+                          WHERE iddevis = %s""", [id_client, id_client, id_devis])
+
+
 def avenants_par_periode(cursor):
     """Migration production 0254 appliquée : fn_liste_objets_assures_periode et sp_avenant_creation_devis_initial v8, qui place un
     avenant dans la période de sa date d'effet."""
@@ -415,7 +447,7 @@ def renouvellement(request, pk):
                 raise ErreurRenouvellement(message_non_renouvelable(ID_PRODUIT_TRANSPORT))
         if request.method == "GET":
             with connection.cursor() as cursor:
-                base = _contrat_base(cursor, pk)
+                base = au_nom_actuel(cursor, _contrat_base(cursor, pk))
                 _verifier_renouvelable(cursor, base)
                 effet, expiration = _periode(cursor, base, request.query_params.get("date_effet"), request.query_params.get("date_expiration"))
                 encours = _devis_en_cours(cursor, base)
@@ -510,6 +542,7 @@ def renouvellement(request, pk):
             id_devis, message = cursor.fetchone()
             if not id_devis:
                 raise ErreurRenouvellement(message or "Devis de renouvellement refusé par la base.")
+            reporter_nouveau_nom(cursor, base, id_devis)
             if changement:
                 passer_a_la_compagnie(cursor, id_devis, id_compagnie)
             # Santé MINENE : formules choisies à la main reconduites (pas les primes imposées, comme en Automobile), familles

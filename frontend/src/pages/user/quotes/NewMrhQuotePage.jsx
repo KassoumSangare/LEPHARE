@@ -13,6 +13,7 @@ import { QuickAddClientModal } from '../clients/QuickAddClientModal';
 import { TermeContratSelect } from '../../../components/common/TermeContratSelect';
 import { DureeContratSelect } from '../../../components/common/DureeContratSelect';
 import { Champ, RechercheClient, FichePersonne, personneDepuisClient } from '../../../components/common/RechercheClient';
+import { DetailAccessoire, useAccessoireBareme, useAccessoirePropose } from '../../../components/common/DetailAccessoire';
 import { EtapesDevis, ResumeDevis } from '../../../components/common/ParcoursDevis';
 import { BoutonBrouillon, useBrouillon } from '../../../utils/brouillons';
 import { ChampPropose, propositionMontant, propositionsUsuelles } from '../../../components/common/ListePropositions';
@@ -296,6 +297,12 @@ export const NewMrhQuotePage = () => {
     return { primeNette, taxes, accessoires, primeTtc: arrondirMontant(primeNette + taxes + accessoires, 4) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [maisons, primesParMaison, taxeSaisie, accessoireSaisi]);
+
+  // Accessoire du barème daté de la compagnie, s'il existe à la date d'effet : proposé d'office et modifiable
+  const bareme = useAccessoireBareme({
+    idCompagnie: compagnieId, idProduit: ID_PRODUIT_MRH, primeNette: totalsFinanciers.primeNette, dateEffet, dateExpiration: calculatedDateExpiration,
+  });
+  useAccessoirePropose(bareme, accessoireSaisi, (v) => setAccessoireSaisi(String(v)));
 
   // Listes déroulantes de la taxe et de l'accessoire (rien n'est rempli d'office) : accessoires habituels des devis
   // MRH enregistrés ; taxe = prime saisie de chaque maison aux taux de taxe de ses garanties (rapport taxe / prime
@@ -1104,7 +1111,9 @@ export const NewMrhQuotePage = () => {
             <>
               <h2 style={styles.titreCarte}><Calculator size={18} style={{ color: 'var(--primary-500)' }} /> Tarification</h2>
               <Alerte couleur="var(--primary-500)" icone={Info}>
-                Pas de barème MRH : saisissez la prime nette de chaque maison, puis la taxe et l'accessoire du devis.
+                {bareme
+                  ? 'Pas de tarif MRH : saisissez la prime nette de chaque maison, puis la taxe du devis.'
+                  : "Pas de barème MRH : saisissez la prime nette de chaque maison, puis la taxe et l'accessoire du devis."}
               </Alerte>
 
               <div style={styles.sousTitre}>Prime nette de chaque maison</div>
@@ -1138,7 +1147,7 @@ export const NewMrhQuotePage = () => {
                     <ChampMontant valeur={taxeSaisie} onChange={setTaxeSaisie} placeholder="À saisir" />
                   </ChampPropose>
                 </Champ>
-                <Champ label="Accessoire" aide="Vide : pas d'accessoire">
+                <Champ label={<>Accessoire<DetailAccessoire detail={bareme?.Detail} retenu={cleanNum(accessoireSaisi)} /></>} aide={bareme ? undefined : "Vide : pas d'accessoire"}>
                   <ChampPropose onChoisir={(v) => setAccessoireSaisi(String(v))} propositions={accessoiresUsuels}>
                     <ChampMontant valeur={accessoireSaisi} onChange={setAccessoireSaisi} placeholder="À saisir" />
                   </ChampPropose>

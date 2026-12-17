@@ -119,7 +119,8 @@ def releve_compte(cursor, idcontrat):
 #    retenus d'office, autres devis proposés sans être cochés (cotations non acceptées).
 
 ACTES = {"AFN": "Affaire nouvelle", "REN": "Renouvellement", "INC": "Incorporation", "RET": "Retrait", "MOD": "Modification",
-         "CHV": "Changement de véhicule", "CHI": "Changement d'immatriculation", "RES": "Résiliation", "SUS": "Suspension",
+         "CHV": "Changement de véhicule", "CHI": "Changement d'immatriculation", "CHN": "Changement de nom",
+         "ANA": "Annulation d'attestation", "RES": "Résiliation", "SUS": "Suspension",
          "REV": "Remise en vigueur", "PRG": "Prorogation"}
 DEVIS_RETENUS = ("REN", "INC")
 ACTES_VEHICULES = ("INC", "RET", "CHV", "CHI")

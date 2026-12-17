@@ -64,19 +64,20 @@ class ModeleNsiaTests(SimpleTestCase):
     GARANTIES = {1: 51391, 3: 1000, 4: 3618, 5: 6825, 9: 12968, 10: 1593, 12: 797, 13: 797, 14: 4550, 15: 4550, 169: 7650}
     COMPTANT = {1: -22668, 4: -1596, 5: -3010, 9: -5720, 14: -2007, 15: -2007, 169: -3374}
 
-    def calculer(self, accessoire=None, bareme=6000):
+    def calculer(self, accessoire=None, bareme=6000, date_=None):
         entete = contrat(95767, 8500, 14969, 1028, 1000)
         entete["primettc"] = Decimal(120236)
         detail = ligne("V1", 95739, 13882, 1028, [[i, p] for i, p in self.GARANTIES.items()])
         objet = {"Matricule": "V1", "Vehicule": "", "IdContratDetail": 1, "IdContrat": 1}
         base = {**BASE, "idproduit": 1, "flotte": False, "iddevis": 1, "idoffre": 3, "idcompagnie": 1, "taux_commission": 20}
         curseur = mock.MagicMock()
-        curseur.fetchone.return_value = [Decimal(bareme)]
         saisie = avenants._donnees({"Type": "RES", "DateEffet": "2026-07-23", "Ristourne": True, "Accessoire": accessoire})
         with mock.patch.object(avenants, "_objets", return_value=[objet]), \
                 mock.patch.object(avenants, "_actes", return_value={"RES": {"Possible": True}}), \
                 mock.patch.object(avenants, "_alias_immatriculation", return_value={}), \
                 mock.patch.object(avenants, "taux_taxe_auto", return_value=Decimal("14.5")), \
+                mock.patch.object(avenants, "calculer_cas", return_value=date_), \
+                mock.patch.object(avenants, "accessoire_police", return_value={"Total": Decimal(bareme), "Detail": None}), \
                 mock.patch.object(avenants, "_lignes", side_effect=[[entete], [detail]]):
             return avenants.calculer(curseur, base, saisie)
 
@@ -97,6 +98,12 @@ class ModeleNsiaTests(SimpleTestCase):
     def test_bareme_superieur_a_la_ristourne(self):
         self.assertEqual(self.calculer(bareme=60000)["Accessoire"], 0)
 
+    def test_bareme_date(self):
+        """Barème daté (2026-12-16) : 6 000 F, jamais plus que la ristourne hors FGA ; TTC jamais à payer."""
+        self.assertEqual(self.calculer(date_={"Total": Decimal(6000)}, bareme=9000)["Accessoire"], 6000)
+        r = self.calculer(date_={"Total": Decimal(60000)})
+        self.assertEqual((r["Accessoire"], r["Taxe"], r["PrimeTtc"]), (r["Fga"] - r["PrimeNette"], 0, r["Fga"]))
+
     def test_garanties_imprimees(self):
         avenant = [{"idsousgarantie": 1, "primeannuelle": "0", "primenette": "-22668", "reductionbns": "0", "reductioncommerciale": "0"}]
         origine = [{"idsousgarantie": 1, "primeannuelle": "73415", "primenette": "51391", "reductionbns": "30", "reductioncommerciale": "0"}]
@@ -115,7 +122,7 @@ class PoliceRenouveleeTests(SimpleTestCase):
     def base(self, suivant):
         reponses = [[{"annule": 0}], [{"taux_commission": 20, "idintermediaire": 1, "idoffre": 3}], [suivant] if suivant else []]
         with mock.patch.object(avenants, "contrat_base_periode", return_value=dict(self.CONTRAT)) as periode, \
-                mock.patch.object(avenants, "_lignes", side_effect=reponses):
+                mock.patch.object(avenants, "au_nom_actuel"), mock.patch.object(avenants, "_lignes", side_effect=reponses):
             resultat = avenants._base(mock.Mock(), 10)
         self.assertEqual(periode.call_args.args[1], 10)
         return resultat
