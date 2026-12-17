@@ -803,6 +803,20 @@ export const PARTIES_GUIDE = [
         retenir: 'Un chèque annulé définitivement ne règle plus rien. « Rétablir » défait une erreur.',
       },
       {
+        cle: 'caisse-cheques-utilises',
+        titre: 'Décider du sort d\'un chèque utilisé',
+        droit: 'encaissements.view',
+        ecran: 'Portefeuille des règlements, onglet « Chèques utilisés »',
+        lien: '/user/cheques',
+        etapes: [
+          '« À traiter » liste les chèques annulés dont les quittances attendent encore un règlement.',
+          '« Gérer » ouvre la fiche du chèque : ses pièces, ses réencaissements et son historique.',
+          '« Que s\'est-il passé ? » : rejeté par la banque, le client régularise, mauvais client, quittance ou montant, numéro ou banque mal saisis, annulé par erreur, rendu au client, perdu ou volé, saisi par erreur ou en double.',
+          'Indiquez le motif, puis validez la suite proposée.',
+        ],
+        retenir: 'Seul un chèque saisi par erreur ou en double se supprime du système ; un chèque rendu ou perdu est gardé pour mémoire.',
+      },
+      {
         cle: 'caisse-corriger-ancien',
         titre: 'Corriger un encaissement ancien',
         droit: avecAccesCorrections('encaissements.cancel'),

@@ -3,7 +3,7 @@ import { Link, useNavigate } from 'react-router-dom';
 import { DataTable } from '../../../components/common/DataTable';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { Modal } from '../../../components/common/Modal';
-import { Receipt, Plus, Trash2, AlertTriangle, RotateCcw, Ban, BellRing, Search, Repeat } from 'lucide-react';
+import { Receipt, Plus, Trash2, AlertTriangle, RotateCcw, Ban, BellRing, Search, Repeat, ClipboardList } from 'lucide-react';
 import { cashApi, customerApi, settingsApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { formatDate } from '../../../utils/dateUtils';
@@ -21,6 +21,7 @@ import {
 import { ChoixBanque } from '../../../components/cash/BanqueModal';
 import { HistoriqueDecaissements, ReglementsDecaissables } from '../../../components/cash/DecaissementsReglements';
 import { SuiteAnnulation } from '../../../components/cash/SuiteAnnulation';
+import { ChequesUtilises, FicheCheque, estUtilise } from '../../../components/cash/GestionChequesUtilises';
 import { aLeDroit } from '../../../utils/droits';
 
 const fcfa = (v) => `${Math.round(Number(v) || 0).toLocaleString('fr-FR')} F`;
@@ -72,6 +73,7 @@ const ligneVide = (banque = '') => ({ numero: '', montant: 0, date: '', banque }
 // un client avec un échéancier de dépôt ; suivi des chèques annulés (annulation puis réencaissement ; « Annuler » à la place de « Impayé » depuis le 2026-11-11).
 // Annulation à réencaisser ou définitive (demande du 2026-12-16 : « annuler complètement un chèque, pas forcément réutiliser ce chèque ») :
 // rendu, perdu ou saisi par erreur, le chèque ne sert plus ; « Rétablir » défait une annulation définitive faite par erreur.
+// Onglet « Chèques utilisés » (demande du 2026-12-17) : fiche de chaque chèque et suite à donner selon l'erreur, jusqu'à sa suppression.
 export const ChequeManagementPage = () => {
   const { success, error: toastError } = useToast();
   const [cheques, setCheques] = useState([]);
@@ -84,6 +86,8 @@ export const ChequeManagementPage = () => {
   const [vue, setVue] = useState('cheques');
   const navigate = useNavigate();
   const [versionDecaissements, setVersionDecaissements] = useState(0);
+  // Fiche d'un chèque utilisé (gestion des chèques utilisés) : id du chèque ouvert
+  const [ficheCheque, setFicheCheque] = useState(null);
 
   // Tout le portefeuille (cashApi.getCheques lit toutes les pages du serveur)
   const chargerCheques = async () => {
@@ -289,7 +293,24 @@ export const ChequeManagementPage = () => {
 
   const [reencaissement, setReencaissement] = useState(null); // { cheque, quittances, references, date, reglement }
 
-  const ouvrirReencaissement = async (cheque) => {
+  // Chèque représenté à la banque : le même chèque règle de nouveau ses quittances
+  const avecMemeCheque = (prev) => {
+    const modeCheque = modes.find((m) => natureMode(m).cheque);
+    if (!modeCheque) return prev;
+    return {
+      ...prev,
+      references: prev.references || `Chèque n° ${prev.cheque.numero_cheque} représenté`,
+      reglement: {
+        ...prev.reglement,
+        idMode: String(modeCheque.idmodeencaissement),
+        idBanque: String(prev.cheque.banque),
+        numero: prev.cheque.numero_cheque,
+        montantInitialCheque: String(Math.round(Number(prev.cheque.montant_initial) || 0)),
+      },
+    };
+  };
+
+  const ouvrirReencaissement = async (cheque, { memeCheque = false } = {}) => {
     try {
       const quittances = await cashApi.getQuittancesCheque(cheque.id);
       const reste = (Number(cheque.montant_impaye) || 0) - (Number(cheque.montant_reencaisse) || 0);
@@ -301,13 +322,14 @@ export const ChequeManagementPage = () => {
         return { numero: q.numero_quittance, client: q.client, montant: Math.round(montant) };
       });
       const especes = modes.find((m) => natureMode(m).especes);
-      setReencaissement({
+      const preparation = {
         cheque,
         quittances: lignes,
         references: '',
         date: aujourdhui(),
         reglement: { ...reglementVide(String(cheque.client_nom || '').slice(0, 50)), idMode: String((especes || modes[0])?.idmodeencaissement || '') },
-      });
+      };
+      setReencaissement(memeCheque ? avecMemeCheque(preparation) : preparation);
     } catch (err) {
       toastError(messageErreur(err, 'Les quittances de ce chèque sont introuvables.'));
     }
@@ -407,6 +429,12 @@ export const ChequeManagementPage = () => {
       header: 'Actions',
       render: (row) => (
         <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+          {estUtilise(row) && (
+            <button type="button" className="btn btn-secondary" style={{ padding: '0.3rem 0.55rem', fontSize: '0.75rem' }}
+              title="Fiche du chèque et suite à donner" onClick={() => setFicheCheque(row.id)}>
+              <ClipboardList size={13} /> Gérer
+            </button>
+          )}
           {Number(row.nombre_operations) > 0 && (
             <Link to={`/user/cash/recherche?q=${encodeURIComponent(row.numero_cheque)}`} className="btn btn-secondary"
               style={{ padding: '0.3rem 0.55rem', fontSize: '0.75rem' }} title="Voir les polices et quittances payées par ce chèque">
@@ -509,13 +537,14 @@ export const ChequeManagementPage = () => {
       </div>
 
       <div style={{ display: 'flex', gap: '0.4rem', flexWrap: 'wrap' }} role="tablist">
-        {[['cheques', 'Chèques'], ['reglements', 'Autres règlements'], ['decaissements', 'Annulations']].map(([code, libelle]) => (
+        {[['cheques', 'Chèques'], ['utilises', 'Chèques utilisés'], ['reglements', 'Autres règlements'], ['decaissements', 'Annulations']].map(([code, libelle]) => (
           <button key={code} type="button" role="tab" aria-selected={vue === code} className={`btn ${vue === code ? 'btn-primary' : 'btn-secondary'}`} onClick={() => setVue(code)}>
             {libelle}
           </button>
         ))}
       </div>
 
+      {vue === 'utilises' && <ChequesUtilises cheques={cheques} loading={isLoading} onGerer={(row) => setFicheCheque(row.id)} />}
       {vue === 'reglements' && <ReglementsDecaissables onDecaisse={() => setVersionDecaissements((v) => v + 1)} />}
       {vue === 'decaissements' && (
         <HistoriqueDecaissements modes={modes} banques={banques} version={versionDecaissements}
@@ -567,6 +596,20 @@ export const ChequeManagementPage = () => {
         <DataTable columns={columns} data={chequesAffiches} loading={isLoading} texteRecherche={(row) => row.recherche}
           searchPlaceholder="N° de chèque, banque, client, quittance ou montant" />
       </div>}
+
+      {/* Fiche d'un chèque utilisé : suite à donner selon l'erreur */}
+      <FicheCheque
+        idCheque={ficheCheque}
+        onFermer={() => setFicheCheque(null)}
+        onModifie={chargerCheques}
+        onReencaisser={(id, options) => {
+          const cheque = cheques.find((ch) => ch.id === id);
+          setFicheCheque(null);
+          if (cheque) ouvrirReencaissement(cheque, options);
+        }}
+        banques={banques}
+        onBanqueCreee={(banque) => setBanques((liste) => [...liste, banque])}
+      />
 
       {/* Échéancier de chèques d'un client */}
       <Modal isOpen={echeancierOuvert} onClose={() => setEcheancierOuvert(false)} title="Nouvel échéancier de chèques" size="large">
@@ -801,17 +844,7 @@ export const ChequeManagementPage = () => {
                   className="btn btn-secondary"
                   style={{ fontSize: '0.78rem', padding: '0.35rem 0.7rem' }}
                   title="Chèque représenté à la banque : le même chèque règle de nouveau ses quittances"
-                  onClick={() => setReencaissement((prev) => ({
-                    ...prev,
-                    references: prev.references || `Chèque n° ${prev.cheque.numero_cheque} représenté`,
-                    reglement: {
-                      ...prev.reglement,
-                      idMode: String(modes.find((m) => natureMode(m).cheque).idmodeencaissement),
-                      idBanque: String(prev.cheque.banque),
-                      numero: prev.cheque.numero_cheque,
-                      montantInitialCheque: String(Math.round(Number(prev.cheque.montant_initial) || 0)),
-                    },
-                  }))}
+                  onClick={() => setReencaissement(avecMemeCheque)}
                 >
                   <Repeat size={13} /> Avec ce même chèque
                 </button>

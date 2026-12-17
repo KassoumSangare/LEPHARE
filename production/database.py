@@ -3244,7 +3244,7 @@ def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement, definitif
     nouveau à encaisser, solde client rétabli). Deux suites (demande du 2026-12-16) :
     - à réencaisser (statut IMPAYE) : revenu impayé, représenté ou réglé autrement ;
     - définitif (statut ANNULE) : rendu au client, perdu, saisi par erreur ; le chèque ne sert plus et rien ne reste à
-      réencaisser. Un chèque déjà annulé peut l'être définitivement.
+      réencaisser. Un chèque déjà annulé, ou de l'échéancier pas encore déposé, peut l'être définitivement.
     """
     motif = str(motif or "").strip()
     if not motif:
@@ -3254,7 +3254,9 @@ def decaisser_cheque_impaye(user, id_cheque, motif, date_decaissement, definitif
         if not cheque:
             raise ValidationError("Chèque introuvable.")
         deja_annule = definitif and cheque.statut in STATUTS_CHEQUE_ANNULE
-        if cheque.statut != Cheque.Statut.ENCAISSE and not deja_annule:
+        # Chèque de l'échéancier repris par le client avant son dépôt : gardé pour mémoire (gestion des chèques utilisés, 2026-12-17)
+        repris_avant_depot = definitif and cheque.statut == Cheque.Statut.A_DEPOSER
+        if cheque.statut != Cheque.Statut.ENCAISSE and not deja_annule and not repris_avant_depot:
             raise ValidationError(
                 f"Ce chèque est {ETATS_CHEQUE.get(cheque.statut, cheque.get_statut_display().lower())} : annulation impossible."
             )
@@ -3340,10 +3342,17 @@ def retablir_cheque(id_cheque, motif):
         ).aggregate(total=Sum("montantencaissement"))["total"] or Decimal("0")
         impaye = cheque.montant_impaye or Decimal("0")
         cheque.statut = Cheque.Statut.REENCAISSE if impaye and reencaisse >= impaye else Cheque.Statut.IMPAYE
+        champs = ["statut", "observation"]
+        # Chèque de l'échéancier repris avant son dépôt, jamais encaissé : il redevient à déposer avec tout son montant
+        if cheque.date_echeance and not cheque.date_depot and not cheque.operations.exists():
+            cheque.statut, cheque.solde_disponible = Cheque.Statut.A_DEPOSER, cheque.montant_initial
+            champs.append("solde_disponible")
         _noter_cheque(cheque, f"rétabli le {date_emission_du_jour():%d/%m/%Y} : {motif}")
-        cheque.save(update_fields=["statut", "observation"])
+        cheque.save(update_fields=champs)
     return {"id_cheque": cheque.id_cheque, "statut": cheque.statut,
-            "message": f"Chèque n° {cheque.numero_cheque} rétabli : il peut de nouveau être réencaissé ou réutilisé."}
+            "message": f"Chèque n° {cheque.numero_cheque} rétabli : "
+                       + ("il est de nouveau à déposer." if cheque.statut == Cheque.Statut.A_DEPOSER
+                          else "il peut de nouveau être réencaissé ou réutilisé.")}
 
 
 def enregistrer_echeancier_cheques(id_client, id_banque, cheques, observation=""):

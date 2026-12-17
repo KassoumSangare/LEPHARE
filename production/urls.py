@@ -24,7 +24,7 @@ from .views_devis_voyage import (
     lire_devis_voyage,
 )
 from . import apporteurs, cheques_commission, decaissements, views_bordereaux, views_cockpit, views_conventions, views_finance, views_reprise
-from . import caisse_guichet, corrections, corrections_encaissement, registre_avenants, ristournes
+from . import caisse_guichet, corrections, corrections_encaissement, gestion_cheques, registre_avenants, ristournes
 from . import views_suivi_commercial, views_tableau_de_bord
 from . import views_transport_hors_guce as transport_hors_guce
 from . import accessoires as accessoires_views
@@ -968,6 +968,10 @@ urlpatterns = [
     ),
     # Annulation définitive faite par erreur : le chèque redevient réencaissable et réutilisable
     path("cheques/<int:id_cheque>/retablissement/", ChequeRetablissementView.as_view(), name="cheque-retablissement"),
+    # Gestion des chèques utilisés (production/gestion_cheques.py) : fiche et cas d'erreur, correction, suppression du système
+    path("cheques/<int:id_cheque>/gestion/", gestion_cheques.vue_fiche, name="cheque-gestion"),
+    path("cheques/<int:id_cheque>/correction/", gestion_cheques.vue_correction, name="cheque-correction"),
+    path("cheques/<int:id_cheque>/suppression/", gestion_cheques.vue_suppression, name="cheque-suppression-systeme"),
     path(
         "cheques/<int:id_cheque>/quittances/",
         ChequeQuittancesView.as_view(),

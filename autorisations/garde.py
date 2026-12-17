@@ -476,6 +476,11 @@ REGLES = [
     # Chèque annulé définitivement par erreur, rétabli : même droit et même motif que son annulation
     R("POST", r"cheques/(?P<id_cheque>\d+)/retablissement/?$", "encaissements.cancel", objet="cheque", cles=("id_cheque",),
       action="encaissements.cheque.retablissement"),
+    # Gestion des chèques utilisés : n°, banque ou montant corrigés ; chèque saisi par erreur ou en double supprimé du système
+    R("POST", r"cheques/(?P<id_cheque>\d+)/correction/?$", "encaissements.cancel", objet="cheque", cles=("id_cheque",),
+      action="encaissements.cheque.correction"),
+    R("POST", r"cheques/(?P<id_cheque>\d+)/suppression/?$", "encaissements.cancel", objet="cheque", cles=("id_cheque",),
+      action="encaissements.cheque.suppression"),
     # Décaissement de tout autre règlement : même droit et même motif que le chèque impayé
     R("POST", r"caisse/reglements/(?P<id_encaissement>\d+)/decaissement/?$", "encaissements.cancel", objet="encaissement", cles=("id_encaissement",)),
     R("POST", r"caisse/decaissements/(?P<id_decaissement>\d+)/cloture/?$", "encaissements.cancel", objet="decaissement", cles=("id_decaissement",)),

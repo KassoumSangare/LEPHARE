@@ -2152,6 +2152,15 @@ export const cashApi = {
   retablirCheque: async (id, motif) => (await apiClient.post(`/cheques/${id}/retablissement/`, { motif }, {
     headers: { 'X-Motif': encodeURIComponent(motif) }, motifEnvoye: true,
   })).data,
+  // Gestion des chèques utilisés (production/gestion_cheques.py) : fiche et cas d'erreur permis, n° / banque / montant corrigés,
+  // chèque saisi par erreur ou en double supprimé du système
+  getGestionCheque: async (id) => (await apiClient.get(`/cheques/${id}/gestion/`)).data,
+  corrigerCheque: async (id, data) => (await apiClient.post(`/cheques/${id}/correction/`, data, {
+    headers: { 'X-Motif': encodeURIComponent(data.motif) }, motifEnvoye: true,
+  })).data,
+  supprimerChequeDuSysteme: async (id, data) => (await apiClient.post(`/cheques/${id}/suppression/`, data, {
+    headers: { 'X-Motif': encodeURIComponent(data.motif) }, motifEnvoye: true,
+  })).data,
   // Tout autre règlement : liste des règlements décaissables, décaissement (motif envoyé une fois), historique et quittances à réencaisser
   getReglementsDecaissables: async (params) => (await apiClient.get('/caisse/reglements/', { params })).data,
   decaisserReglement: (id, data) => apiClient.post(`/caisse/reglements/${id}/decaissement/`, data, {
