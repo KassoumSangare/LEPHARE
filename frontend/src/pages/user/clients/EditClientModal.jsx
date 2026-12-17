@@ -4,6 +4,8 @@ import { configRefApi, professionApi } from '../../../api/endpoints';
 import { User, Phone, Mail, MapPin, Briefcase, Building2, Save, ShieldCheck, CreditCard, Plus, ArrowLeft, ArrowRight } from 'lucide-react';
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { qualitesSelonPersonne } from '../../../utils/clientUtils';
+import { aLeDroit } from '../../../utils/droits';
+import { PiecesIdentiteClient, lectureVersFiche } from './PiecesIdentiteClient';
 
 export const EditClientModal = ({ isOpen, onClose, client, onSave }) => {
   const [modalTab, setModalTab] = useState('identite');
@@ -298,6 +300,16 @@ export const EditClientModal = ({ isOpen, onClose, client, onSave }) => {
                 </label>
               </div>
             </div>
+
+            {/* Carte d'identité de la fiche : une carte lue remplit les champs vides et propose de remplacer les autres */}
+            {formData.typeclient === 'Particulier' && (client?.id || client?.IdClient) && (
+              <PiecesIdentiteClient
+                idClient={client.id || client.IdClient}
+                peutAjouter={aLeDroit('clients.update')}
+                onLecture={(lecture) => lectureVersFiche({ lecture, fiche: formData, setFiche: setFormData,
+                  qualites: refData.qualites, professions: refData.professions, nouveau: false })}
+              />
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: formData.typeclient === 'Entreprise' ? '1fr 2fr' : '1fr 2fr 2fr', gap: '0.75rem' }}>
               <div className="form-group">

@@ -20,7 +20,7 @@ const majuscules = (s) => sansAccents(s).toUpperCase();
 const compact = (s) => majuscules(s).replace(/[^A-Z0-9]/g, '');
 
 /** Lignes d'un texte : { brut, texte } (texte en majuscules sans accents ni ponctuation parasite). */
-function lignes(texte) {
+export function lignes(texte) {
   return String(texte ?? '')
     .split(/\r?\n/)
     .map((brut) => ({
@@ -361,7 +361,7 @@ function toutesLesDates(listes) {
 }
 
 /** Textes des passes : chaînes, ou { texte, poids } (passe la plus fidèle à l'image comptée davantage au vote). */
-function preparer(textes) {
+export function preparer(textes) {
   const listes = (textes || []).map((t) => (typeof t === 'string' || !t
     ? { liste: lignes(t), poids: 1 }
     : { liste: lignes(t.texte), poids: Number(t.poids) > 0 ? Number(t.poids) : 1 }));

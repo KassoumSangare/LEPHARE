@@ -17,6 +17,9 @@ Règles retenues :
 - Véhicules tarifés au barème seulement (sp_creation_devis, marqués par marquer_bareme) : un véhicule recopié d'un contrat
   par un avenant garde sa prime ; une prime imposée (garantie saisie à la main, prime ventilée d'un récapitulatif imposé,
   incorporation forfaitaire) n'est pas réduite.
+- Catégories (manuel NSIA v4, Partie 1, §3) : réduction accordée aux véhicules des catégories 201, 202, 203, 205, 209, 210 et
+  212 seulement ; ceux des catégories 204, 206, 207 et 208 et les offres VTC ne sont ni réduits ni comptés dans la taille de la
+  flotte (un véhicule sans tarif connu, repris d'URANUS, reste compté).
 - La prime de base de chaque garantie est gardée (lephare_auto_flotte_garantie) : la flotte qui change de tranche est
   recalculée depuis le barème, sans réduction sur une prime déjà réduite.
 - Devis et contrats enregistrés avant : inchangés.
@@ -33,6 +36,10 @@ from .renouvellement import objets_de_la_periode
 
 ID_PRODUIT_AUTO = 1
 CENT = Decimal(100)
+CATEGORIES_FLOTTE = ["201", "202", "203", "205", "209", "210", "212"]
+# Véhicule dans le champ de la flotte : catégorie de la liste (ou tarif inconnu), offre autre que VTC
+DANS_LA_FLOTTE = """(t.idtarif IS NULL OR TRIM(t.codecategorie) = ANY(%s))
+                    AND UPPER(COALESCE(o.libelleoffre, '')) NOT LIKE '%%VTC%%'"""
 
 
 def _entier(valeur):
@@ -99,17 +106,31 @@ def _noter(cursor, id_ligne, id_devis_detail, base, reduite, fixe):
 
 
 def _effectif(cursor, id_devis, code_avenant):
-    """Véhicules de la flotte pour la tranche : ceux du devis ; incorporation : plus ceux déjà assurés par la police."""
-    cursor.execute("SELECT matricule FROM stddevisdetail WHERE iddevis = %s", [id_devis])
-    lignes = [r[0] for r in cursor.fetchall()]
-    effectif = len(lignes)
+    """Véhicules de la flotte pour la tranche : ceux du devis ; incorporation : plus ceux déjà assurés par la police. Seuls les
+    véhicules des catégories de la réduction flotte comptent."""
+    cursor.execute(
+        f"""SELECT d.matricule, {DANS_LA_FLOTTE}
+            FROM stddevisdetail d LEFT JOIN stdtarif t ON t.idtarif = d.idtarif LEFT JOIN stdoffre o ON o.idoffre = d.idoffre
+            WHERE d.iddevis = %s""",
+        [CATEGORIES_FLOTTE, id_devis],
+    )
+    lignes = cursor.fetchall()
+    effectif = sum(1 for _, compte in lignes if compte)
     if code_avenant == "INC":
         devis = _devis_incorporation(cursor, id_devis)
         if devis and devis["police"]:
-            du_devis = {_cle_immatriculation(m) for m in lignes}
+            du_devis = {_cle_immatriculation(m) for m, _ in lignes}
             # Véhicules de la période du contrat incorporé (un contrat déjà renouvelé ne compte pas ceux du renouvellement)
             assures = objets_de_la_periode(cursor, devis["police"], devis.get("debut"), devis.get("dateexpiration"))
-            effectif += len({_cle_immatriculation(m) for m in assures} - du_devis)
+            cursor.execute(
+                f"""SELECT DISTINCT cd.matricule
+                    FROM stdcontratdetail cd JOIN stdcontrat c ON c.idcontrat = cd.idcontrat
+                    LEFT JOIN stdtarif t ON t.idtarif = cd.idtarif LEFT JOIN stdoffre o ON o.idoffre = cd.idoffre
+                    WHERE TRIM(c.numeropolice) = TRIM(%s) AND NOT ({DANS_LA_FLOTTE})""",
+                [devis["police"], CATEGORIES_FLOTTE],
+            )
+            hors_flotte = {_cle_immatriculation(m) for (m,) in cursor.fetchall()}
+            effectif += len({_cle_immatriculation(m) for m in assures} - du_devis - hors_flotte)
     return effectif
 
 
@@ -182,7 +203,8 @@ def appliquer(cursor, id_devis):
             """SELECT g.iddevisdetgarantie, g.iddevisdet, g.primenette, t.primenettebase, t.primenette, COALESCE(t.fixe, FALSE),
                       t.iddevisdetgarantie IS NOT NULL,
                       public.fn_lephare_auto_taux_reduction_cp(%s, tr.codecategorie, g.idgarantie, 'COMMERCIALE', 1) > 0
-                          AND UPPER(COALESCE(o.libelleoffre, '')) NOT LIKE '%%VTC%%',
+                          AND UPPER(COALESCE(o.libelleoffre, '')) NOT LIKE '%%VTC%%'
+                          AND (tr.idtarif IS NULL OR TRIM(tr.codecategorie) = ANY(%s)),
                       COALESCE(tx.tauxtaxe, 0)
                FROM stddevisdetgarantie g
                JOIN stddevisdetail d ON d.iddevisdetail = g.iddevisdet
@@ -196,7 +218,7 @@ def appliquer(cursor, id_devis):
                ) tx ON TRUE
                WHERE g.iddevisdet = ANY(%s) AND g.idgarantie <> 2
                ORDER BY g.iddevisdetgarantie""",
-            [id_compagnie, ID_PRODUIT_AUTO, date_effet, vehicules],
+            [id_compagnie, CATEGORIES_FLOTTE, ID_PRODUIT_AUTO, date_effet, vehicules],
         )
         modifies, reduits = set(), set()
         for (id_ligne, id_detail, prime, base_notee, reduite_notee, fixe, notee, eligible, taux_taxe) in cursor.fetchall():

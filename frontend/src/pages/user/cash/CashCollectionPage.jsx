@@ -5,7 +5,7 @@ import { ChampChoix, ChampProduit, ChampRecherche, EffacerFiltres } from '../../
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { cashApi, mineneApi, oreoleApi, settingsApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
-import { CreditCard, Clock, PencilLine, Receipt, FileSpreadsheet, FileText, ListChecks, Repeat, Search, X, Wallet } from 'lucide-react';
+import { ArrowLeftRight, CreditCard, Clock, PencilLine, Receipt, FileSpreadsheet, FileText, ListChecks, Repeat, Search, X, Wallet } from 'lucide-react';
 import { CorrectionEncaissement } from '../../../components/cash/CorrectionEncaissement';
 import { GuichetEncaissement, champsRecherche, construireLignes, fcfa } from '../../../components/cash/GuichetEncaissement';
 import { aLeDroit } from '../../../utils/droits';
@@ -37,6 +37,8 @@ export const CashCollectionPage = () => {
   const { error: toastError } = useToast();
   const [onglet, setOnglet] = useState('guichet');
   const [quittances, setQuittances] = useState([]);
+  // Contrats dont une ristourne reste à rendre ou à imputer (réglée dans Caisse > Ristournes à régler)
+  const [ristournes, setRistournes] = useState([]);
   const [packages, setPackages] = useState([]);
   const [chargement, setChargement] = useState(true);
   const [erreurChargement, setErreurChargement] = useState('');
@@ -82,6 +84,7 @@ export const CashCollectionPage = () => {
         }),
       ]);
       setQuittances(liste?.Quittances || []);
+      setRistournes(liste?.Ristournes || []);
       setPackages([...(oreole?.Packages || []), ...(minene?.Packages || [])]);
     } catch (err) {
       console.error('Erreur chargement des quittances à encaisser :', err);
@@ -169,6 +172,18 @@ export const CashCollectionPage = () => {
     if (filtres.etat === 'acompte' && !(l.encaisse > 0)) return false;
     return correspondRecherche(filtres.recherche, [...champsRecherche(l), l.prime, l.reste]);
   }), [lignes, filtres]);
+
+  // Ristournes : mêmes filtres que les primes (l'état « Rien encaissé » ou « Acompte versé » ne les concerne pas)
+  const ristournesFiltrees = useMemo(() => ristournes.filter((r) => {
+    const emission = String(r.DateEmission || '').slice(0, 10);
+    if (filtres.du && (!emission || emission < filtres.du)) return false;
+    if (filtres.au && (!emission || emission > filtres.au)) return false;
+    if (filtres.compagnie && r.Compagnie !== filtres.compagnie) return false;
+    if (filtres.produit && !estDuProduit(filtres.produit, r.IdProduit)) return false;
+    if (filtres.etat) return false;
+    return correspondRecherche(filtres.recherche, [r.NumeroPolice, r.Client, r.NumeroQuittance, r.Compagnie, r.Branche, r.Reste]);
+  }), [ristournes, filtres]);
+  const totalRistournes = ristournesFiltrees.reduce((total, r) => total + (Number(r.Reste) || 0), 0);
 
   const exporterEtat = (format) => {
     const somme = (cle) => lignesFiltrees.reduce((total, l) => total + (Number(l[cle]) || 0), 0);
@@ -428,6 +443,50 @@ export const CashCollectionPage = () => {
             {chargement ? 'Chargement…' : `${lignesFiltrees.length} quittance(s) affichée(s) sur ${lignes.length} ; les exports reprennent cette sélection.`}
           </div>
           <DataTable columns={colonnes} data={lignesFiltrees} searchable={false} />
+          {ristournesFiltrees.length > 0 && (
+            <div className="ristournes-guichet">
+              <div style={{ display: 'flex', alignItems: 'baseline', justifyContent: 'space-between', gap: '1rem', flexWrap: 'wrap' }}>
+                <h2 style={{ fontSize: '1rem', fontWeight: 700, margin: 0, display: 'flex', alignItems: 'center', gap: '0.45rem' }}>
+                  <ArrowLeftRight size={17} color="#f59e0b" /> Contrats avec ristourne
+                </h2>
+                <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)' }}>
+                  {ristournesFiltrees.length} ristourne(s), <strong>{fcfa(totalRistournes)} F</strong> à rendre ou à imputer
+                </span>
+              </div>
+              <div className="table-wrapper" style={{ maxHeight: '45vh', overflow: 'auto' }}>
+                <table className="data-table" style={{ fontSize: '0.82rem' }}>
+                  <thead>
+                    <tr><th>N° Police</th><th>Souscripteur</th><th>Compagnie</th><th>Avenant</th><th>Date d'émission</th>
+                      <th style={{ textAlign: 'right' }}>Ristourne</th><th style={{ textAlign: 'right' }}>Reste à régler</th><th>Action</th></tr>
+                  </thead>
+                  <tbody>
+                    {ristournesFiltrees.map((r) => (
+                      <tr key={r.IdQuittance}>
+                        <td>
+                          {r.IdContrat
+                            ? <Link to={`/user/contracts/${r.IdContrat}`} style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{r.NumeroPolice}</Link>
+                            : <strong style={{ fontFamily: 'var(--font-mono)' }}>{r.NumeroPolice}</strong>}
+                          <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>Quittance {r.NumeroQuittance}</div>
+                        </td>
+                        <td>{r.Client || '-'}</td>
+                        <td>{r.Compagnie}<div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{r.Branche}</div></td>
+                        <td>{r.Mouvement || r.CodeAvenant || '-'}</td>
+                        <td>{r.DateEmission ? formatDate(r.DateEmission) : '-'}</td>
+                        <td style={{ textAlign: 'right' }}>{fcfa(r.Ristourne)} F</td>
+                        <td style={{ textAlign: 'right', fontWeight: 700, color: '#f59e0b' }}>{fcfa(r.Reste)} F</td>
+                        <td>
+                          <Link className="btn btn-secondary" style={{ padding: '0.35rem 0.65rem', fontSize: '0.75rem' }}
+                            to={`/user/cash/ristournes?quittance=${encodeURIComponent(r.NumeroQuittance)}`}>
+                            <ArrowLeftRight size={14} /> Régler
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </div>

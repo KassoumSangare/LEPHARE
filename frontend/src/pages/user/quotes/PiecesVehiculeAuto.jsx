@@ -57,7 +57,7 @@ export const valeurLue = (cle, valeur) => {
 const messageErreur = (e) => e?.response?.data?.detail || e?.response?.data?.erreur || e?.message || 'erreur inconnue';
 
 /** Photo allégée avant l'envoi (2 400 px au plus, JPEG) : une photo de téléphone pèse souvent 3 à 6 Mo. */
-async function allegerPhoto(fichier) {
+export async function allegerPhoto(fichier) {
   if (!/^image\/(jpeg|png)$/.test(fichier.type || '') || fichier.size <= 1.5 * 1024 * 1024) return fichier;
   try {
     const bitmap = await createImageBitmap(fichier, { imageOrientation: 'from-image' });

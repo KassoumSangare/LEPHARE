@@ -215,6 +215,11 @@ def _piece_devis(request, view):
     return "devis.update" if a_le_droit(request.user, "devis.update") else "devis.create"
 
 
+def _carte_client(request, view):
+    """Carte d'identité du client : par qui modifie les clients, ou par qui crée la fiche (la vue vérifie qu'il en est l'auteur)."""
+    return "clients.update" if a_le_droit(request.user, "clients.update") else "clients.create"
+
+
 def _modification_devis_ou_contrat(request, view):
     """Pièce retirée d'un devis ou d'un contrat (la vue vérifie le droit selon que le contrat est émis ou non)."""
     for droit in ("devis.update", "contrats.update"):
@@ -271,6 +276,10 @@ REGLES = [
     # ---- clients
     R("GET", r"(client|clientrestreint|clientrecherche|client-depuis-police-sante)(/|$)", "clients.view"),
     R("GET", r"crm/clients/", "clients.view"),
+    # Carte d'identité du client (production/documents_client.py)
+    R("GET", r"clients/(\d+/pieces-identite|pieces-identite/\d+/fichier)/?$", "clients.view"),
+    R("POST", r"clients/(?P<idclient>\d+)/pieces-identite/?$", _carte_client, objet="client", cles=("idclient",)),
+    R("DELETE", r"clients/pieces-identite/(?P<pk>\d+)/?$", _carte_client, objet="document_client", cles=("pk",)),
     R("POST", r"(client|clientrestreint)/$", "clients.create", objet="client"),
     R("PUT,PATCH", r"(client|clientrestreint)/(?P<pk>\d+)", "clients.update", objet="client", cles=("pk",)),
     R("DELETE", r"(client|clientrestreint)/(?P<pk>\d+)", "clients.delete", objet="client", cles=("pk",)),
@@ -422,6 +431,7 @@ REGLES = [
              r"brouillons|devisdetgarantie|valeursusuelles)(/|$)", "devis.view"),
     # BNS Automobile d'un assuré selon son ancienneté sans sinistre (calcul sans enregistrement, production/bns_auto.py)
     R("GET", r"auto/bns/?$", "devis.view"),
+    R("GET", r"auto/reductions/\d+/?$", "devis.view"),
     # Pièces du véhicule Automobile, mono et flotte (production/documents_auto.py) : retrait d'une pièce d'un contrat émis vérifié
     # aussi dans la vue (contrats.update) ; immatriculation d'un véhicule de flotte corrigée dans le devis : ses pièces la suivent
     R("GET", r"auto/documents/devis/\d+/?$", "devis.view"),

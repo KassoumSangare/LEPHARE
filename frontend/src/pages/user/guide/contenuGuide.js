@@ -104,10 +104,11 @@ export const PARTIES_GUIDE = [
         etapes: [
           'Cherchez-le d\'abord : il existe peut-être déjà.',
           '« Nouveau Client », puis « Personne physique » ou « Personne morale ».',
-          'Remplissez « Identité », « Coordonnées », « Domaine d\'activité », « Banque & Fiscalité ».',
+          'Personne physique : « Carte d\'identité », « Ajouter » la photo ou le PDF, recto et verso ; les champs lus se remplissent.',
+          'Vérifiez et complétez « Identité », « Coordonnées », « Domaine d\'activité », « Banque & Fiscalité ».',
           '« Créer & Enregistrer le Client ».',
         ],
-        retenir: 'Un client déjà enregistré est refusé, avec le motif : reprenez la fiche existante.',
+        retenir: 'La carte d\'identité est exigée pour une personne physique ; elle reste visible dans la fiche du client. Un client déjà enregistré est refusé, avec le motif : reprenez la fiche existante.',
       },
       {
         cle: 'client-modifier',
@@ -117,7 +118,7 @@ export const PARTIES_GUIDE = [
         lien: '/user/clients',
         etapes: [
           '« Modifier » sur la ligne du client.',
-          'Corrigez les champs, puis enregistrez.',
+          'Corrigez les champs, puis enregistrez ; une carte d\'identité ajoutée ici remplit les champs vides et propose de remplacer les autres.',
         ],
       },
       {
@@ -325,12 +326,13 @@ export const PARTIES_GUIDE = [
         lien: '/user/quotes/auto',
         etapes: [
           '« Contrat » : compagnie, catégorie, « MONO-VÉHICULE » ou « FLOTTE », dates.',
+          'NSIA : statut socioprofessionnel du conducteur habituel et sinistres de l\'année écoulée, pour la réduction, le malus ou le bonus de la flotte.',
           '« Véhicule » : caractéristiques, valeurs et pièces du véhicule.',
-          'En flotte, « Ajouter le véhicule courant à la flotte » après chaque véhicule.',
+          'En flotte, « Ajouter le véhicule courant à la flotte » après chaque véhicule : les champs de la carte grise se vident pour le suivant.',
           '« Offre & décompte » : offre, garanties, primes calculées.',
           '« Client » : souscripteur, assuré, conducteur, puis « Enregistrer le Devis ».',
         ],
-        retenir: 'Les offres VTC de NSIA se font pour un an, sur un véhicule de 2 ans au plus.',
+        retenir: 'Les offres VTC de NSIA se font pour un an, sur un véhicule de 2 ans au plus. Auto-écoles et location sans chauffeur ne comptent pas dans la réduction flotte.',
       },
       {
         cle: 'devis-flotte-excel',

@@ -20,6 +20,7 @@ import {
 } from 'lucide-react';
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { messageErreurClient, qualitesSelonPersonne, ribIncomplet } from '../../../utils/clientUtils';
+import { PiecesIdentiteClient, envoyerCartesEnAttente, lectureVersFiche } from './PiecesIdentiteClient';
 
 // Fiche vierge : uniquement des champs enregistrés dans stdclient (commune et quartier complètent
 // l'adresse) ; CniPat porte aussi le RCCM d'une entreprise
@@ -70,8 +71,11 @@ const FICHE_VIDE = {
 
 // valeursInitiales : fiche pré-remplie (souscripteur lu dans un questionnaire prospect : type, nom, téléphone…)
 export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursInitiales = null }) => {
-  const { success, error: toastError } = useToast();
+  const { success, error: toastError, warning, info } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
+  // Carte d'identité exigée pour une personne physique (demande du 2026-12-17), envoyée dès la fiche créée
+  const [cartesEnAttente, setCartesEnAttente] = useState([]);
+  const [lectureCarte, setLectureCarte] = useState(false);
 
   // Navigation par étapes
   const [step, setStep] = useState(1);
@@ -128,6 +132,10 @@ export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursI
     e.preventDefault();
     // Validation étape 1
     if (step === 1) {
+      if (!isEntreprise && !cartesEnAttente.length && !lectureCarte) {
+        toastError('Téléversez la carte d’identité du client.');
+        return;
+      }
       if (!formData.nom.trim()) {
         toastError(isEntreprise ? "La raison sociale est requise." : "Le nom de famille est requis.");
         return;
@@ -149,6 +157,16 @@ export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursI
 
   const handleSubmit = async (e) => {
     e.preventDefault();
+    if (!isEntreprise && lectureCarte) {
+      info('Lecture de la carte d’identité en cours : patientez quelques secondes.');
+      setStep(1);
+      return;
+    }
+    if (!isEntreprise && !cartesEnAttente.length) {
+      toastError('Téléversez la carte d’identité du client.');
+      setStep(1);
+      return;
+    }
     if (!formData.nom.trim()) {
       toastError("Le nom du souscripteur est obligatoire.");
       setStep(1);
@@ -214,6 +232,12 @@ export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursI
       };
 
       success(`Client ${createdClient.nomcomplet} (${createdClient.codeclient}) enregistré avec succès !`);
+      // Carte d'identité jointe à la fiche créée ; un envoi refusé se reprend depuis la fiche du client
+      if (!isEntreprise && createdClient.id && cartesEnAttente.length) {
+        const echecs = await envoyerCartesEnAttente(createdClient.id, cartesEnAttente);
+        if (echecs.length) warning(`Carte d’identité non enregistrée : ${echecs[0].erreur}. Ajoutez-la depuis la fiche du client.`);
+      }
+      setCartesEnAttente([]);
 
       if (onClientCreated) {
         onClientCreated(createdClient);
@@ -313,6 +337,18 @@ export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursI
                 </label>
               </div>
             </div>
+
+            {!isEntreprise && (
+              <PiecesIdentiteClient
+                enAttente={cartesEnAttente}
+                setEnAttente={setCartesEnAttente}
+                peutAjouter
+                obligatoire
+                onOccupe={setLectureCarte}
+                onLecture={(lecture) => lectureVersFiche({ lecture, fiche: formData, setFiche: setFormData,
+                  qualites: refData.qualites, professions: refData.professions, nouveau: true })}
+              />
+            )}
 
             <div style={{ display: 'grid', gridTemplateColumns: isEntreprise ? '1.2fr 2.5fr' : '1fr 1.5fr 1.5fr', gap: '0.75rem' }}>
               <div className="form-group">

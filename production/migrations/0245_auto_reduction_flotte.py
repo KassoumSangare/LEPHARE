@@ -44,6 +44,7 @@ class Migration(migrations.Migration):
                 ("primenette", models.DecimalField(db_column="primenette", **MONTANT)),
                 ("fixe", models.BooleanField(db_column="fixe", default=False)),
             ],
+            
             options={
                 "verbose_name": "Garantie soumise à la réduction flotte",
                 "verbose_name_plural": "Garanties soumises à la réduction flotte",
@@ -61,3 +62,5 @@ class Migration(migrations.Migration):
             "ALTER TABLE public.lephare_auto_flotte_garantie DROP CONSTRAINT IF EXISTS lephare_auto_flotte_garantie_ligne_fk;",
         ),
     ]
+
+ 

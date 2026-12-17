@@ -58,6 +58,7 @@ import { QuickAddClientModal } from '../clients/QuickAddClientModal';
 import { sortUniqueBy, trierParLibelle } from '../../../utils/sortUtils';
 import { AmountInput } from '../../../components/common/AmountInput';
 import { DetailAccessoire } from '../../../components/common/DetailAccessoire';
+import { CLASSES_SOCIOPROFESSIONNELLES, bnsDeclare, combinerReductions, tauxClasse } from '../../../utils/bonusMalusAuto';
 import {
   ageAdmisGarantie, ageRestreintGaranties, ageVehiculeAns, arrondirMontant, garantieNonAdmise, parametre, reglesInteractionsAuto, compagnieParDefaut,
 } from '../../../utils/parametrage';
@@ -399,6 +400,14 @@ export const NewAutoQuotePage = () => {
   // Réduction commerciale maximale : Administration > Le cabinet & règles de gestion (35 % à l'origine, comme URANUS)
   const reductionMaxAuto = parametre('devis.reduction_max_auto', 35);
   const [bonusMalus, setBonusMalus] = useState(0);
+  // NSIA (manuel tarifaire v4) : statut socioprofessionnel du conducteur habituel, sinistres de l'année écoulée
+  const [classeSocio, setClasseSocio] = useState('');
+  const [sinistresResponsables, setSinistresResponsables] = useState('');
+  const [sinistresPartages, setSinistresPartages] = useState('');
+  const [coefficientPrecedent, setCoefficientPrecedent] = useState('');
+  const [flotteVehiculesMoyen, setFlotteVehiculesMoyen] = useState('');
+  const [flotteSinistres, setFlotteSinistres] = useState('');
+  const [flotteSp, setFlotteSp] = useState('');
   const [termeContrat, setTermeContrat] = useState(libelleTerme(ID_TERME_PAR_DEFAUT));
   const [termeId, setTermeId] = useState(ID_TERME_PAR_DEFAUT);
 
@@ -498,7 +507,8 @@ export const NewAutoQuotePage = () => {
   const [piecesVehiculeVues, setPiecesVehiculeVues] = useState(null);
   // Clé du véhicule en cours de saisie (pas encore ajouté à la liste) : il la garde à son ajout, avec ses pièces
   const [clePiecesSaisie, setClePiecesSaisie] = useState(() => `p${Date.now()}`);
-  // Valeurs laissées par le véhicule précédent au début de la saisie d'un nouveau véhicule de flotte : une pièce lue les remplace
+  // Nouveau véhicule de flotte : champs de la carte grise vidés à chaque ajout (demande du 2026-12-17) ; {} = aucune valeur de
+  // départ à remplacer d'office, seul un champ vide est rempli par la pièce lue
   const departFlotteRef = useRef(null);
   // Véhicule dont les pièces sont affichées : une lecture terminée après un changement de véhicule ne remplit pas la saisie
   const clePiecesAfficheeRef = useRef(null);
@@ -751,6 +761,33 @@ export const NewAutoQuotePage = () => {
   const idOffrePool = Number(parametre('auto.pool_tpv.offre', 0)) || 0;
   const grilleOffre = categories.find((cat) => Number(cat.id) === Number(offreSelectionneeObj?.idTarif));
   const categoriePersonneMorale = categories.find((cat) => cat.code === '212');
+  // NSIA : réduction socioprofessionnelle combinée à la réduction commerciale, malus ou bonus de flotte déclaré, pour l'aperçu
+  // des primes ; le serveur refait le calcul à l'enregistrement (production/bonus_malus_auto.py). Malus en cours (BNS négatif
+  // rendu par /auto/bns/) : coefficient de l'année précédente par défaut
+  const reductionsNsia = Boolean(isNsiaCompany) && String(categorieSelectionnee?.code || '') !== '204';
+  const tauxSocio = reductionsNsia && classeSocio ? tauxClasse(classeSocio) : 0;
+  const reductionEffective = tauxSocio ? combinerReductions(reductionCommerciale, tauxSocio) : Number(reductionCommerciale || 0);
+  const declarationBns = reductionsNsia ? bnsDeclare({
+    flotte: typeContrat === 'FLOTTE',
+    responsables: sinistresResponsables,
+    partages: sinistresPartages,
+    precedent: coefficientPrecedent !== '' ? coefficientPrecedent : (Number(bonusMalus) < 0 ? 1 - Number(bonusMalus) / 100 : 1),
+    flotteVehicules: flotteVehiculesMoyen,
+    flotteSinistres,
+    flotteSp,
+  }) : { taux: null, erreur: '' };
+  const bnsEffectif = declarationBns.taux ?? (Number(bonusMalus) || 0);
+  // Saisie envoyée à l'enregistrement (formatAutoQuoteForApi)
+  const saisieReductionsNsia = reductionsNsia ? {
+    TauxReductionCommerciale: Number(reductionCommerciale || 0),
+    ClasseSocioprofessionnelle: classeSocio,
+    SinistresResponsables: sinistresResponsables,
+    SinistresPartages: sinistresPartages,
+    CoefficientPrecedent: coefficientPrecedent,
+    FlotteVehiculesMoyen: typeContrat === 'FLOTTE' ? flotteVehiculesMoyen : '',
+    FlotteSinistres: typeContrat === 'FLOTTE' ? flotteSinistres : '',
+    FlotteSp: typeContrat === 'FLOTTE' ? flotteSp : '',
+  } : null;
 
   // La grille retenue (categorieId) est soit une catégorie CIMA, soit un tarif spécifique de
   // cette catégorie : les deux menus affichent chacun leur part de ce choix
@@ -838,11 +875,11 @@ export const NewAutoQuotePage = () => {
       ValAccessoire: Number(v.valeurAccessoire || 0),
       Puissance: Number(v.puissanceFiscale || 7),
       Tonnage: Number(v.chargeUtile || 0),
-      TauxReduction: Number(reductionCommerciale || 0),
+      TauxReduction: reductionEffective,
       DateEffet: toDmy(dateEffet),
       DateExpiration: toDmy(effectiveDateExpiration),
       DateMec: toDmy(v.dateMec),
-      Bns: Number(bonusMalus || 0),
+      Bns: bnsEffectif,
       RemorqueAttelee: Boolean(v.remorqueAttelee) && !tracteurSansSurprimeRemorque(v.genreVehicule),
       CodeFormuleSecuriteRoutiere: v.codeFormuleSecuriteRoutiere || '',
       NombrePlace: Number(v.nombrePlace || 5),
@@ -859,8 +896,8 @@ export const NewAutoQuotePage = () => {
 
   const calculPayload = useMemo(() => payloadMoteur(instantaneVehicule()), [
     energieId, systemeSecuriteId, offreId, idTarifCalcul, nsiaAutoPlus, compagnieId, valeurNeuf,
-    valeurVenale, valeurAccessoire, puissanceFiscale, chargeUtile, reductionCommerciale, dateEffet,
-    effectiveDateExpiration, dateMec, bonusMalus, remorqueAttelee, genreVehicule, isNsiaCompany, formuleSecuriteCode,
+    valeurVenale, valeurAccessoire, puissanceFiscale, chargeUtile, reductionEffective, dateEffet,
+    effectiveDateExpiration, dateMec, bnsEffectif, remorqueAttelee, genreVehicule, isNsiaCompany, formuleSecuriteCode,
     nombrePlace, usageId, carburantAutreMatiere, transportEleves, transportEmployes, transportPassagerSupplementaire,
     formuleAssistanceId, incorporation,
   ]);
@@ -1221,19 +1258,48 @@ export const NewAutoQuotePage = () => {
   const vehiculeAEnvoyer = (v) => !v.enregistre || enteteModifiee || empreinteVehicule(v) !== v.origine
     || Boolean(garantiesFlotte[v.cle]?.bareme);
 
+  // Nouvelle saisie de véhicule de flotte (demande du 2026-12-17 : « pour chaque ajout de véhicule vide les champs remplis par le
+  // chargement de la carte grise ») : immatriculation, châssis, marque, modèle, genre, énergie, puissance, places, charge utile et
+  // mise en circulation repartent à vide ; les paramètres tarifaires (catégorie, usage, offre...) et les valeurs restent
   const viderSaisieVehicule = () => {
-    departFlotteRef.current = { marqueVehicule, genreVehicule, energie, puissanceFiscale, nombrePlace, chargeUtile, dateMec };
+    departFlotteRef.current = {};
     setImmatriculation('');
     setNumeroCarteBrune('');
     setNumeroChassis('');
     setNumeroMoteur('');
+    setMarqueVehicule('');
+    setMarqueId(0);
+    setModeleVehicule('');
+    setGenreVehicule('');
+    setGenreId(0);
+    setEnergie('');
+    setEnergieId(0);
+    setPuissanceFiscale('');
+    setNombrePlace('');
+    setChargeUtile('');
+    setDateMec('');
     oublierGarantiesVehicule(CLE_SAISIE);
   };
+
+  // Champs de la carte grise à remplir avant d'ajouter un nouveau véhicule de flotte (vidés à chaque ajout)
+  const champsVehiculeManquants = () => [
+    [!marqueVehicule, 'la marque'],
+    [!genreVehicule, 'le genre'],
+    [!energie, "l'énergie"],
+    [!(Number(puissanceFiscale) > 0), 'la puissance fiscale'],
+    [!(Number(nombrePlace) > 0), 'le nombre de places'],
+    [!dateMec, 'la date de 1re mise en circulation'],
+  ].filter(([manque]) => manque).map(([, libelle]) => libelle);
 
   const handleAjouterOuMajVehicule = () => {
     const v = instantaneVehicule();
     if (!v.immatriculation) {
       toastError('Saisissez l\'immatriculation du véhicule.');
+      return;
+    }
+    const manquants = editingFlotteIndex === null ? champsVehiculeManquants() : [];
+    if (manquants.length) {
+      toastError(`Renseignez ${manquants.join(', ').replace(/, ([^,]*)$/, ' et $1')} du véhicule ${v.immatriculation}.`);
       return;
     }
     if (flotteVehicules.some((x, i) => i !== editingFlotteIndex && x.immatriculation === v.immatriculation)) {
@@ -1609,6 +1675,7 @@ export const NewAutoQuotePage = () => {
   const enteteDevis = JSON.stringify([
     Number(compagnieId), dateEmission, dateEffet, effectiveDateExpiration, Number(dureeId), Number(termeId),
     Number(reductionCommerciale) || 0, Number(bonusMalus) || 0, numeroPoliceCompagnie || '',
+    classeSocio, sinistresResponsables, sinistresPartages, coefficientPrecedent, flotteVehiculesMoyen, flotteSinistres, flotteSp,
     Number(souscripteurId), Number(assureId) || 0,
   ]);
   const [enteteOrigine, setEnteteOrigine] = useState(null);
@@ -1637,8 +1704,15 @@ export const NewAutoQuotePage = () => {
   // Champ BNS (écrans Contrat et Client) : barème en liste les années au choix, taux de l'année sinon
   const champBns = (style = {}) => (
     <div className="form-group" style={style}>
-      <label className="form-label">{clientBns && bnsInfo ? `BNS : ${bnsInfo.LibelleAnnee} sans sinistre` : 'BNS'}</label>
-      {bnsInfo?.AuChoix ? (
+      <label className="form-label">
+        {declarationBns.taux !== null
+          ? (declarationBns.taux < 0 ? 'Malus' : typeContrat === 'FLOTTE' ? 'Bonus de la flotte' : 'BNS')
+          : bnsInfo?.Malus != null ? 'Malus en cours'
+            : clientBns && bnsInfo ? `BNS : ${bnsInfo.LibelleAnnee} sans sinistre` : 'BNS'}
+      </label>
+      {declarationBns.taux !== null || bnsInfo?.Malus != null ? (
+        <input type="text" className="form-control" readOnly value={`${String(Math.abs(bnsEffectif)).replace('.', ',')} %`} />
+      ) : bnsInfo?.AuChoix ? (
         <select className="form-control" value={String(Number(bonusMalus) || 0)} onChange={(e) => setBonusMalus(Number(e.target.value))}>
           {(bnsInfo.Bareme || []).map((l) => <option key={l.Annee} value={String(Number(l.Taux))}>{l.Libelle}</option>)}
         </select>
@@ -1647,6 +1721,59 @@ export const NewAutoQuotePage = () => {
       )}
     </div>
   );
+
+  // NSIA (manuel tarifaire v4) : statut socioprofessionnel du conducteur habituel ; sinistres de l'année écoulée pour le
+  // malus (mono) ou le bonus-malus de la flotte. Champs vides : BNS selon l'ancienneté sans sinistre
+  const champNombre = (label, value, onChange, props = {}) => (
+    <div className="form-group">
+      <label className="form-label">{label}</label>
+      <input
+        type="number"
+        min="0"
+        className="form-control"
+        value={value}
+        onChange={(e) => onChange(e.target.value)}
+        {...props}
+      />
+    </div>
+  );
+  const champsReductionsNsia = () => {
+    if (!reductionsNsia) return null;
+    const vehicules = Number(flotteVehiculesMoyen) || 0;
+    return (
+      <>
+        <div className="form-group">
+          <label className="form-label">Statut socioprofessionnel du conducteur habituel</label>
+          <select className="form-control" value={classeSocio} onChange={(e) => setClasseSocio(e.target.value)}>
+            <option value="">-- Aucune réduction --</option>
+            {CLASSES_SOCIOPROFESSIONNELLES.map((c) => (
+              <option key={c.classe} value={c.classe}>{`${c.classe} - ${c.libelle} : ${tauxClasse(c.classe)} %`}</option>
+            ))}
+          </select>
+        </div>
+        {typeContrat === 'FLOTTE' ? (
+          <>
+            {champNombre('Nombre moyen de véhicules de l\'année écoulée', flotteVehiculesMoyen, setFlotteVehiculesMoyen, { step: '1' })}
+            {vehicules > 0 && vehicules <= 10 && champNombre('Sinistres responsables de la flotte', flotteSinistres, setFlotteSinistres, { step: '1' })}
+            {vehicules > 10 && champNombre('S/P de l\'année écoulée (%)', flotteSp, setFlotteSp, { step: '0.01' })}
+          </>
+        ) : (
+          <>
+            {champNombre('Sinistres responsables de l\'année écoulée', sinistresResponsables, setSinistresResponsables, { step: '1' })}
+            {champNombre('Sinistres à responsabilité partagée', sinistresPartages, setSinistresPartages, { step: '1' })}
+            {champNombre('Coefficient de l\'année précédente', coefficientPrecedent, setCoefficientPrecedent, {
+              min: '1', max: '1.52', step: '0.01', placeholder: '1,00',
+            })}
+          </>
+        )}
+        {declarationBns.erreur && (
+          <div className="form-group" style={{ color: 'var(--danger, #dc2626)', fontSize: '0.8rem', alignSelf: 'end' }}>
+            {declarationBns.erreur}
+          </div>
+        )}
+      </>
+    );
+  };
 
   // NSIA tarifie les véhicules de tourisme des sociétés en catégorie 212 (RC majorée de 5 %)
   const souscripteurSelectionne = clients.find((c) => String(c.id) === String(souscripteurId));
@@ -1695,6 +1822,13 @@ export const NewAutoQuotePage = () => {
     carrosserie: [carrosserie, setCarrosserie],
     reductionCommerciale: [reductionCommerciale, setReductionCommerciale],
     bonusMalus: [bonusMalus, setBonusMalus],
+    classeSocio: [classeSocio, setClasseSocio],
+    sinistresResponsables: [sinistresResponsables, setSinistresResponsables],
+    sinistresPartages: [sinistresPartages, setSinistresPartages],
+    coefficientPrecedent: [coefficientPrecedent, setCoefficientPrecedent],
+    flotteVehiculesMoyen: [flotteVehiculesMoyen, setFlotteVehiculesMoyen],
+    flotteSinistres: [flotteSinistres, setFlotteSinistres],
+    flotteSp: [flotteSp, setFlotteSp],
     termeContrat: [termeContrat, setTermeContrat],
     termeId: [termeId, setTermeId],
     dateEffet: [dateEffet, setDateEffet],
@@ -1819,6 +1953,7 @@ export const NewAutoQuotePage = () => {
     // En mode "Imposer la prime" (en cours ou enregistré), on ne réécrase pas non plus les primes saisies.
     if (isLoadingEdit || garantiesChargeesDuDevisRef.current || impositionActive) return undefined;
     if (!(offreId && categorieId && compagnieId)) return undefined;
+    if (typeContrat === 'FLOTTE' && !dateMec) return undefined;
     const timer = setTimeout(() => handleRecalculateApi(true), 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1894,6 +2029,10 @@ export const NewAutoQuotePage = () => {
         });
         const dd = lignes[0] || {};
         const d = dd.iddevis || (lignes.length ? {} : (await quoteApi.getQuote(editIddevisParam))?.raw || {});
+        // Réduction socioprofessionnelle et sinistres déclarés (NSIA) : la réduction enregistrée les combine
+        const reductionsEnregistrees = lignes.length
+          ? ((await quoteApi.reductionsAuto(editIddevisParam).catch(() => null))?.Vehicules || [])[0] || null
+          : null;
         if (!isMounted) return;
         if (!d.iddevis) throw new Error('devis introuvable');
         setAvertissementReprise(lignes.length ? '' : (
@@ -1965,8 +2104,16 @@ export const NewAutoQuotePage = () => {
         if (compagnieIdFromDevis !== undefined && compagnieIdFromDevis !== null) {
           setCompagnieId(Number(compagnieIdFromDevis));
         }
-        setReductionCommerciale(Number(dd.taux_reduction || 0));
+        setReductionCommerciale(Number(reductionsEnregistrees?.TauxReductionCommerciale ?? dd.taux_reduction ?? 0));
         setBonusMalus(Number(dd.bns || d.bonus_malus || 0));
+        const champ = (v) => (v === null || v === undefined ? '' : String(v));
+        setClasseSocio(reductionsEnregistrees?.ClasseSocioprofessionnelle || '');
+        setSinistresResponsables(champ(reductionsEnregistrees?.SinistresResponsables));
+        setSinistresPartages(champ(reductionsEnregistrees?.SinistresPartages));
+        setCoefficientPrecedent(champ(reductionsEnregistrees?.CoefficientPrecedent));
+        setFlotteVehiculesMoyen(champ(reductionsEnregistrees?.FlotteVehiculesMoyen));
+        setFlotteSinistres(champ(reductionsEnregistrees?.FlotteSinistres));
+        setFlotteSp(champ(reductionsEnregistrees?.FlotteSp));
         // Les menus Durée et Terme affichent le libellé : il doit suivre l'id enregistré
         // Durée libre et terme « Autre » vont ensemble (anciens devis « Divers » compris)
         const charge = termeEtDureeEnregistres(d.idterme, d.idduree);
@@ -2893,6 +3040,7 @@ export const NewAutoQuotePage = () => {
         carrosserie,
         reductionCommerciale,
         bonusMalus,
+        reductionsNsia: saisieReductionsNsia,
         idTerme: Number(termeId),
         termeContrat,
         idDuree: Number(dureeId),
@@ -3029,8 +3177,8 @@ export const NewAutoQuotePage = () => {
           date_effet: toDmy(dateEffet),
           date_expiration: toDmy(effectiveDateExpiration),
           numero_police: numeroPoliceCompagnie || `POL-${Date.now()}`,
-          reduction_commerciale: Number(reductionCommerciale) || 0,
-          reduction_bns: Number(bonusMalus) || 0,
+          reduction_commerciale: reductionEffective,
+          reduction_bns: bnsEffectif,
           reduction_flotte: typeContrat === 'FLOTTE' ? 5.0 : 0.0,
           // Une garantie décochée est omise, donc supprimée : le serveur additionne toutes les lignes
           // d'un véhicule, acquises ou non
@@ -3382,6 +3530,8 @@ export const NewAutoQuotePage = () => {
             </div>
 
             {champBns()}
+
+            {champsReductionsNsia()}
 
             <div className="form-group">
               <label className="form-label">Terme du contrat</label>
@@ -3759,6 +3909,7 @@ export const NewAutoQuotePage = () => {
                   setEnergieId(mapEnergie[e.target.value] || 1);
                 }}
               >
+                {!energie && <option value="">-- Sélectionner --</option>}
                 <option value="Diesel">Diesel</option>
                 <option value="Électrique">Électrique</option>
                 <option value="Essence">Essence</option>
@@ -3833,6 +3984,7 @@ export const NewAutoQuotePage = () => {
                   }}
                   style={{ flex: 1 }}
                 >
+                  {!marqueVehicule && <option value="">-- Sélectionner --</option>}
                   {sortUniqueBy(marques, (m) => m.libelle).map((m) => (
                     <option key={m.id} value={m.libelle}>
                       {m.libelle}
@@ -3862,6 +4014,7 @@ export const NewAutoQuotePage = () => {
                   if (g) setGenreId(g.id);
                 }}
               >
+                {!genreVehicule && <option value="">-- Sélectionner --</option>}
                 {sortUniqueBy(genres, (g) => g.libelle).map((g) => (
                   <option key={g.id} value={g.libelle}>
                     {g.libelle}

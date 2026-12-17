@@ -4610,6 +4610,32 @@ class ReductionFlotteGarantie(models.Model):
         verbose_name_plural = "Garanties soumises à la réduction flotte"
 
 
+class ReductionVehiculeAuto(models.Model):
+    """Réduction socioprofessionnelle et bonus-malus d'un véhicule Automobile NSIA (manuel tarifaire v4, migration 0261) :
+    ce que l'utilisateur a saisi et les taux retenus. Le moteur reçoit la réduction commerciale combinée à la réduction
+    socioprofessionnelle et le BNS signé (négatif : malus) ; cette ligne permet de les retrouver séparément au rechargement.
+    Supprimée avec la ligne du véhicule (clé étrangère en cascade) ; production/bonus_malus_auto.py."""
+
+    iddevisdetail = models.IntegerField(primary_key=True, db_column="iddevisdetail")
+    iddevis = models.IntegerField(db_column="iddevis", db_index=True)
+    classe_socioprofessionnelle = models.CharField(max_length=1, blank=True, default="", db_column="classe_socioprofessionnelle")
+    taux_socioprofessionnel = models.DecimalField(max_digits=5, decimal_places=2, default=0, db_column="taux_socioprofessionnel")
+    taux_commercial = models.DecimalField(max_digits=5, decimal_places=2, default=0, db_column="taux_commercial")
+    sinistres_responsables = models.SmallIntegerField(null=True, db_column="sinistres_responsables")
+    sinistres_partages = models.SmallIntegerField(null=True, db_column="sinistres_partages")
+    coefficient_precedent = models.DecimalField(max_digits=6, decimal_places=4, null=True, db_column="coefficient_precedent")
+    flotte_vehicules = models.DecimalField(max_digits=6, decimal_places=2, null=True, db_column="flotte_vehicules")
+    flotte_sinistres = models.SmallIntegerField(null=True, db_column="flotte_sinistres")
+    flotte_sp = models.DecimalField(max_digits=6, decimal_places=2, null=True, db_column="flotte_sp")
+    taux_bonus_malus = models.DecimalField(max_digits=6, decimal_places=2, null=True, db_column="taux_bonus_malus")
+    datemodification = models.DateTimeField(auto_now=True, db_column="datemodification")
+
+    class Meta:
+        db_table = "lephare_auto_reduction_vehicule"
+        verbose_name = "Réduction et bonus-malus d'un véhicule Automobile"
+        verbose_name_plural = "Réductions et bonus-malus des véhicules Automobile"
+
+
 class DocumentAuto(models.Model):
     """Pièce réglementaire d'un véhicule Automobile mono (production/documents_auto.py, demande du 2026-12-09) : carte grise,
     visite technique, preuve du paiement de la prime, en photo ou en PDF. Rattachée au devis, donc au contrat qui en
@@ -4634,3 +4660,27 @@ class DocumentAuto(models.Model):
         ordering = ["type_document", "id"]
         verbose_name = "Pièce d'un véhicule Automobile"
         verbose_name_plural = "Pièces des véhicules Automobile"
+
+
+class DocumentClient(models.Model):
+    """Carte d'identité d'un client (production/documents_client.py, demande du 2026-12-17 : « pour la partie client permettre le
+    chargement de sa carte d'identité pour remplir les champs concernés [...] la carte téléversée doit être visible après
+    enregistrement », puis « à la création du client on doit téléverser la carte d'identité »). Photo ou PDF, recto et verso en
+    fichiers séparés ; lue dans le navigateur avant l'envoi, données = champs lus (n°, nom, dates...), pour mémoire."""
+
+    CARTE_IDENTITE = "CARTE_IDENTITE"
+    TYPES = ((CARTE_IDENTITE, "Carte d'identité"),)
+
+    idclient = models.IntegerField(db_column="idclient", db_index=True)
+    type_document = models.CharField(max_length=20, choices=TYPES, default=CARTE_IDENTITE, db_column="type_document")
+    piece = models.ForeignKey(PieceJointe, on_delete=models.CASCADE, db_column="idpiece", related_name="documents_client")
+    donnees = models.JSONField(default=dict, blank=True, db_column="donnees")
+    idoperateur = models.IntegerField(null=True, blank=True, db_column="idoperateur")
+    operateur = models.CharField(max_length=150, blank=True, default="", db_column="operateur")
+    date_creation = models.DateTimeField(auto_now_add=True, db_column="date_creation")
+
+    class Meta:
+        db_table = "lephare_document_client"
+        ordering = ["id"]
+        verbose_name = "Carte d'identité d'un client"
+        verbose_name_plural = "Cartes d'identité des clients"

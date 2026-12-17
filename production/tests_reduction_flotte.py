@@ -128,6 +128,14 @@ class TrancheTests(SimpleTestCase):
 
     @mock.patch.object(rf, "_devis_incorporation", return_value={"police": "P1", "forfaitaire": False})
     def test_incorporation_compte_les_vehicules_de_la_police(self, _):
-        curseur = CurseurFactice([[("AB 123 CD",)], [("ab-123-cd",), ("XY 1",), ("XY 2",)]])
+        curseur = CurseurFactice([[("AB 123 CD", True)], [("ab-123-cd",), ("XY 1",), ("XY 2",)], []])
         self.assertEqual(rf._effectif(curseur, 12, "INC"), 3)
-        self.assertEqual(rf._effectif(CurseurFactice([[("A",), ("B",)]]), 12, "AFN"), 2)
+        self.assertEqual(rf._effectif(CurseurFactice([[("A", True), ("B", True)]]), 12, "AFN"), 2)
+
+    @mock.patch.object(rf, "_devis_incorporation", return_value={"police": "P1", "forfaitaire": False})
+    def test_categories_hors_flotte_non_comptees(self, _):
+        # Manuel NSIA v4 : catégories 204, 206, 207, 208 et offres VTC jamais comptées
+        self.assertEqual(rf._effectif(CurseurFactice([[("A", True), ("B", False), ("C", True)]]), 12, "AFN"), 2)
+        curseur = CurseurFactice([[("A", True)], [("XY 1",), ("XY 2",)], [("XY 2",)]])
+        self.assertEqual(rf._effectif(curseur, 12, "INC"), 2)
+        self.assertEqual(curseur.requetes[0][1][0], rf.CATEGORIES_FLOTTE)

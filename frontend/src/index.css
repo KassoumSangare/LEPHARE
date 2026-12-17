@@ -5883,6 +5883,26 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   font-size: 0.82rem; font-weight: 700; cursor: pointer; transition: border-color 0.15s ease, background 0.15s ease;
 }
 .pieces-flotte-vehicule:hover { border-color: var(--primary-500); }
+
+/* Carte d'identité du client (PiecesIdentiteClient) : vignettes au format d'une carte, photo entière visible */
+.carte-id { display: flex; flex-direction: column; gap: 0.6rem; padding: 0.9rem 1rem; border: 1px solid var(--border-subtle); border-radius: 10px; background: rgba(148, 163, 184, 0.05); transition: border-color 0.2s ease; }
+.carte-id.manquante { border-style: dashed; border-color: var(--accent-amber); }
+.carte-id-entete { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+.carte-id-titre { display: inline-flex; align-items: center; gap: 0.4rem; margin: 0; font-size: 0.82rem; font-weight: 800; color: #60a5fa; text-transform: uppercase; letter-spacing: 0.05em; }
+.carte-id-grille { display: grid; grid-template-columns: repeat(auto-fill, minmax(210px, 1fr)); gap: 0.75rem; }
+.carte-id-vignette { display: flex; flex-direction: column; gap: 0.45rem; padding: 0.5rem; border-radius: 8px; background: rgba(148, 163, 184, 0.08); animation: mouvement-apparait 0.2s ease-out; }
+.carte-id-vignette.attente { border: 1px dashed var(--border-subtle); background: transparent; }
+.carte-id-apercu { display: flex; align-items: center; justify-content: center; width: 100%; aspect-ratio: 85.6 / 54; padding: 0; border: 1px solid var(--border-subtle); border-radius: 6px; background: var(--bg-input); color: var(--text-muted); overflow: hidden; cursor: zoom-in; transition: transform 0.15s ease, border-color 0.15s ease; }
+.carte-id-apercu:hover { border-color: var(--primary-500); transform: translateY(-1px); }
+.carte-id-apercu:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 2px; }
+.carte-id-apercu img { width: 100%; height: 100%; object-fit: contain; }
+.carte-id-legende { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.carte-id-vignette .pieces-auto-actions { justify-content: flex-end; }
+@media (prefers-reduced-motion: reduce) {
+  .carte-id-vignette { animation: none; }
+  .carte-id-apercu, .carte-id { transition: none; }
+  .carte-id-apercu:hover { transform: none; }
+}
 .pieces-flotte-vehicule.actif { border-color: var(--primary-500); background: rgba(59, 130, 246, 0.12); }
 .pieces-flotte-vehicule:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }
 @media (prefers-reduced-motion: reduce) {
@@ -6098,3 +6118,17 @@ button.pc-renvoi:hover svg { transform: translateY(2px); }
 .da-detail .da-total dd { color: var(--primary-500); font-size: 1.15rem; font-weight: 800; }
 .da-detail .da-retenu { padding-top: 0; border-bottom: 0; }
 @media (prefers-reduced-motion: reduce) { .da-bouton, .da-detail > div { animation: none; transition: none; } }
+
+/* Guichet d'encaissement : contrats avec ristourne à régler */
+.ristournes-guichet {
+  display: flex;
+  flex-direction: column;
+  gap: 0.6rem;
+  margin-top: 0.5rem;
+  padding-top: 0.9rem;
+  border-top: 1px solid var(--border-color, rgba(148, 163, 184, 0.25));
+  animation: slideUp 0.35s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .ristournes-guichet { animation: none; }
+}

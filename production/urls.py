@@ -35,7 +35,8 @@ from . import courrier_renouvellement
 from . import minene_connexes, minene_package
 from . import incorporation as incorporation_views
 from . import bns_auto
-from . import documents_auto
+from . import bonus_malus_auto
+from . import documents_auto, documents_client
 from . import export_risques_auto
 from . import suppression as suppression_views
 from . import views_archives
@@ -695,6 +696,8 @@ urlpatterns = [
     path("courrier-renouvellement/", courrier_renouvellement.courrier_renouvellement, name="courrier-renouvellement"),
     # BNS Automobile de l'assuré selon son ancienneté sans sinistre (production/bns_auto.py)
     path("auto/bns/", bns_auto.bns_client, name="auto-bns"),
+    # Réduction socioprofessionnelle et bonus-malus NSIA saisis pour les véhicules d'un devis (production/bonus_malus_auto.py)
+    path("auto/reductions/<int:iddevis>/", bonus_malus_auto.reductions_devis, name="auto-reductions"),
     # Pièces du véhicule Automobile (mono, et par véhicule en flotte) : carte grise, visite technique, preuve de paiement
     # (production/documents_auto.py)
     path("auto/documents/devis/<int:iddevis>/", documents_auto.documents_devis, name="auto-documents-devis"),
@@ -702,6 +705,10 @@ urlpatterns = [
     path("auto/documents/contrat/<int:idcontrat>/", documents_auto.documents_contrat, name="auto-documents-contrat"),
     path("auto/documents/<int:pk>/fichier/", documents_auto.fichier_document, name="auto-documents-fichier"),
     path("auto/documents/<int:pk>/", documents_auto.retirer_document, name="auto-documents-retrait"),
+    # Carte d'identité du client, lue à la création pour remplir la fiche (production/documents_client.py)
+    path("clients/<int:idclient>/pieces-identite/", documents_client.documents_client, name="client-pieces-identite"),
+    path("clients/pieces-identite/<int:pk>/fichier/", documents_client.fichier_document, name="client-pieces-identite-fichier"),
+    path("clients/pieces-identite/<int:pk>/", documents_client.retirer_document, name="client-pieces-identite-retrait"),
     # Véhicules d'un devis ou d'un contrat Automobile, mono ou flotte, au fichier Excel d'import de NSIA
     path("auto/risques/devis/<int:iddevis>/", export_risques_auto.risques_devis, name="auto-risques-devis"),
     path("auto/risques/contrat/<int:idcontrat>/", export_risques_auto.risques_contrat, name="auto-risques-contrat"),

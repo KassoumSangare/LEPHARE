@@ -113,8 +113,10 @@ class ClientViewSet(viewsets.ModelViewSet):
         return queryset.annotate(**annotations_activite())
 
     def perform_create(self, serializer):
-        # La clé unique est posée par le déclencheur de stdclient : la réponse la renvoie telle qu'en base
-        serializer.save()
+        # La clé unique est posée par le déclencheur de stdclient : la réponse la renvoie telle qu'en base.
+        # Auteur de la fiche (2026-12-17) : il peut y joindre la carte d'identité sans le droit de modifier les clients
+        # (production/documents_client.peut_ajouter)
+        serializer.save(IdOperateur=getattr(self.request.user, "id", None))
         serializer.instance.refresh_from_db(fields=["cle_unique"])
 
     @action(detail=False, methods=["get"], url_path="personnes")

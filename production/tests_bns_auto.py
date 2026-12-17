@@ -27,7 +27,8 @@ class CurseurFactice:
 
 
 def contrat(effet, expiration, acte="REN", bns=Decimal(0), police="P1"):
-    return (1, police, "", effet, expiration, acte, bns)
+    # BNS le plus fort et le plus faible des véhicules du contrat
+    return (1, police, "", effet, expiration, acte, bns, bns)
 
 
 @mock.patch.object(bns_auto, "_parametre", side_effect=lambda cle, defaut: Decimal(defaut))
@@ -75,6 +76,25 @@ class AncienneteTests(SimpleTestCase):
         self.assertEqual(self.annee(contrats, date(2026, 1, 1)), 6)
         # Taux accordé avant le dernier sinistre : non poursuivi
         self.assertEqual(self.annee(contrats, date(2026, 1, 1), sinistre=date(2025, 8, 1)), 1)
+
+    def test_malus_garde_puis_retour_a_un(self, _):
+        # Malus de 15 % en 2025, gardé tant que 2 années sans accident ne sont pas passées
+        contrats = [contrat(date(2024, 1, 1), date(2024, 12, 31), "AFN", Decimal(10)),
+                    contrat(date(2025, 1, 1), date(2025, 12, 31), "REN", Decimal(-15))]
+        calcul = bns_auto.anciennete(CurseurFactice(contrats), 7, date(2026, 1, 1))
+        self.assertEqual((calcul["Annee"], calcul["Malus"]), (1, Decimal(-15)))
+        contrats.append(contrat(date(2026, 1, 1), date(2026, 12, 31), "REN", Decimal(-15)))
+        self.assertEqual(bns_auto.anciennete(CurseurFactice(contrats), 7, date(2026, 6, 1))["Malus"], Decimal(-15))
+        # 2 années sans accident depuis le malus : coefficient ramené à 1, ancienneté repartie du retour
+        calcul = bns_auto.anciennete(CurseurFactice(contrats), 7, date(2027, 1, 1))
+        self.assertEqual((calcul["Annee"], calcul["Malus"]), (1, None))
+        contrats.append(contrat(date(2027, 1, 1), date(2027, 12, 31), "REN", Decimal(0)))
+        self.assertEqual(bns_auto.anciennete(CurseurFactice(contrats), 7, date(2028, 1, 1))["Annee"], 2)
+
+    def test_malus_aggrave_repart_de_son_contrat(self, _):
+        contrats = [contrat(date(2024, 1, 1), date(2024, 12, 31), "AFN", Decimal(-15)),
+                    contrat(date(2025, 1, 1), date(2025, 12, 31), "REN", Decimal("-32.25"))]
+        self.assertEqual(bns_auto.anciennete(CurseurFactice(contrats), 7, date(2026, 1, 1))["Malus"], Decimal("-32.25"))
 
 
 @mock.patch.object(bns_auto, "_parametre", side_effect=lambda cle, defaut: Decimal(defaut))

@@ -26,6 +26,7 @@ LIENS = [
     ("stdayantdroitia", "idassure"), ("lephare_sauvegarde_part_ayant_droit_ia", "idassure"),
     ("stdcertificattransport", "idclienturanus"), ("institutionnel_crminteraction", "client_id"),
     ("lephare_afa_assure", "idclient"), ("lephare_oreole_adherent", "idclient"), ("lephare_rafas_convention", "idclient"),
+    ("lephare_document_client", "idclient"),
 ]
 # Libellés des rattachements montrés avant la fusion
 LIBELLES_LIENS = {
@@ -34,7 +35,7 @@ LIBELLES_LIENS = {
     "stdcheque.idclient": "Chèques", "stdayantdroitia.idassure": "Ayants droit IA", "lephare_sauvegarde_part_ayant_droit_ia.idassure": "Parts IA sauvegardées",
     "stdcertificattransport.idclienturanus": "Certificats transport", "institutionnel_crminteraction.client_id": "Suivi commercial",
     "lephare_afa_assure.idclient": "Assurés AFA", "lephare_oreole_adherent.idclient": "Adhérents Oreole Santé",
-    "lephare_rafas_convention.idclient": "Conventions RAFAS",
+    "lephare_rafas_convention.idclient": "Conventions RAFAS", "lephare_document_client.idclient": "Cartes d'identité",
 }
 # Coordonnées reprises de la fiche en double quand la fiche gardée ne les a pas
 CHAMPS = ["telephone", "mobile", "fixe", "fax", "email", "adresse1", "adresse2", "idville", "codepostal",

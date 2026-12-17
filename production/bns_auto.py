@@ -19,6 +19,10 @@ Ancienneté (année d'assurance sans sinistre à la date d'effet du devis), pour
 
 Années au choix (1re et 2e) : l'écran propose le barème en liste ; au-delà, le taux est celui du barème, imposé aussi à
 l'enregistrement (save_quotation), quel que soit le taux envoyé.
+
+Malus (manuel tarifaire NSIA v4, production/bonus_malus_auto.py) : BNS négatif d'un contrat de la couverture. Tant que les
+années sans accident depuis le dernier malus (contrat où le coefficient a augmenté) n'atteignent pas auto.malus.annees_retour
+(2), le malus est gardé ; ensuite le coefficient revient à 1 et l'ancienneté sans sinistre repart de ce retour.
 """
 
 from datetime import date, datetime, timedelta
@@ -42,6 +46,7 @@ INTERRUPTION_MAX = timedelta(days=365)
 ACTES_SANS_COUVERTURE = ("ANL", "ANP", "RES", "RET", "SUS")
 ACTES_FIN_COUVERTURE = ("ANL", "ANP", "RES")
 SINISTRE_REJETE = "rejet"
+ANNEES_RETOUR_MALUS = 2
 
 
 class ErreurBns(ValueError):
@@ -100,14 +105,18 @@ def _jour(valeur):
 
 
 def anciennete(cursor, id_client, date_effet, lignes=None):
-    """{"Annee", "Depuis", "DernierSinistre"} de la personne à la date d'effet (voir l'en-tête)."""
+    """{"Annee", "Depuis", "DernierSinistre", "Malus"} de la personne à la date d'effet (voir l'en-tête) ; Malus : BNS
+    négatif encore en cours, sinon None."""
     lignes = lignes or bareme()
     if not id_client:
-        return {"Annee": 1, "Depuis": None, "DernierSinistre": None}
+        return {"Annee": 1, "Depuis": None, "DernierSinistre": None, "Malus": None}
     cursor.execute(
         """SELECT ct.idcontrat, TRIM(COALESCE(ct.numeropolice, '')), TRIM(COALESCE(ct.numeropolicecompagnie, '')),
                   ct.dateeffet::date, ct.dateexpiration::date, COALESCE(a.codeavenant, ''),
                   (SELECT MAX(ca.bns) FROM stdcontratdetail cd
+                   JOIN stdcomplementcontratdetailauto ca ON ca.idcontratdetail = cd.idcontratdetail
+                   WHERE cd.idcontrat = ct.idcontrat),
+                  (SELECT MIN(ca.bns) FROM stdcontratdetail cd
                    JOIN stdcomplementcontratdetailauto ca ON ca.idcontratdetail = cd.idcontratdetail
                    WHERE cd.idcontrat = ct.idcontrat)
            FROM stdcontrat ct
@@ -118,24 +127,25 @@ def anciennete(cursor, id_client, date_effet, lignes=None):
     contrats = cursor.fetchall()
     # Dates de résiliation ou d'annulation de chaque police
     arrets = {}
-    for _, police, _, effet, _, acte, _ in contrats:
+    for _, police, _, effet, _, acte, _, _ in contrats:
         if acte in ACTES_FIN_COUVERTURE and police:
             arrets.setdefault(police, []).append(effet)
     periodes = []
-    for _, police, _, effet, expiration, acte, bns in contrats:
+    for _, police, _, effet, expiration, acte, bns, bns_min in contrats:
         if acte in ACTES_SANS_COUVERTURE:
             continue
         fin = _jour(expiration) or effet
         # Résiliée ou annulée pendant la période : couverte jusqu'à cette date
         fin = min([fin] + [d for d in arrets.get(police, []) if effet <= d <= fin])
-        periodes.append((effet, fin, bns))
+        # Malus (BNS négatif) : retenu pour la période, même si un autre véhicule a un bonus
+        periodes.append((effet, fin, bns_min if bns_min is not None and bns_min < 0 else bns))
     if not periodes:
-        return {"Annee": 1, "Depuis": None, "DernierSinistre": None}
+        return {"Annee": 1, "Depuis": None, "DernierSinistre": None, "Malus": None}
 
     # Couverture continue jusqu'à la date d'effet, en remontant depuis la période la plus récente
     periodes.sort(key=lambda p: p[1], reverse=True)
     if date_effet - periodes[0][1] > INTERRUPTION_MAX:
-        return {"Annee": 1, "Depuis": None, "DernierSinistre": None}
+        return {"Annee": 1, "Depuis": None, "DernierSinistre": None, "Malus": None}
     debut = periodes[0][0]
     chaine = [periodes[0]]
     for periode in periodes[1:]:
@@ -155,12 +165,47 @@ def anciennete(cursor, id_client, date_effet, lignes=None):
         )
         dernier_sinistre = cursor.fetchone()[0]
     depuis = max(debut, dernier_sinistre) if dernier_sinistre else debut
+    malus, retour = _malus(chaine, date_effet)
+    if malus is not None:
+        return {"Annee": 1, "Depuis": depuis, "DernierSinistre": dernier_sinistre, "Malus": malus}
+    if retour:
+        depuis = max(depuis, retour)
     annee = _annees_pleines(depuis, date_effet) + 1
     # Taux accordé sur un contrat de la couverture (depuis le dernier sinistre) : poursuivi d'année en année
     for effet, _, bns in chaine:
-        if effet >= depuis and bns:
+        if effet >= depuis and bns and bns > 0:
             annee = max(annee, annee_du_taux(bns, lignes) + _annees_pleines(effet, date_effet))
-    return {"Annee": annee, "Depuis": depuis, "DernierSinistre": dernier_sinistre}
+    return {"Annee": annee, "Depuis": depuis, "DernierSinistre": dernier_sinistre, "Malus": None}
+
+
+def _malus(chaine, date_effet):
+    """(malus en cours ou None, date du retour à 1 ou None) d'après les contrats les plus récents de la couverture."""
+    serie, en_cours = [], True
+    for periode in sorted(chaine, key=lambda p: p[0], reverse=True):
+        malus = periode[2] is not None and periode[2] < 0
+        if not malus and serie:
+            break
+        if not malus:
+            # Contrat plus récent sans malus : le dernier malus est terminé
+            en_cours = False
+            continue
+        serie.append(periode)
+    if not serie:
+        return None, None
+    serie.reverse()
+    # Début du malus : contrat où le coefficient a augmenté pour la dernière fois (nouveau sinistre)
+    debut, precedent = serie[0][0], serie[0][2]
+    for effet, _, bns in serie[1:]:
+        if bns < precedent:
+            debut = effet
+        precedent = bns
+    retour = int(_parametre("auto.malus.annees_retour", ANNEES_RETOUR_MALUS))
+    if en_cours and _annees_pleines(debut, date_effet) < retour:
+        return serie[-1][2], None
+    try:
+        return None, debut.replace(year=debut.year + retour)
+    except ValueError:  # 29 février
+        return None, debut.replace(year=debut.year + retour, day=28)
 
 
 def bns(cursor, id_client, date_effet):
@@ -169,11 +214,12 @@ def bns(cursor, id_client, date_effet):
     dernier = len(lignes)
     calcul = anciennete(cursor, id_client, date_effet, lignes)
     annee = calcul["Annee"]
-    au_choix = annee <= annees_au_choix()
+    au_choix = annee <= annees_au_choix() and calcul["Malus"] is None
     return {
+        "Malus": calcul["Malus"],
         "Annee": annee,
         "LibelleAnnee": libelle_annee(annee, dernier),
-        "Taux": taux_de_l_annee(annee, lignes),
+        "Taux": calcul["Malus"] if calcul["Malus"] is not None else taux_de_l_annee(annee, lignes),
         "AuChoix": au_choix,
         "Depuis": calcul["Depuis"],
         "DernierSinistre": calcul["DernierSinistre"],
@@ -191,6 +237,9 @@ def bns_a_appliquer(cursor, id_client, date_effet, bns_saisi):
     """Taux à enregistrer : celui du barème au-delà des années au choix ; sinon le taux choisi, qui doit être un taux du
     barème (ErreurBns)."""
     resultat = bns(cursor, id_client, date_effet)
+    # Malus en cours (moins de 2 années sans accident) : gardé
+    if resultat["Malus"] is not None:
+        return resultat["Malus"]
     if not resultat["AuChoix"]:
         return resultat["Taux"]
     saisi = Decimal(str(bns_saisi or 0))
@@ -229,4 +278,5 @@ def bns_client(request):
     return Response({
         "Annee": resultat["Annee"], "LibelleAnnee": resultat["LibelleAnnee"], "Taux": float(resultat["Taux"]),
         "AuChoix": resultat["AuChoix"], "Bareme": [{**l, "Taux": float(l["Taux"])} for l in resultat["Bareme"]],
+        "Malus": None if resultat["Malus"] is None else float(resultat["Malus"]),
     })

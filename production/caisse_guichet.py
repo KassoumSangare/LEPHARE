@@ -110,11 +110,16 @@ def _heure(moment):
 
 def quittances_a_encaisser(user):
     """Toutes les quittances à encaisser, avec ce qui a été réglé aujourd'hui sur chacune. Le nom de la caissière qui a réglé
-    n'est donné qu'avec le droit « Voir qui a encaissé » (encaissements.auteur) ; sinon « vous » ou « un autre utilisateur »."""
+    n'est donné qu'avec le droit « Voir qui a encaissé » (encaissements.auteur) ; sinon « vous » ou « un autre utilisateur ».
+    Ristournes : contrats dont une ristourne reste à rendre ou à imputer (production/ristournes.py, demande du 2026-12-17
+    « fait apparaître les contrats où il y a eu ristourne pour encaissement »), réglées depuis Caisse > Ristournes à régler."""
+    from .ristournes import ristournes_a_regler
+
     voir_auteur = a_le_droit(user, "encaissements.auteur")
     with connection.cursor() as cursor:
         lignes = _lignes(cursor, SQL_A_ENCAISSER, [RELIQUAT_NEGLIGEABLE])
         aujourdhui = {l["numeroquittance"]: l for l in _lignes(cursor, SQL_REGLE_AUJOURDHUI, [date_emission_du_jour()])}
+        ristournes = ristournes_a_regler(cursor)
     resultat = []
     for l in lignes:
         regle = aujourdhui.get(l["numeroquittance"])
@@ -135,7 +140,7 @@ def quittances_a_encaisser(user):
             par = regle["operateur"] if voir_auteur else ("vous" if regle["idutilisateur"] == user.id else "un autre utilisateur")
             ligne["RegleAujourdhui"] = {"Montant": _nombre(regle["montant"]), "Heure": _heure(regle["moment"]), "Par": par or ""}
         resultat.append(ligne)
-    return {"Quittances": resultat}
+    return {"Quittances": resultat, "Ristournes": ristournes}
 
 
 def cheques_du_client(id_client):

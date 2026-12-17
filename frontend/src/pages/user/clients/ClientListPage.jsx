@@ -14,6 +14,8 @@ import { exportToPdf, printFicheClient } from '../../../utils/exportUtils';
 import { useNavigate } from 'react-router-dom';
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { messageErreurClient, qualitesSelonPersonne, ribIncomplet } from '../../../utils/clientUtils';
+import { aLeDroit } from '../../../utils/droits';
+import { PiecesIdentiteClient, envoyerCartesEnAttente, lectureVersFiche } from './PiecesIdentiteClient';
 
 // Champs jamais modifiés depuis la fenêtre de modification : identifiants attribués et soldes
 const CHAMPS_CLIENT_NON_MODIFIABLES = ['Matricule', 'numero_assure', 'cle_unique', 'Solde', 'Avoir', 'CreeCie', 'IdCategorie', 'IdProfil'];
@@ -30,8 +32,12 @@ export const ClientListPage = () => {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingClient, setEditingClient] = useState(null);
   const [archivingClient, setArchivingClient] = useState(null);
-  const { success, error: toastError, info } = useToast();
+  const { success, error: toastError, warning, info } = useToast();
   const navigate = useNavigate();
+  // Carte d'identité choisie avant l'enregistrement de la fiche (exigée pour une personne physique, demande du 2026-12-17),
+  // envoyée dès la fiche créée ; lecture en cours : la création attend sa fin
+  const [cartesEnAttente, setCartesEnAttente] = useState([]);
+  const [lectureCarte, setLectureCarte] = useState(false);
 
   const handleConfirmArchive = async () => {
     if (!archivingClient) return;
@@ -390,6 +396,16 @@ export const ClientListPage = () => {
     const isEntreprise = formData.typeclient === 'Entreprise';
 
     // Les onglets s'ouvrent aussi directement : les contrôles du bouton « Suivant » sont refaits ici
+    if (!isEntreprise && lectureCarte) {
+      info('Lecture de la carte d’identité en cours : patientez quelques secondes.');
+      setModalTab('identite');
+      return;
+    }
+    if (!isEntreprise && !cartesEnAttente.length) {
+      toastError('Téléversez la carte d’identité du client.');
+      setModalTab('identite');
+      return;
+    }
     if (!formData.nom.trim()) {
       toastError(isEntreprise ? 'La raison sociale est requise.' : 'Le nom de famille est requis.');
       setModalTab('identite');
@@ -437,6 +453,13 @@ export const ClientListPage = () => {
       // Même code que la liste (aucun matricule n'est attribué à la création)
       const matricule = normalizeClient(savedClient).codeclient;
       success(`Client [${matricule}] ${newClientPayload.nomcomplet} a été créé avec succès.`);
+      // Carte d'identité jointe à la fiche créée ; un envoi refusé se reprend depuis l'écran de confirmation
+      const idClient = savedClient.IdClient || savedClient.id;
+      if (!isEntreprise && idClient && cartesEnAttente.length) {
+        const echecs = await envoyerCartesEnAttente(idClient, cartesEnAttente);
+        setCartesEnAttente([]);
+        if (echecs.length) warning(`Carte d’identité non enregistrée : ${echecs[0].erreur}. Ajoutez-la ci-dessous.`);
+      }
       // Fusionne les données saisies avec la réponse de l'API pour disposer de toutes les
       // informations sur la fiche imprimable (matricule, IdClient, etc.)
       setCreatedClient({ ...newClientPayload, ...savedClient, Matricule: matricule, codeclient: matricule });
@@ -454,11 +477,16 @@ export const ClientListPage = () => {
     setCreatedClient(null);
     setFormData(initialFormState);
     setModalTab('identite');
+    setCartesEnAttente([]);
   };
 
   // Navigation "Suivant" avec validation minimale de l'étape en cours
   const handleNextTab = () => {
     const isEntreprise = formData.typeclient === 'Entreprise';
+    if (modalTab === 'identite' && !isEntreprise && !cartesEnAttente.length && !lectureCarte) {
+      toastError('Téléversez la carte d’identité du client.');
+      return;
+    }
     if (modalTab === 'identite' && !formData.nom.trim()) {
       toastError(isEntreprise ? 'La raison sociale est requise.' : 'Le nom de famille est requis.');
       return;
@@ -702,7 +730,7 @@ export const ClientListPage = () => {
             <span>Imprimer la Liste</span>
           </button>
 
-          <button className="btn btn-primary" onClick={() => { setFormData(initialFormState); setModalTab('identite'); setCreatedClient(null); setIsModalOpen(true); }}>
+          <button className="btn btn-primary" onClick={() => { setFormData(initialFormState); setModalTab('identite'); setCreatedClient(null); setCartesEnAttente([]); setIsModalOpen(true); }}>
             <Plus size={16} />
             <span>Nouveau Client</span>
           </button>
@@ -737,6 +765,12 @@ export const ClientListPage = () => {
                 Vous pouvez imprimer sa fiche client dès maintenant ou plus tard depuis la liste.
               </p>
             </div>
+            {createdClient.typeclient !== 'Entreprise' && (createdClient.IdClient || createdClient.id) && (
+              <div style={{ width: '100%', maxWidth: 560, textAlign: 'left' }}>
+                <PiecesIdentiteClient idClient={createdClient.IdClient || createdClient.id}
+                  peutAjouter={aLeDroit('clients.update') || aLeDroit('clients.create')} />
+              </div>
+            )}
             <div style={{ display: 'flex', gap: '0.75rem', marginTop: '0.5rem' }}>
               <button type="button" className="btn btn-secondary" onClick={closeCreateModal}>
                 Fermer
@@ -803,6 +837,18 @@ export const ClientListPage = () => {
                   </label>
                 </div>
               </div>
+
+              {formData.typeclient === 'Particulier' && (
+                <PiecesIdentiteClient
+                  enAttente={cartesEnAttente}
+                  setEnAttente={setCartesEnAttente}
+                  peutAjouter
+                  obligatoire
+                  onOccupe={setLectureCarte}
+                  onLecture={(lecture) => lectureVersFiche({ lecture, fiche: formData, setFiche: setFormData,
+                    qualites: refData.qualites, professions: refData.professions, nouveau: true })}
+                />
+              )}
 
               <div style={{ display: 'grid', gridTemplateColumns: formData.typeclient === 'Entreprise' ? '1fr 2fr' : '1fr 2fr 2fr', gap: '0.75rem' }}>
                 <div className="form-group">

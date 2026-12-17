@@ -1397,9 +1397,23 @@ def save_quotation(input_data, user_id=None):
                 mode_tarif = mode_incorporation(cursor, IdDevis)
                 if mode_tarif:
                     controler_vehicule_incorpore(cursor, IdDevis, Matricule)
-        # BNS selon l'ancienneté sans sinistre de l'assuré : taux du barème imposé au-delà des années au choix, sinon
-        # un taux du barème (production/bns_auto.py)
+        # NSIA : réduction socioprofessionnelle combinée à la réduction commerciale, malus ou bonus de flotte déclaré
+        # (manuel tarifaire v4, production/bonus_malus_auto.py)
+        reductions_nsia = None
         if IdProduit == 1:
+            from .bonus_malus_auto import taux_a_appliquer
+
+            with connection.cursor() as cursor:
+                reductions_nsia = taux_a_appliquer(
+                    cursor, input_data, IdCompagnie, IdTarif, IdAssure or IdClient, DateEffet, Flotte, TauxReduction,
+                )
+            if reductions_nsia:
+                TauxReduction = reductions_nsia["TauxReduction"]
+        # BNS selon l'ancienneté sans sinistre de l'assuré : taux du barème imposé au-delà des années au choix, sinon
+        # un taux du barème (production/bns_auto.py) ; malus ou bonus de flotte déclaré : son taux
+        if IdProduit == 1 and reductions_nsia and reductions_nsia["Bns"] is not None:
+            Bns = reductions_nsia["Bns"]
+        elif IdProduit == 1:
             from .bns_auto import bns_a_appliquer
 
             with connection.cursor() as cursor:
@@ -1476,6 +1490,12 @@ def save_quotation(input_data, user_id=None):
                 from .reduction_flotte import marquer_bareme
 
                 marquer_bareme(cursor, row[0], row[1])
+            # Détail de la réduction socioprofessionnelle et du bonus-malus, pour le rechargement de l'écran
+            if IdProduit == 1 and row and row[1]:
+                from .bonus_malus_auto import disponible as reductions_disponibles, noter as noter_reductions
+
+                if reductions_disponibles(cursor):
+                    noter_reductions(cursor, row[0], row[1], reductions_nsia, Bns)
             if not IdDevis:
                 signer_devis(row[0], user_id)
             sql_output = QuotationInsertionResult(

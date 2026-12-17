@@ -803,6 +803,9 @@ export const formatAutoQuoteForApi = (raw) => {
     // (Date.now()) faisait répondre « Devis inexistant » et bloquait toute création
     IdDevis: Number(premier(details.idDevis, raw.iddevis) || 0),
     IdDevisDetail: Number(details.idDevisDetail || 0),
+    // NSIA : réduction commerciale saisie, statut socioprofessionnel du conducteur, sinistres de l'année écoulée
+    // (production/bonus_malus_auto.py)
+    ...(details.reductionsNsia || {}),
   };
 };
 
@@ -888,6 +891,8 @@ export const quoteApi = {
   calculerPrimeGarantieAuto: async (payload, idSousGarantie) => (
     await apiClient.post('/auto/prime-garantie/', { ...payload, IdSousGarantie: Number(idSousGarantie) })
   ).data,
+  // GET /api/auto/reductions/<iddevis>/ : réduction socioprofessionnelle et sinistres déclarés des véhicules (NSIA)
+  reductionsAuto: async (iddevis) => (await apiClient.get(`/auto/reductions/${iddevis}/`)).data,
   // GET /api/auto/bns/ : BNS de l'assuré selon son ancienneté sans sinistre à la date d'effet
   // { Annee, LibelleAnnee, Taux, AuChoix, Bareme: [{ Annee, Taux, Libelle }] }
   bnsAuto: async ({ client, assure, dateEffet }) => (
@@ -1893,6 +1898,22 @@ export const piecesJointesApi = {
     formulaire.append('fichier', fichier);
     return (await apiClient.post(`/${type}/${id}/attacher_piece_jointe/`, formulaire, { headers: { 'Content-Type': 'multipart/form-data' } })).data;
   },
+};
+
+// Carte d'identité du client (production/documents_client.py) : lue à la création pour remplir la fiche, visible ensuite dans la
+// fiche ; recto et verso en fichiers séparés
+export const piecesIdentiteApi = {
+  lister: async (idClient) => (await apiClient.get(`/clients/${idClient}/pieces-identite/`)).data,
+  ajouter: async (idClient, fichier, donnees = {}) => {
+    const formulaire = new FormData();
+    formulaire.append('type', 'CARTE_IDENTITE');
+    formulaire.append('fichier', fichier, fichier.name);
+    formulaire.append('donnees', JSON.stringify(donnees || {}));
+    return (await apiClient.post(`/clients/${idClient}/pieces-identite/`, formulaire, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 })).data;
+  },
+  fichier: async (id) => (await apiClient.get(`/clients/pieces-identite/${id}/fichier/`, { responseType: 'blob', timeout: 120000 })).data,
+  telecharger: async (id, nom) => enregistrerFichier(await piecesIdentiteApi.fichier(id), nom),
+  retirer: async (id) => (await apiClient.delete(`/clients/pieces-identite/${id}/`)).data,
 };
 
 // Pièces du véhicule Automobile (production/documents_auto.py) : carte grise, visite technique, preuve de paiement.

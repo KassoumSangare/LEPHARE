@@ -8,6 +8,8 @@ import { ArrowLeft, User, Phone, Building, Shield, FileText, CreditCard, Printer
 import { formatDate } from '../../../utils/dateUtils';
 import { CourrierRenouvellementModal } from './CourrierRenouvellementModal';
 import { ReleveCompteClientModal } from './ReleveCompteClientModal';
+import { PiecesIdentiteClient } from './PiecesIdentiteClient';
+import { aLeDroit } from '../../../utils/droits';
 
 // Lignes affichées d'emblée par tableau : un gros compte (plus de 1 000 émissions de contrats)
 // reste fluide, le reste s'affiche à la demande
@@ -224,6 +226,13 @@ export const ClientDetailPage = () => {
           <Champ libelle="Exonéré d'accessoires" valeur={c.exonere_accessoires ? 'Oui' : 'Non'} />
         </Carte>
       </div>
+
+      {/* Carte d'identité téléversée (demande du 2026-12-17 : visible après enregistrement) */}
+      {!entreprise && (
+        <div className="glass-panel" style={{ padding: '1.25rem 1.5rem' }}>
+          <PiecesIdentiteClient idClient={c.id} peutAjouter={aLeDroit('clients.update')} />
+        </div>
+      )}
 
       {/* Contrats : une ligne par émission (affaire nouvelle, renouvellement, avenant) */}
       <div className="glass-panel" style={{ padding: '1.5rem' }}>
