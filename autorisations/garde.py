@@ -192,6 +192,24 @@ def _avenant_police(request, view):
     return "contrats.cancel" if type_avenant == "RES" else "contrats.avenant"
 
 
+# Réglages de l'administration (lephare_parametre, PATCH parametrage/parametres/<clé>/) : droit du domaine du réglage d'après le début de
+# sa clé (demande du 2026-12-17 : « fais les manipulations côté admin avec les droits ») ; tout autre réglage : paramétrage général
+DROITS_REGLAGES = (("rafas.", "rafas.manage"), ("consommations.", "consommations.fraude"))
+
+
+def droit_reglage(cle):
+    cle = str(cle or "")
+    return next((droit for prefixe, droit in DROITS_REGLAGES if cle.startswith(prefixe)), "parametrage.update")
+
+
+def _reglage(request, view):
+    cle = _valeur(request, view, ("cle",))
+    if not cle:
+        trouve = re.search(r"parametrage/parametres/([^/]+)/?$", getattr(request, "path", "") or "")
+        cle = trouve and unquote(trouve.group(1))
+    return droit_reglage(cle)
+
+
 def _correction_encaissement(request, view):
     """Correction d'un encaissement : droit des responsables s'il est accordé, sinon celui de la caisse (l'auteur corrige sa saisie
     du jour ; production/corrections_encaissement.droits le vérifie)."""
@@ -300,6 +318,8 @@ REGLES = [
       instantane=instantane_devis),
     # ---- suppression définitive, par habilitation (production/suppression.py) : préparation sans écriture, puis suppression
     R("GET", r"devis/\d+/suppression/?$", "devis.delete"),
+    # Doublons possibles avant qu'un devis devienne contrat (production/doublons_contrat.py) : lecture, signalement informatif
+    R("GET", r"devis/\d+/doublons-contrat/?$", "devis.view"),
     R("DELETE", r"devis/(?P<iddevis>\d+)/suppression/?$", "devis.delete", objet="devis", cles=("iddevis",),
       instantane=instantane_devis),
     R("GET", r"contrat/\d+/suppression/?$", "contrats.delete"),
@@ -518,6 +538,8 @@ REGLES = [
       action="corrections.cheque_solde"),
     R("POST", r"corrections/contrats/(?P<id_contrat>\d+)/realignement/?$", _correction("contrats.admin_update"), objet="contrat",
       cles=("id_contrat",), action="corrections.contrat_realignement"),
+    R("POST", r"corrections/ayants-droit-nan/?$", _correction("contrats.admin_update"), objet="client", cles=("IdClient",),
+      action="corrections.ayants_droit_nan"),
     # Correction d'un contrat par un fichier réimporté : état, ouverture (devis rouvert), abandon ; bandeau des écrans de branche
     R("GET", r"corrections/contrats/\d+/fichier/?$", _correction("contrats.admin_update")),
     R("POST,DELETE", r"corrections/contrats/(?P<id_contrat>\d+)/fichier/?$", _correction("contrats.admin_update"), objet="contrat",
@@ -627,6 +649,7 @@ REGLES = [
                                r"collegesante|zonevoyage|zonecouverturesante|zonecouvertureoffre|typereduction|typecontratsante|"
                                r"risque|filialesante|delaiavisecheance)(/|$)", "tarifs.update", objet="bareme", cles=("pk",)),
     # ---- paramétrage
+    R("POST,PUT,PATCH,DELETE", r"parametrage/parametres/[^/]+/?$", _reglage, objet="parametre", cles=("cle",)),
     R("POST,PUT,PATCH,DELETE", r"(parametrage/|conventions)", "parametrage.update", objet="parametre",
       cles=("pk", "cle", "id_compagnie", "id_produit")),
     R("POST,PUT,PATCH,DELETE", r"(menu|menuparent|utilisateur|groupeutilisateur|numero|parametresite|intermediaire|"

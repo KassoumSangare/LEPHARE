@@ -5,7 +5,7 @@ import { Modal } from '../../../components/common/Modal';
 import { SqueletteTableau } from '../../../components/common/Squelette';
 import { FiltreTypeContrat, libellesTypeContrat, parametreFlotte } from '../../../components/common/FiltreTypeContrat';
 import { moduleActif, TITRE_MODULE_INACTIF } from '../../../utils/modulesActifs';
-import { ongletDuProduit } from '../../../utils/parametrage';
+import { ongletDuProduit, parametre } from '../../../utils/parametrage';
 import { pucesBranches } from '../../../components/common/BranchesDevis';
 import { contractApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
@@ -29,10 +29,15 @@ import {
    fiche d'un contrat sur la même sélection.
    ========================================================================= */
 
-// Statuts calculés par le serveur ; « tous » = contrats non annulés
+// Statuts calculés par le serveur ; « tous » = contrats non annulés. Fenêtre « à renouveler » : réglage alertes.cockpit_echeance_jours
+// (Le cabinet & règles de gestion), le même que le serveur
+const joursARenouveler = () => parametre('alertes.cockpit_echeance_jours', 30);
 const STATUTS = {
-  en_cours: { libelle: 'En cours', badge: 'emerald', aide: 'Échéance dans plus de 30 jours' },
-  a_renouveler: { libelle: 'À renouveler', badge: 'amber', aide: 'Échéance dans les 30 prochains jours, sans renouvellement enregistré (ni Voyage non annuel ni Transport)' },
+  en_cours: { libelle: 'En cours', badge: 'emerald', get aide() { return `Échéance dans plus de ${joursARenouveler()} jours`; } },
+  a_renouveler: {
+    libelle: 'À renouveler', badge: 'amber',
+    get aide() { return `Échéance dans les ${joursARenouveler()} prochains jours, sans renouvellement enregistré (ni Voyage non annuel ni Transport)`; },
+  },
   echu: { libelle: 'Échu', badge: 'slate', aide: 'Échéance passée, sans renouvellement enregistré sur la police' },
   renouvele: { libelle: 'Renouvelé', badge: 'blue', aide: 'Un renouvellement plus récent existe sur la même police' },
   resilie: { libelle: 'Résilié', badge: 'rose', aide: 'Avenant de résiliation' },

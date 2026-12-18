@@ -17,7 +17,7 @@ import datetime as dt
 from collections import Counter, defaultdict
 
 from .rafas_lecture import categorie_depuis_college, libelle_mois, nom_police, normaliser, zone_depuis_college
-from .rafas_modeles import ALERTE_BONS, ALERTE_PHARMACIE
+from .rafas_modeles import SEUIL_FAMILLE, alerte_bons, alerte_pharmacie
 
 STATUTS = {"A": "Assuré", "C": "Conjoint(e)", "E": "Enfant"}
 ORDRE_STATUTS = ["Assuré", "Conjoint(e)", "Enfant", "Autre"]
@@ -30,7 +30,6 @@ TRANCHES_LARGES = [(0, 7, "Âge pédiatrique, 0-7 ans"), (8, 11, "Enfants, 8-11 
                    (26, 40, "Adultes, 26-40 ans"), (41, 55, "Adultes, 41-55 ans"), (56, 200, "56 ans et plus")]
 TOP = 20
 LIGNES_MAX = 300
-SEUIL_FAMILLE = 400000
 SEUIL_RATIO_MEDECIN, ACTES_MIN_MEDECIN = 3, 50
 SEUIL_ACTES_JOUR = 10
 ECART_REPETITION, ECART_HOSPITALISATION = 15, 30
@@ -715,10 +714,11 @@ def controles(ctx, convention, effectif, prestations, tous_beneficiaires, presta
         if famille_prestation(p) == "PHARMACIE":
             pharmacie[p["matricule"]] += p["rembourse"]
         noms.setdefault(p["matricule"], p.get("patient") or "")
-    lignes = [[str(m), noms[m], len(bons[m]), pharmacie[m]] for m in noms if len(bons[m]) >= ALERTE_BONS or pharmacie[m] >= ALERTE_PHARMACIE]
+    quota_bons, quota_pharmacie = alerte_bons(), alerte_pharmacie()
+    lignes = [[str(m), noms[m], len(bons[m]), pharmacie[m]] for m in noms if len(bons[m]) >= quota_bons or pharmacie[m] >= quota_pharmacie]
     lignes.sort(key=lambda l: -l[3])
     resultat.append(_controle("C17", "Quota d'alerte automatique", "info",
-                              f"Bénéficiaires ayant atteint le {ALERTE_BONS}e bon de prise en charge ou {ALERTE_PHARMACIE:,} F de frais pharmaceutiques sur l'exercice.".replace(",", " "),
+                              f"Bénéficiaires ayant atteint le {quota_bons}e bon de prise en charge ou {quota_pharmacie:,} F de frais pharmaceutiques sur l'exercice.".replace(",", " "),
                               "Suivre ces dossiers avec le médecin-conseil du gestionnaire.",
                               ["Matricule", "Patient", "Bons de prise en charge", "Pharmacie remboursée"], lignes))
 

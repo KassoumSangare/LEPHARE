@@ -5,6 +5,7 @@ Le moteur a été vérifié sur les fichiers réels contre l'étude « RAPPORT C
 import datetime as dt
 import io
 from decimal import Decimal as D
+from unittest import mock
 
 from django.test import SimpleTestCase
 from openpyxl import Workbook
@@ -17,6 +18,18 @@ from .rafas_analyse import Contexte, analyser, repartition_personnes, tranche
 from .rafas_lecture import (ErreurRafas, categorie_depuis_college, categorie_lue, lire_classeur, mois_cloture, proposer_college, repartir_sinistres,
                             situation_depuis_nom, zone_depuis_college)
 from .rafas_modeles import cotisation_convention
+
+
+# Réglages de l'administration (lephare_parametre, demande du 2026-12-17) : valeurs d'origine du code, sans base de données
+_REGLAGES = mock.patch("configuration_api.parametrage.valeur_parametre", side_effect=lambda cle, defaut=None: defaut)
+
+
+def setUpModule():
+    _REGLAGES.start()
+
+
+def tearDownModule():
+    _REGLAGES.stop()
 
 ENTETE_SINISTRES = ["DateCloture", "Numero", "CodGar", "Garant", "Souscripteur", "idPolice", "Police", "codeCollege", "College", "MatriculeP", "Patient",
                     "Statut", "dateNaissance", "sexe", "MatriculeA", "Assure", "localitecentreExecutant", "centreExecutant", "LocalitecentrePrescripteur",

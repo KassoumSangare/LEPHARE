@@ -14,7 +14,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from autorisations.rbac import a_le_droit
-from configuration_api.parametrage import valeur_parametre
+from configuration_api.parametrage import entier_parametre, valeur_parametre
 
 from . import views_finance
 from .views_cockpit import (DEVIS_ENREGISTRE, DEVIS_NON_CONFIRME, QUESTIONNAIRE_TRAITE, _franc, _iso, _lignes, _meme_jour,
@@ -22,7 +22,8 @@ from .views_cockpit import (DEVIS_ENREGISTRE, DEVIS_NON_CONFIRME, QUESTIONNAIRE_
 from .views_reprise import AUTHENTIFICATION
 
 DROIT = "crm.view"
-# Renouvellements : polices à échoir dans les … jours, ou échues depuis … jours au plus sans renouvellement
+# Renouvellements : polices à échoir dans les … jours, ou échues depuis … jours au plus sans renouvellement ; valeurs d'origine des
+# réglages alertes.crm_echeance_jours et alertes.crm_echues_jours (Le cabinet & règles de gestion)
 RENOUVELLEMENT_JOURS = 60
 ECHUES_DEPUIS_JOURS = 30
 LIGNES_MAX = 100
@@ -139,9 +140,11 @@ def _a_relancer(cursor, jour):
 
 
 def _renouvellements(cursor, jour):
-    lignes = echeances_polices(cursor, jour - timedelta(days=ECHUES_DEPUIS_JOURS), jour + timedelta(days=RENOUVELLEMENT_JOURS))
+    a_echoir = entier_parametre("alertes.crm_echeance_jours", RENOUVELLEMENT_JOURS)
+    echues = entier_parametre("alertes.crm_echues_jours", ECHUES_DEPUIS_JOURS)
+    lignes = echeances_polices(cursor, jour - timedelta(days=echues), jour + timedelta(days=a_echoir))
     return {
-        "AEchoirJours": RENOUVELLEMENT_JOURS, "EchuesDepuisJours": ECHUES_DEPUIS_JOURS,
+        "AEchoirJours": a_echoir, "EchuesDepuisJours": echues,
         "AEchoir": sum(1 for e in lignes if e["dateexpiration"] >= jour),
         "Echues": sum(1 for e in lignes if e["dateexpiration"] < jour),
         "AvecDevis": sum(1 for e in lignes if e["devis_en_cours"]),

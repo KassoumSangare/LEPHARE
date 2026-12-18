@@ -23,6 +23,7 @@ const ONGLETS = [
 const GROUPES_REGLES = [
   { id: 'devis', titre: 'Devis', description: 'Registre des devis et propositions.' },
   { id: 'finance', titre: 'Encaissements et reversements', description: 'Suivi des primes encaissées et reversées aux compagnies.' },
+  { id: 'alertes', titre: 'Alertes et délais de suivi', description: 'Échéances du cockpit et du suivi commercial, retards du tableau de bord et des commissions, courrier de renouvellement.' },
   { id: 'montants', titre: 'Arrondi des montants', description: 'Arrondi des primes TTC des devis, contrats et quittances : 0, montants exacts. Un produit peut en être exclu dans « Produits ».' },
 ];
 

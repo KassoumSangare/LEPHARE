@@ -2041,6 +2041,10 @@ export const contractApi = {
     const devisId = typeof data === 'object' ? (data.IdDevis || data.iddevis || data.id) : data;
     return apiClient.post('/confirmationdevis', { IdDevis: Number(devisId) });
   },
+  // GET /api/devis/:id/doublons-contrat/ : contrats du même client, de la même branche, aux mêmes dates (production/doublons_contrat.py)
+  doublonsAvantContrat: async (idDevis) => (
+    await apiClient.get(`/devis/${Number(idDevis)}/doublons-contrat/`, { sansSignalement: true })
+  ).data,
   // GET /api/listecontratclient/?idclient=:clientId
   getContractsByClient: async (clientId) => {
     const res = await apiClient.get(`/listecontratclient/?idclient=${clientId}`);
@@ -2841,6 +2845,8 @@ export const correctionsApi = {
   fusionnerClients: async (garder, fusionner, motif) => (await apiClient.post('/corrections/clients/fusion/', { garder, fusionner, motif }, avecMotif(motif))).data,
   recalculerSoldeCheque: async (id, motif) => (await apiClient.post(`/corrections/cheques/${id}/solde/`, { motif }, avecMotif(motif))).data,
   realignerContrat: async (id, motif) => (await apiClient.post(`/corrections/contrats/${id}/realignement/`, { motif }, avecMotif(motif))).data,
+  // Ayants droit IA « NAN » d'anciens imports : ceux d'un client, ou tous sans idClient
+  retirerAyantsDroitNan: async (idClient, motif) => (await apiClient.post('/corrections/ayants-droit-nan/', { IdClient: idClient || null, motif }, avecMotif(motif))).data,
   // Correction d'un contrat par un fichier réimporté : état, ouverture (devis rouvert dans l'écran de sa branche), abandon ;
   // la confirmation habituelle du devis refait le contrat (même police, même quittance)
   correctionFichier: async (id) => (await apiClient.get(`/corrections/contrats/${id}/fichier/`)).data,

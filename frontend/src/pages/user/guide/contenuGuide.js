@@ -290,6 +290,7 @@ export const PARTIES_GUIDE = [
         etapes: [
           'Vérifiez le client, les dates, les garanties et la prime.',
           '« Confirmer » sur la ligne, puis « Confirmer & Émettre Police ».',
+          'Doublon possible signalé (même client, même branche, mêmes dates) : comparez, puis « Enregistrer quand même » ou « Revenir au devis ».',
           'La police et sa quittance sont créées : le contrat passe dans « Contrats ».',
         ],
         retenir: 'Un devis expiré garde ses dates : changez-les avant de confirmer pour une nouvelle période.',
@@ -1417,9 +1418,22 @@ export const PARTIES_GUIDE = [
         lien: '/admin/settings/cabinet',
         etapes: [
           '« Identité du cabinet » et « Documents imprimés » : coordonnées, logos, mentions.',
-          '« Règles de gestion » : délais, arrondi des montants.',
+          '« Règles de gestion » : délais, alertes et délais de suivi, arrondi des montants.',
           'Les textes des courriers se règlent dans « Courriers de renouvellement ».',
         ],
+      },
+      {
+        cle: 'admin-reglages-sante',
+        titre: 'Régler le RAFAS et les contrôles santé',
+        droit: ['rafas.manage', 'consommations.fraude'],
+        ecran: 'Réglages RAFAS et consommations santé',
+        lien: '/admin/settings/sante-suivi',
+        etapes: [
+          '« RAFAS » : seuil et appel de fonds, honoraires, collèges, conditions d\'une nouvelle convention, alertes.',
+          '« Consommations santé » : seuils des contrôles.',
+          'Modifiez la valeur, puis « Enregistrer » ; « Rétablir » remet la valeur d\'origine.',
+        ],
+        retenir: 'Les conventions et exercices déjà enregistrés gardent leurs valeurs.',
       },
       {
         cle: 'admin-tarifs',

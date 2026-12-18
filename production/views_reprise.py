@@ -188,7 +188,7 @@ def reprises(request):
                                                  ORDER BY d.iddevis DESC LIMIT 1) AS devis_renouvellement
                                          {base(conditions)}
                                          ORDER BY r.id DESC LIMIT {taille} OFFSET %s""",
-                             [ContratViewSet.DELAI_RENOUVELLEMENT_JOURS] + params + [(page - 1) * taille])
+                             [ContratViewSet.delai_renouvellement()] + params + [(page - 1) * taille])
         par_branche = {str(i): n for i, n in _lignes_sql_brut(cursor, f"""
             SELECT c.idproduit, COUNT(*) FROM lephare_reprise r
             JOIN stdcontrat c ON c.idcontrat = r.idcontrat JOIN stdquittance q ON q.idquittance = r.idquittance

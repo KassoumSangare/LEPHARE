@@ -1,6 +1,6 @@
 /* =========================================================================
    BOÎTES DE DIALOGUE DE LE PHARE (remplacent window.confirm / window.prompt)
-   - confirmer({ titre, message, consequences, confirmer, annuler, ton }) → Promise<boolean>
+   - confirmer({ titre, message, consequences, liste, confirmer, annuler, ton }) → Promise<boolean>
    - saisirTexte({ titre, message, consequences, placeholder, minimum, maximum, confirmer, annuler, ton })
      → Promise<string | null> (null si l'utilisateur annule)
    ton : 'info' (par défaut), 'attention' ou 'danger' (action irréversible : le focus va sur « Annuler »,
@@ -60,6 +60,28 @@ const ouvrir = (config) => new Promise((resolve) => {
     consequences.className = 'dialogue-consequences';
     consequences.textContent = config.consequences;
     boite.append(consequences);
+  }
+
+  // liste : [{ titre, lignes: [texte], fortes: [texte] }] (doublons signalés, éléments concernés), en texte seul
+  if (Array.isArray(config.liste) && config.liste.length) {
+    const liste = document.createElement('ul');
+    liste.className = 'dialogue-liste';
+    config.liste.forEach((element) => {
+      const ligne = document.createElement('li');
+      const intitule = document.createElement('strong');
+      intitule.textContent = element.titre || '';
+      ligne.append(intitule);
+      [...(element.lignes || []).map((t) => [t, '']), ...(element.fortes || []).map((t) => [t, 'fort'])]
+        .filter(([texte]) => texte)
+        .forEach(([texte, classe]) => {
+          const detail = document.createElement('span');
+          if (classe) detail.className = classe;
+          detail.textContent = texte;
+          ligne.append(detail);
+        });
+      liste.append(ligne);
+    });
+    boite.append(liste);
   }
 
   let zone = null;

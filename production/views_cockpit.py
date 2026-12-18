@@ -16,7 +16,7 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from autorisations.rbac import a_le_droit
-from configuration_api.parametrage import valeur_parametre
+from configuration_api.parametrage import entier_parametre, valeur_parametre
 
 from . import chiffre_affaires, views_finance
 from .blocs_tableaux import blocs_cockpit, chiffre_affaires_selon_blocs
@@ -28,7 +28,8 @@ logger = logging.getLogger(__name__)
 # Fonds RAFAS en alerte pour la cloche : recalculés au plus toutes les 2 minutes (la cloche se relit à chaque changement d'écran)
 _RAFAS_CLOCHE = {"instant": None, "valeur": []}
 
-# Échéances suivies : contrats échus depuis moins de … jours (non renouvelés) et à échoir d'ici …
+# Échéances suivies : contrats échus depuis moins de … jours (non renouvelés) et à échoir d'ici … ; valeurs d'origine des réglages
+# alertes.cockpit_echus_jours et alertes.cockpit_echeance_jours (Le cabinet & règles de gestion)
 ECHUS_DEPUIS_JOURS = 30
 ECHEANCE_JOURS = 30
 LIGNES_LISTE = 8
@@ -163,9 +164,16 @@ def _polices_en_vigueur(cursor, jour):
     """, [jour])["n"]
 
 
+def delais_echeances():
+    """(échues depuis, à échoir dans) en jours : réglages de l'administration, sinon 30 et 30."""
+    return (entier_parametre("alertes.cockpit_echus_jours", ECHUS_DEPUIS_JOURS),
+            entier_parametre("alertes.cockpit_echeance_jours", ECHEANCE_JOURS))
+
+
 def _echeances_suivies(cursor, jour):
-    """Polices échues depuis moins de ECHUS_DEPUIS_JOURS jours ou à échoir dans les ECHEANCE_JOURS jours."""
-    return echeances_polices(cursor, jour - timedelta(days=ECHUS_DEPUIS_JOURS), jour + timedelta(days=ECHEANCE_JOURS))
+    """Polices échues depuis moins de « échues depuis » jours ou à échoir dans les « à échoir dans » jours (delais_echeances)."""
+    echus, echeance = delais_echeances()
+    return echeances_polices(cursor, jour - timedelta(days=echus), jour + timedelta(days=echeance))
 
 
 def _compte_echeances(echeances, jour):
@@ -359,7 +367,9 @@ def cockpit(request):
     blocs = blocs_cockpit(utilisateur)
     voit = blocs.__contains__
     avec_ca = voit("commissions_listes")
-    resultat = {"Jour": jour.isoformat(), "Exercice": jour.year, "Blocs": sorted(blocs)}
+    echus, echeance = delais_echeances()
+    resultat = {"Jour": jour.isoformat(), "Exercice": jour.year, "Blocs": sorted(blocs),
+                "DelaisEcheances": {"EchusDepuisJours": echus, "EcheanceJours": echeance}}
     # Calculs partagés par plusieurs blocs : faits une seule fois
     memoire = {}
 

@@ -114,14 +114,17 @@ export const UserDashboard = () => {
 
   // Bloc « À traiter » : seulement les points qui comptent au moins un élément ; chacun exige le droit de consulter son module
   const t = aTraiterRecu || {};
+  // Fenêtres des échéances suivies : réglages de l'administration renvoyés par le serveur (30 et 30 jours à l'origine)
+  const echusJours = d.DelaisEcheances?.EchusDepuisJours ?? 30;
+  const echeanceJours = d.DelaisEcheances?.EcheanceJours ?? 30;
   const aTraiter = [
     peut('contrats.view') && t.Polices?.Echues > 0 && {
       icone: CalendarX, ton: 'critique', vers: '/user/contracts?statut=echu',
-      libelle: `${pluriel(t.Polices.Echues, 'police échue', 'polices échues')} depuis moins de 30 jours, sans renouvellement`,
+      libelle: `${pluriel(t.Polices.Echues, 'police échue', 'polices échues')} depuis moins de ${echusJours} jours, sans renouvellement`,
     },
     peut('contrats.view') && t.Polices?.AEchoir > 0 && {
       icone: CalendarClock, ton: 'attention', vers: '/user/contracts?statut=a_renouveler',
-      libelle: `${pluriel(t.Polices.AEchoir, 'police arrive', 'polices arrivent')} à échéance dans les 30 jours`,
+      libelle: `${pluriel(t.Polices.AEchoir, 'police arrive', 'polices arrivent')} à échéance dans les ${echeanceJours} jours`,
     },
     peut('devis.view') && t.Devis?.Expires > 0 && {
       icone: FileText, ton: 'attention', vers: '/user/quotes?onglet=EXPIRED',
@@ -347,8 +350,8 @@ export const UserDashboard = () => {
                   vers={peut('contrats.view') ? '/user/contracts?statut=en_cours' : undefined}
                   aide="Polices dont la période d'affaire nouvelle ou de renouvellement couvre aujourd'hui, résiliations exclues"
                   lignes={[
-                    <Detail libelle="Échéances dans les 30 jours" valeur={nombre(polices.AEchoir)} />,
-                    <Detail libelle="Échues depuis moins de 30 jours" valeur={nombre(polices.Echues)} />,
+                    <Detail libelle={`Échéances dans les ${echeanceJours} jours`} valeur={nombre(polices.AEchoir)} />,
+                    <Detail libelle={`Échues depuis moins de ${echusJours} jours`} valeur={nombre(polices.Echues)} />,
                     polices.ChiffreAffaires > 0 && <Detail libelle="Commissions en jeu" valeur={francs(polices.ChiffreAffaires)} />,
                   ]}
                 />
@@ -531,7 +534,7 @@ export const UserDashboard = () => {
             <Section
               icone={CalendarClock}
               titre="Échéances à suivre"
-              sousTitre="Polices échues depuis moins de 30 jours ou à échoir dans les 30 jours, sans renouvellement enregistré"
+              sousTitre={`Polices échues depuis moins de ${echusJours} jours ou à échoir dans les ${echeanceJours} jours, sans renouvellement enregistré`}
               action={peut('contrats.view') && <BoutonVoir libelle="Toutes les échéances" vers="/user/contracts?statut=a_renouveler" />}
             >
               {d.Echeances.Lignes.length === 0

@@ -178,6 +178,25 @@ def _contrats_periode(cursor):
                           "IdContrat": l["idcontrat"]} for l in lignes[:MAX_LIGNES]]
 
 
+# Ayant droit IA lu « NAN » : cellule Excel vide d'un ancien import (corrigé le 2026-12-15, import_assures.nettoyer_chaine), sans prénom ni
+# part ; ce n'est pas un bénéficiaire désigné et il se retire sans rien perdre
+SQL_AYANT_DROIT_NAN = ("UPPER(TRIM(COALESCE(a.nomayantdroit, ''))) = 'NAN' AND UPPER(TRIM(COALESCE(a.prenomsayantdroit, ''))) IN ('', 'NAN') "
+                       "AND COALESCE(a.part, 0) = 0")
+
+
+def _ayants_droit_nan(cursor):
+    lignes = _lignes(cursor, f"""
+        SELECT a.idassure, COUNT(*) AS n, TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')) AS assure
+        FROM stdayantdroitia a LEFT JOIN stdclient cl ON cl.idclient = a.idassure
+        WHERE {SQL_AYANT_DROIT_NAN}
+        GROUP BY a.idassure, cl.nom, cl.prenoms ORDER BY 3, 1""")
+    return sum(l["n"] for l in lignes), [{
+        "Libelle": l["assure"] or f"Client n° {l['idassure']}",
+        "Detail": "Ayant droit « NAN »" + (f" ({l['n']} fois)" if l["n"] > 1 else "") + ", sans prénom ni part : cellule vide d'un ancien import",
+        "IdClient": l["idassure"],
+    } for l in lignes[:MAX_LIGNES]]
+
+
 # Code, domaine, titre, explication courte, droit pour voir, droit pour corriger, détection
 DETECTIONS = [
     ("clients_doublons", "Clients", "Fiches clients en double", "Même nom et même téléphone, date de naissance ou pièce d'identité.",
@@ -198,6 +217,8 @@ DETECTIONS = [
      "contrats.view", "contrats.admin_update", _contrats_desaccord),
     ("contrats_periode", "Contrats", "Échéance avant la date d'effet", "Période du contrat impossible.",
      "contrats.view", "contrats.admin_update", _contrats_periode),
+    ("ia_ayants_droit_nan", "Contrats", "Ayants droit IA « NAN »", "Cellule vide d'un ancien import Excel lue comme un nom : à retirer.",
+     "contrats.view", "contrats.admin_update", _ayants_droit_nan),
 ]
 
 
@@ -226,6 +247,7 @@ ACTIONS_CORRECTION = {
     "reversements.cancel": "Bordereau de reversement annulé", "commissions.cancel": "Commission annulée",
     "apporteurs.cancel": "Commission d'apporteur annulée", "archives.restore": "Élément restauré",
     "corrections.cheque_solde": "Solde d'un chèque recalculé", "corrections.contrat_realignement": "Quittance et devis réalignés",
+    "corrections.ayants_droit_nan": "Ayants droit « NAN » retirés",
 }
 
 
@@ -287,6 +309,27 @@ def realigner_contrat(request, id_contrat, motif):
                     apres={"Propagations": propagations})
     return {"IdContrat": id_contrat, "Propagations": propagations,
             "Message": f"Police {contrat.numeropolice} : quittance et devis remis d'accord avec le contrat."}
+
+
+# ------------------------------------------------------------------ ayants droit IA « NAN » retirés
+def retirer_ayants_droit_nan(request, motif, id_client=None):
+    """Retire les ayants droit « NAN » d'un client (id_client) ou de tous ; le client reste assuré, sans bénéficiaire désigné."""
+    filtre, valeurs = (" AND a.idassure = %s", [id_client]) if id_client else ("", [])
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute(f"""DELETE FROM stdayantdroitia a WHERE {SQL_AYANT_DROIT_NAN}{filtre}
+                           RETURNING a.idayantdroit, a.idassure""", valeurs)
+        retires = cursor.fetchall()
+        if retires:
+            cursor.execute("DELETE FROM lephare_sauvegarde_part_ayant_droit_ia WHERE idayantdroit = ANY(%s)", [[r[0] for r in retires]])
+    if not retires:
+        raise ErreurCorrection("Aucun ayant droit « NAN » à retirer.")
+    clients = sorted({r[1] for r in retires})
+    texte = f"{len(retires)} ayant{'s' if len(retires) > 1 else ''} droit « NAN » retiré{'s' if len(retires) > 1 else ''}"
+    texte += f" ({len(clients)} client{'s' if len(clients) > 1 else ''})" if len(clients) > 1 else f" du client n° {clients[0]}"
+    completer_audit(request, module="corrections", action="corrections.ayants_droit_nan", objet_type="client",
+                    objet_id=clients[0] if len(clients) == 1 else "", motif=motif, description=texte,
+                    avant={"AyantsDroit": [{"IdAyantDroit": r[0], "IdClient": r[1], "Nom": "NAN"} for r in retires]})
+    return {"Retires": len(retires), "Clients": len(clients), "Message": f"{texte}."}
 
 
 # ------------------------------------------------------------------ vues
@@ -410,6 +453,23 @@ def vue_realignement_contrat(request, id_contrat):
     if not a_le_droit(request.user, "contrats.admin_update"):
         return _refus("contrats.admin_update", "Modifier toutes les informations d'un contrat")
     return _reponse(lambda: realigner_contrat(request, id_contrat, _motif(request)))
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_ayants_droit_nan(request):
+    """POST corrections/ayants-droit-nan/ {motif, IdClient?} : ayants droit « NAN » d'un client, ou de tous sans IdClient."""
+    refus = _sans_acces(request)
+    if refus:
+        return refus
+    if not a_le_droit(request.user, "contrats.admin_update"):
+        return _refus("contrats.admin_update", "Modifier toutes les informations d'un contrat")
+
+    def retirer():
+        id_client = request.data.get("IdClient")
+        return retirer_ayants_droit_nan(request, _motif(request), _entier(id_client) if id_client not in (None, "") else None)
+    return _reponse(retirer)
 
 
 @api_view(["GET", "POST", "DELETE"])

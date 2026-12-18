@@ -113,7 +113,8 @@ const BarreFiltres = ({ filtres, setFiltres, donnees, convention, chargement }) 
       <label className="cs-filtre">
         <span>Familles suivies au-delà de</span>
         <select className="form-control" value={filtres.seuil || donnees?.Seuil || 400000} onChange={(e) => setFiltres((f) => ({ ...f, seuil: e.target.value }))}>
-          {SEUILS.map((s) => <option key={s} value={s}>{`${s.toLocaleString('fr-FR')} F`}</option>)}
+          {[...new Set([...SEUILS, Number(donnees?.Seuil) || 0])].filter(Boolean).sort((a, b) => a - b)
+            .map((s) => <option key={s} value={s}>{`${s.toLocaleString('fr-FR')} F`}</option>)}
         </select>
       </label>
       {(donnees?.Colleges || []).length > 0 && <FiltreEntrepriseCollege colleges={donnees.Colleges} filtres={filtres} setFiltres={setFiltres} />}

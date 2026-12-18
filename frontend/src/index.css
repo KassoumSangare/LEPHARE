@@ -2677,6 +2677,14 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
   margin: 0.9rem 0 0; padding: 0.65rem 0.8rem; border-radius: var(--radius-md); font-size: 0.8rem; line-height: 1.45; white-space: pre-line;
   color: var(--text-primary); background: color-mix(in srgb, var(--ton) 8%, transparent); border: 1px solid color-mix(in srgb, var(--ton) 25%, transparent);
 }
+.dialogue-liste { list-style: none; margin: 0.9rem 0 0; padding: 0; display: grid; gap: 0.5rem; max-height: 46vh; overflow-y: auto; }
+.dialogue-liste li {
+  display: grid; gap: 0.15rem; padding: 0.6rem 0.75rem; border-radius: var(--radius-md); font-size: 0.8rem; line-height: 1.4;
+  background: color-mix(in srgb, var(--ton) 6%, transparent); border: 1px solid color-mix(in srgb, var(--ton) 22%, transparent);
+}
+.dialogue-liste strong { font-size: 0.85rem; color: var(--text-primary); }
+.dialogue-liste span { color: var(--text-secondary); }
+.dialogue-liste span.fort { color: var(--text-primary); font-weight: 600; }
 .dialogue-saisie { margin-top: 0.9rem; }
 .dialogue-saisie textarea { width: 100%; resize: vertical; font-size: 0.9rem; }
 .dialogue-aide { min-height: 1.1em; margin-top: 0.3rem; font-size: 0.75rem; color: var(--accent-rose); }
@@ -3272,6 +3280,14 @@ button.portefeuille-police:hover, button.portefeuille-client:hover { text-decora
 }
 @media (max-width: 760px) {
   .ligne-parametre { grid-template-columns: minmax(0, 1fr); }
+}
+.reglages-lecture-seule {
+  display: flex; align-items: center; gap: 0.45rem; margin: 0 0 1rem; padding: 0.55rem 0.8rem; border-radius: 8px;
+  font-size: 0.82rem; color: var(--text-secondary); background: var(--bg-subtle, rgba(127, 127, 127, 0.08));
+}
+.ligne-parametre-lecture {
+  padding: 0.5rem 0.7rem; border-radius: 8px; background: var(--bg-subtle, rgba(127, 127, 127, 0.08)); font-weight: 600;
+  font-size: 0.86rem; color: var(--text-primary); font-variant-numeric: tabular-nums;
 }
 
 /* ==========================================================================
@@ -5749,6 +5765,7 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 .corr-ligne > div:first-child span { color: var(--text-secondary); font-size: 0.8rem; }
 .corr-ligne-actions { display: flex; gap: 0.4rem; flex-wrap: wrap; }
 .corr-ligne-actions .btn { padding: 0.3rem 0.65rem; font-size: 0.78rem; }
+.corr-ligne-tout { border-top: none; padding: 0.4rem 0.6rem; border-radius: 8px; background: var(--bg-subtle, rgba(127, 127, 127, 0.08)); }
 
 /* Erreurs et outils */
 .corr-catalogue { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 460px), 1fr)); gap: 0.9rem; }

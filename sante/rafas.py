@@ -51,8 +51,8 @@ from production.renouvellement import AUTHENTIFICATION
 from .rafas_analyse import Contexte, analyser, mois_entre, moins_un_an
 from .rafas_lecture import (CHAMPS_PRESTATION, ErreurRafas, categorie_depuis_college, categorie_ligne, cle_police, fin_de_mois, libelle_mois, lire_classeur,
                             nom_police, normaliser, proposer_college, repartir_sinistres, zone_depuis_college)
-from .rafas_modeles import (DEFAUTS_CONVENTION, DEFAUTS_EXERCICE, MONTANT_APPEL_FONDS, MONTANTS_ENTITES, PLAFONDS_FAMILLE, SEUIL_ALERTE_FONDS,
-                            cotisation_convention, modeles)
+from .rafas_modeles import (PLAFONDS_FAMILLE, cotisation_convention, defauts_convention, defauts_exercice, modeles, montant_appel_fonds,
+                            montants_entites, seuil_alerte_fonds, seuil_famille)
 
 logger = logging.getLogger(__name__)
 
@@ -278,14 +278,15 @@ def _montants_saisis(exercice):
 def montants_fonds(exercice, entite=None):
     """Seuil d'alerte et montant d'un appel de fonds (règle de l'utilisateur du 2026-12-09 : 15 000 000 F et 40 000 000 F), ceux de
     l'exercice, à défaut ces valeurs (avant la migration 0250). Une entreprise du groupe prend d'abord ceux que l'exercice lui fixe
-    (migration 0255), sinon ceux de rafas_modeles.MONTANTS_ENTITES (2026-12-14 : CLUB SAINT MICHEL, seuil 1 500 000 F, appel saisi),
+    (migration 0255), sinon ceux du réglage rafas.montants_entites (rafas_modeles.MONTANTS_ENTITES à défaut ; 2026-12-14 : CLUB SAINT
+    MICHEL, seuil 1 500 000 F, appel saisi),
     sinon ceux de l'exercice. Appel 0 : montant saisi à chaque appel de fonds."""
     seuil = exercice.get("seuil_alerte_montant")
     appel = exercice.get("montant_appel")
-    seuil, appel = (int(seuil) if seuil is not None else SEUIL_ALERTE_FONDS), (int(appel) if appel is not None else MONTANT_APPEL_FONDS)
+    seuil, appel = (int(seuil) if seuil is not None else seuil_alerte_fonds()), (int(appel) if appel is not None else montant_appel_fonds())
     if entite:
         cle = normaliser(entite)
-        propre = _montants_saisis(exercice).get(cle) or next((v for k, v in MONTANTS_ENTITES.items() if normaliser(k) == cle), None)
+        propre = _montants_saisis(exercice).get(cle) or next((v for k, v in montants_entites().items() if normaliser(k) == cle), None)
         if propre:
             seuil = int(propre["seuil"]) if propre.get("seuil") is not None else seuil
             appel = int(propre["appel"]) if propre.get("appel") is not None else appel
@@ -1207,7 +1208,7 @@ def _ecrire_exercice(cursor, idconvention, donnees, idexercice=None):
     # Seuil d'alerte et montant d'un appel (migration 0250) : écrits avec l'exercice quand les colonnes existent ; avant, seules les valeurs
     # par défaut (celles que l'écran affiche alors) passent
     montants = MONTANTS_FONDS if colonnes_montants_fonds(cursor) else ()
-    if not montants and any(v.get(k) not in (None, DEFAUTS_EXERCICE[k]) for k in MONTANTS_FONDS):
+    if not montants and any(v.get(k) not in (None, defauts_exercice()[k]) for k in MONTANTS_FONDS):
         raise ErreurRafas("Le seuil d'alerte et l'appel de fonds en francs demandent la migration production 0250 (python manage.py migrate production).")
     # Seuil et appel propres à une entreprise du groupe (migration 0255) ; avant elle, seules les valeurs par défaut passent
     par_entite = lire_montants_entites(donnees.get("montants_entites")) if donnees.get("montants_entites") is not None else None
@@ -1231,7 +1232,7 @@ def _ecrire_exercice(cursor, idconvention, donnees, idexercice=None):
         if par_entite is not None:
             cursor.execute("UPDATE lephare_rafas_exercice SET montants_entites = %s::jsonb WHERE idexercice = %s", [json.dumps(par_entite), idexercice])
     else:
-        complet = {**DEFAUTS_EXERCICE, **{k: x for k, x in v.items() if x is not None}}
+        complet = {**defauts_exercice(), **{k: x for k, x in v.items() if x is not None}}
         _verifier_periode(cursor, idconvention, complet.get("date_effet"), complet.get("date_echeance"))
         if complet.get("rang") is None:
             complet["rang"] = (_une(cursor, "SELECT COALESCE(MAX(rang) + 1, 0) AS r FROM lephare_rafas_exercice WHERE idconvention = %s", [idconvention]) or {}).get("r", 0)
@@ -1264,7 +1265,7 @@ def enregistrer_convention(donnees, user, idconvention=None):
                 cursor.execute(f"UPDATE lephare_rafas_convention SET {', '.join(f'{k} = %s' for k in v)}, date_modification = now() WHERE idconvention = %s",
                                [*v.values(), idconvention])
         else:
-            complet = {**DEFAUTS_CONVENTION, **{k: x for k, x in v.items() if x not in (None, "") or k in ("observations",)}}
+            complet = {**defauts_convention(), **{k: x for k, x in v.items() if x not in (None, "") or k in ("observations",)}}
             if not complet.get("souscripteur"):
                 raise ErreurRafas("Souscripteur obligatoire.")
             if not donnees.get("Exercice"):
@@ -1946,9 +1947,9 @@ def charger_analyse(idconvention, params):
                                   JOIN lephare_rafas_import i ON i.idimport = b.idimport WHERE i.idconvention = %s""", [idconvention])
         mois_disponibles = [l["mois"] for l in _lignes(cursor, "SELECT DISTINCT mois FROM lephare_rafas_prestation WHERE idconvention = %s ORDER BY mois", [idconvention])]
     try:
-        seuil = int(params.get("seuil") or 400000)
+        seuil = int(params.get("seuil") or seuil_famille())
     except (TypeError, ValueError):
-        seuil = 400000
+        seuil = seuil_famille()
     a = analyser(ctx, convention, effectif, prestations, du, au, selection=selection, reference=reference,
                  prestations_ref=prestations_ref if prestations_ref else None, tous_beneficiaires=tous, prestations_exercice=prestations_ex,
                  colleges_exercice=colleges_ex, enveloppe=enveloppe, exercice=exercice, seuil_famille=seuil)

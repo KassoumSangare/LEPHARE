@@ -14,6 +14,7 @@ import { Modal } from '../../../../components/common/Modal';
 import { QuickAddClientModal } from '../../clients/QuickAddClientModal';
 import { messageErreurApi } from '../../../../utils/financeUtils';
 import { confirmer } from '../../../../utils/dialogue';
+import { poursuivreMalgreDoublons } from '../../../../utils/doublonsContrat';
 import { imprimerOreole } from '../../../../utils/impressionsOreole';
 import {
   BarreRepartition, COULEUR, LegendeRepartition, PRODUITS, RESEAUX, RESEAU_PHARMACIES, ageAu, carte, dateFr, echeanceAnnuelle, fcfa, grille, ligneDepuisImport, ligneDetail,
@@ -28,7 +29,8 @@ import {
    ?edit=<iddevis>           : devis du package à modifier
    ?contrat=<id>&acte=REN    : renouvellement des polices liées
    ?contrat=<id>&acte=INC    : incorporation, prime complémentaire
-   ?cible=P | E              : famille ou groupe, modifiable tant que le devis d'affaire nouvelle n'est pas émis (2026-12-08)
+   ?cible=P | E              : famille ou groupe, modifiable tant que le devis d'affaire nouvelle n'est pas émis (2026-12-08),
+                               et au renouvellement : offres particulier ou entreprise (2026-12-18)
    ========================================================================= */
 
 const ENFANTS_FORFAIT = 4;
@@ -179,10 +181,12 @@ export default function NewOreolePage() {
   const offresCible = useMemo(() => offres.filter((o) => o.Cible === cible), [offres, cible]);
   const offre = useMemo(() => offres.find((o) => o.IdOffre === Number(idOffre)) || null, [offres, idOffre]);
   const offresParId = useMemo(() => Object.fromEntries(offres.map((o) => [o.IdOffre, o])), [offres]);
-  // Famille ou groupe : au choix jusqu'à l'émission d'une affaire nouvelle ; le renouvellement et l'incorporation gardent ceux de la police.
-  // Devis enregistré passé dans l'autre catégorie : le souscripteur se choisit de nouveau (entreprise ou assuré principal)
-  const cibleModifiable = !incorporation && !renouvellement && !lectureSeule;
-  const souscripteurFige = incorporation || renouvellement || (Boolean(idEdition) && cible === devisLu?.Cible);
+  // Famille ou groupe, donc offres particulier ou entreprise : au choix jusqu'à l'émission d'une affaire nouvelle ou d'un renouvellement
+  // (demande du 2026-12-18 : changer d'offre au renouvellement) ; l'incorporation garde ceux de la police. Catégorie de référence : celle du
+  // devis enregistré, sinon celle de la police renouvelée ; passé dans l'autre catégorie, le souscripteur se choisit de nouveau
+  const reference = devisLu || (renouvellement ? base : null);
+  const cibleModifiable = !incorporation && !lectureSeule;
+  const souscripteurFige = incorporation || (Boolean(reference) && cible === reference.Cible);
   const etapes = useMemo(() => (incorporation
     ? [{ num: 1, libelle: 'Incorporation', icone: UserPlus }, { num: 3, libelle: 'Personnes', icone: Users }, { num: 4, libelle: 'Trois polices', icone: BadgeCheck }]
     : [{ num: 1, libelle: 'Souscripteur', icone: User }, { num: 2, libelle: 'Offre', icone: Rows3 }, { num: 3, libelle: particulier ? 'Famille' : 'Adhérents', icone: Users }, { num: 4, libelle: 'Trois polices', icone: BadgeCheck }]),
@@ -257,6 +261,8 @@ export default function NewOreolePage() {
             // IA ou AFA non émise sur la police (part à 0) : la part de l'offre est reprise et la case « Émettre » décide seule, cochée
             // la part compte, décochée elle sort de la cotisation (demande du 2026-11-30 : primes IA et AFA restées à 0 F une fois cochées).
             // Cotisation imposée nette de ces parts : remise au cumul des trois produits, sur lequel le serveur retire une case décochée.
+            // Police d'une famille : conjoint et enfants repris dans l'écran « Famille » (sans quoi ils sortaient du renouvellement)
+            if (b.Cible === 'P' && b.Adherents[0]) setFamille(familleDe(b.Adherents[0]));
             setLignes(b.Adherents.map((a) => {
               const retirees = partsRetirees(a, { PartIA: b.AvecIA, PartAFA: b.AvecAFA });
               const offre = ref.Offres.find((o) => o.IdOffre === Number(a.IdOffre));
@@ -467,11 +473,11 @@ export default function NewOreolePage() {
     if (!particulier && suivantes) success(`${suivantes} famille${suivantes > 1 ? 's passent' : ' passe'} à l'offre de ${fcfa(offresParId[id]?.Cotisation)} F.`);
   };
 
-  // Famille ou groupe. Saisie neuve : tout repart de zéro. Devis enregistré (modification) : la saisie est gardée, les familles
-  // dont l'offre est de l'autre catégorie attendent l'offre choisie ; une famille ne garde que son assuré principal.
+  // Famille ou groupe. Saisie neuve : tout repart de zéro. Devis enregistré (modification) ou renouvellement : la saisie est gardée,
+  // les familles dont l'offre est de l'autre catégorie attendent l'offre choisie ; une famille ne garde que son assuré principal.
   const changerCible = async (code) => {
     if (code === cible || !cibleModifiable) return;
-    if (!idEdition && !package_?.IdDevis) {
+    if (!idEdition && !package_?.IdDevis && !renouvellement) {
       setCible(code); setIdOffre(null); setPrixFamille(''); setLignes([]); setFamille({ conjoint: false, enfants: 0 });
       return;
     }
@@ -498,8 +504,9 @@ export default function NewOreolePage() {
     setDetail(null);
     if (autreCategorie(idOffre)) setIdOffre(null);
     if (code === 'P') setFamille(familleDe(gardees[0]));
-    // Retour à la catégorie enregistrée : son souscripteur revient ; passage à une famille : l'assuré principal s'il a sa fiche client
-    if (devisLu && code === devisLu.Cible) setSouscripteur({ IdClient: devisLu.IdClient, Nom: devisLu.Client });
+    // Retour à la catégorie enregistrée ou à celle de la police : son souscripteur revient ; passage à une famille : l'assuré principal
+    // s'il a sa fiche client
+    if (reference && code === reference.Cible) setSouscripteur({ IdClient: reference.IdClient, Nom: reference.Client });
     else if (code === 'P') {
       const principal = gardees[0];
       setSouscripteur(principal?.IdClient ? { IdClient: principal.IdClient, Nom: `${principal.Nom} ${principal.Prenoms}`.trim(), DateNaissance: principal.DateNaissance } : null);
@@ -603,6 +610,8 @@ export default function NewOreolePage() {
   const emettre = async () => {
     const enregistre = package_?.Confirme ? package_ : await enregistrerDevis();
     if (!enregistre) return;
+    // Doublon possible du package (même client, même branche, mêmes dates) : signalé, l'utilisateur poursuit ou revient
+    if (!(await poursuivreMalgreDoublons(enregistre.IdDevis))) return;
     setEmission(0);
     try {
       const resultat = await oreoleApi.emettre(enregistre.IdDevis);

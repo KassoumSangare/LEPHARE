@@ -20,6 +20,7 @@ import { ChampPropose, propositionMontant, propositionsUsuelles } from '../../..
 import { ID_TERME_PAR_DEFAUT, dureeSelonTerme, termeEtDureeEnregistres } from '../../../utils/termesContrat';
 import { trierParLibelle } from '../../../utils/sortUtils';
 import { confirmer } from '../../../utils/dialogue';
+import { poursuivreMalgreDoublons } from '../../../utils/doublonsContrat';
 import { arrondirMontant, compagnieParDefaut } from '../../../utils/parametrage';
 
 // Production Multirisques Habitation d'URANUS (Contrat, Maisons, Offre/récapitulatif, Souscripteur) :
@@ -1278,7 +1279,7 @@ export const NewMrhQuotePage = () => {
                 <button type="button" className="btn btn-secondary" onClick={ouvrirApercu} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><Eye size={15} /> Aperçu et impressions</button>
                 <BoutonPieceJointe type="devis" id={devisEnregistre.id} version={versionPiece} />
                 <button type="button" className="btn btn-secondary" onClick={() => setStep(1)} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><Edit3 size={15} /> Modifier le devis</button>
-                <button type="button" className="btn btn-primary" onClick={() => confirmerEnContrat(null)} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><CheckCircle2 size={15} /> Confirmer en contrat</button>
+                <button type="button" className="btn btn-primary" onClick={async () => { if (await poursuivreMalgreDoublons(devisEnregistre.id)) confirmerEnContrat(null); }} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}><CheckCircle2 size={15} /> Confirmer en contrat</button>
               </div>
 
               <div style={styles.sousTitre}>Répartition des garanties par maison</div>

@@ -32,6 +32,7 @@ const LigneAnomalie = ({ anomalie, ligne, onAction, enCours }) => {
     cheques_doublons: [{ libelle: 'Portefeuille', action: 'portefeuille' }],
     contrats_desaccord: [{ libelle: 'Réaligner', action: 'realigner' }, { libelle: 'Ouvrir', action: 'contrat', secondaire: true }],
     contrats_periode: [{ libelle: 'Corriger', action: 'contrat' }],
+    ia_ayants_droit_nan: [{ libelle: 'Retirer', action: 'nan' }],
   }[anomalie.Code] || [];
   return (
     <li className="corr-ligne">
@@ -108,8 +109,17 @@ export const CentreCorrectionsPage = () => {
     } else if (action === 'realigner') {
       avecMotif('Réaligner la quittance et le devis', `${ligne.Libelle} : la quittance et le devis reprennent le souscripteur, la compagnie et le n° de police du contrat.`,
         (motif) => correctionsApi.realignerContrat(ligne.IdContrat, motif));
+    } else if (action === 'nan') {
+      avecMotif('Retirer l’ayant droit « NAN »', `${ligne.Libelle} : l’ayant droit « NAN » est retiré ; l’assuré reste couvert, sans bénéficiaire désigné.`,
+        (motif) => correctionsApi.retirerAyantsDroitNan(ligne.IdClient, motif));
+    } else if (action === 'nan_tous') {
+      avecMotif('Retirer tous les ayants droit « NAN »', `${anomalie.Nombre} ayants droit « NAN » sont retirés ; les assurés restent couverts, sans bénéficiaire désigné.`,
+        (motif) => correctionsApi.retirerAyantsDroitNan(null, motif));
     }
   };
+
+  // Correction de toute une détection en une fois (bouton en tête de la liste)
+  const TOUT_CORRIGER = { ia_ayants_droit_nan: { libelle: 'Tout retirer', action: 'nan_tous' } };
 
   return (
     <div className="corr-page">
@@ -159,6 +169,16 @@ export const CentreCorrectionsPage = () => {
                 </button>
                 {ouverte && (
                   <ul className="corr-lignes">
+                    {TOUT_CORRIGER[a.Code] && a.Nombre > 1 && aLeDroit(a.Droit) && (
+                      <li className="corr-ligne corr-ligne-tout">
+                        <div><strong>{`${a.Nombre} à corriger`}</strong></div>
+                        <div className="corr-ligne-actions">
+                          <button type="button" className="btn btn-primary" disabled={enCours} onClick={() => agir(TOUT_CORRIGER[a.Code].action, a, null)}>
+                            {TOUT_CORRIGER[a.Code].libelle}
+                          </button>
+                        </div>
+                      </li>
+                    )}
                     {a.Lignes.map((l, i) => <LigneAnomalie key={`${a.Code}-${i}`} anomalie={a} ligne={l} onAction={agir} enCours={enCours} />)}
                     {a.Nombre > a.Lignes.length && <li className="corr-muet">Les {a.Lignes.length} premiers sur {a.Nombre}.</li>}
                   </ul>

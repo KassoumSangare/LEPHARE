@@ -25,7 +25,7 @@ from .views_devis_voyage import (
 )
 from . import apporteurs, cheques_commission, decaissements, views_bordereaux, views_cockpit, views_conventions, views_finance, views_reprise
 from . import caisse_guichet, corrections, corrections_encaissement, gestion_cheques, registre_avenants, ristournes
-from . import views_suivi_commercial, views_tableau_de_bord
+from . import doublons_contrat, views_suivi_commercial, views_tableau_de_bord
 from . import views_transport_hors_guce as transport_hors_guce
 from . import accessoires as accessoires_views
 from . import avenants as avenants_views
@@ -347,6 +347,8 @@ urlpatterns = [
     path("alertes/", views_cockpit.alertes, name="alertes-cloche"),
     # Suppression définitive d'un devis ou d'un contrat, par habilitation (production/suppression.py)
     path("devis/<int:iddevis>/suppression/", suppression_views.suppression_devis, name="suppression_devis"),
+    # Doublons possibles avant qu'un devis devienne contrat : signalement informatif (production/doublons_contrat.py)
+    path("devis/<int:iddevis>/doublons-contrat/", doublons_contrat.vue_doublons, name="doublons_contrat"),
     path("contrat/<int:idcontrat>/suppression/", suppression_views.suppression_contrat, name="suppression_contrat"),
     # Reprise des affaires antérieures (production/views_reprise.py)
     path("reprise/", views_reprise.reprises, name="reprise_liste"),
@@ -954,6 +956,7 @@ urlpatterns = [
     path("corrections/clients/fusion/", corrections.vue_fusion_clients, name="corrections-clients-fusion"),
     path("corrections/cheques/<int:id_cheque>/solde/", corrections.vue_solde_cheque, name="corrections-cheque-solde"),
     path("corrections/contrats/<int:id_contrat>/realignement/", corrections.vue_realignement_contrat, name="corrections-contrat-realignement"),
+    path("corrections/ayants-droit-nan/", corrections.vue_ayants_droit_nan, name="corrections-ayants-droit-nan"),
     # Correction d'un contrat par un fichier réimporté (production/correction_fichier.py)
     path("corrections/contrats/<int:id_contrat>/fichier/", corrections.vue_correction_fichier, name="corrections-contrat-fichier"),
     path("corrections/devis/<int:id_devis>/fichier/", corrections.vue_correction_devis, name="corrections-devis-fichier"),

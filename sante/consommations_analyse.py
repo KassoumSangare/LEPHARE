@@ -30,14 +30,16 @@ from django.db import connection
 from rest_framework import permissions
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 
+from configuration_api.parametrage import entier_parametre
 from production.renouvellement import AUTHENTIFICATION, _lignes
 
-from .consommations import OREOLE, SEUIL_ALERTE_PROVISION, SEUIL_PLAFOND, STATUTS, _iso, _nombre, _reponse, sql_programme
+from .consommations import OREOLE, STATUTS, _iso, _nombre, _reponse, seuil_alerte_provision, seuil_plafond, sql_programme
 from .consommations_pilotage import MOIS, TRANCHES, _age, _div, _periode, charger, entreprises_a_risque, rapprochement, tranche
 
 ZERO = Decimal("0")
 MOIS_COURTS = ["Janv.", "Févr.", "Mars", "Avr.", "Mai", "Juin", "Juil.", "Août", "Sept.", "Oct.", "Nov.", "Déc."]
 MIN_ACTES_MEDIANE, MIN_ACTES_CENTRE, INDICE_ELEVE = 10, 20, 130
+# Prestation payée plus de … jours après les soins : tardive (valeur d'origine du réglage consommations.delai_tardif_jours)
 DELAI_TARDIF = 90
 EFFECTIF_MIN_TRANCHE = 20
 GENRES = {"M": "Hommes", "F": "Femmes"}
@@ -106,7 +108,7 @@ def situation_provision(provision, consommation, projection):
         return "Provision dépassée"
     if projection > provision:
         return "Dépassement prévu"
-    if projection >= SEUIL_ALERTE_PROVISION * provision:
+    if projection >= seuil_alerte_provision() * provision:
         return "À surveiller"
     return "Normale"
 
@@ -395,11 +397,12 @@ def analyser(prestations, effectif, liens, plafonds, du, au, actes_du_releve=Non
         return next((plafonds[c] for c in colleges if c in plafonds), None)
 
     alerte_plafond = depasse_plafond = 0
+    part_alerte = seuil_plafond()
     for f, x in par_foyer.items():
         plafond = plafond_foyer(f)
         if plafond and x.depenses > plafond:
             depasse_plafond += 1
-        elif plafond and x.depenses >= SEUIL_PLAFOND * plafond:
+        elif plafond and x.depenses >= part_alerte * plafond:
             alerte_plafond += 1
     gros = sorted(par_foyer.items(), key=lambda kv: -kv[1].depenses)[:10]
     top_foyers = []
@@ -447,6 +450,7 @@ def analyser(prestations, effectif, liens, plafonds, du, au, actes_du_releve=Non
                     "IndicesCalcules": sum(1 for c in centres if c["Indice"]), "Chers": chers[:5], "Prescripteurs": prescripteurs}
 
     # ---- délais de paiement : soins (date corrigée) -> clôture du relevé
+    tardif = entier_parametre("consommations.delai_tardif_jours", DELAI_TARDIF)
     delais, incoherents = [], 0
     for p in prestations:
         soins = p.get("date_soins_retenue")
@@ -462,8 +466,8 @@ def analyser(prestations, effectif, liens, plafonds, du, au, actes_du_releve=Non
         dedans = [(d, m) for d, m in delais if d >= bas and (haut is None or d <= haut)]
         tranches_delai.append({"Libelle": libelle, "Actes": len(dedans), "Part": _div(len(dedans), len(delais)) or 0, "Depenses": _nombre(sum((m for _d, m in dedans), ZERO))})
     analyse_delais = {"Mediane": _mediane(jours), "P90": _centile(jours, 0.9), "Moyenne": round(sum(jours) / len(jours)) if jours else None,
-                      "Tranches": tranches_delai, "Tardifs": sum(1 for d in jours if d > DELAI_TARDIF),
-                      "DepensesTardives": _nombre(sum((m for d, m in delais if d > DELAI_TARDIF), ZERO)), "Incoherents": incoherents}
+                      "Tranches": tranches_delai, "Tardifs": sum(1 for d in jours if d > tardif), "SeuilTardif": tardif,
+                      "DepensesTardives": _nombre(sum((m for d, m in delais if d > tardif), ZERO)), "Incoherents": incoherents}
 
     resultat = {
         "Synthese": synthese, "Mensuel": lignes_mois, "Decomposition": decomposition, "Compagnies": compagnies, "Entreprises": entreprises, "Gestion": gestion,
@@ -492,7 +496,7 @@ def constats(a):
              f" : {_francs(s['CumulDernierMois'])} sur {_francs(s['Provision'])}.")
         if s["MoisEcoules"] and s["MoisEcoules"] < s["MoisPeriode"]:
             tp = s["TauxProjete"] or 0
-            dire("critique" if tp > 1 else "attention" if tp >= float(SEUIL_ALERTE_PROVISION) else "bon", "Projection",
+            dire("critique" if tp > 1 else "attention" if tp >= float(seuil_alerte_provision()) else "bon", "Projection",
                  f"Au rythme de {_francs(s['Rythme'])} par mois, la consommation atteindrait {_francs(s['Projection'])} en fin de période, "
                  f"soit {_pc(tp)} des provisions.")
     elif s["MoisEcoules"] and s["MoisEcoules"] < s["MoisPeriode"]:
@@ -547,8 +551,8 @@ def constats(a):
     d = a["Delais"]
     if d["Mediane"] is not None:
         dire("info", "Délais de paiement", f"La moitié des soins est payée dans les {_fr(d['Mediane'])} jours ; "
-             + (f"{_fr(d['Tardifs'])} prestation{'s l’ont été' if d['Tardifs'] > 1 else ' l’a été'} plus de {DELAI_TARDIF} jours après les soins."
-                if d["Tardifs"] else f"aucune ne l'a été plus de {DELAI_TARDIF} jours après les soins."))
+             + (f"{_fr(d['Tardifs'])} prestation{'s l’ont été' if d['Tardifs'] > 1 else ' l’a été'} plus de {d.get('SeuilTardif', DELAI_TARDIF)} jours après les soins."
+                if d["Tardifs"] else f"aucune ne l'a été plus de {d.get('SeuilTardif', DELAI_TARDIF)} jours après les soins."))
     # Ce qui demande une action d'abord (critique, puis attention) ; le reste dans l'ordre du raisonnement : provisions, projection, puis le détail
     return sorted(liste, key=lambda c: min(TONS[c["Ton"]], 2))
 

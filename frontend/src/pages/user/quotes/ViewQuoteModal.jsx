@@ -3,6 +3,7 @@ import { redirigerSiOreole } from './oreole/oreoleCommun';
 import { useNavigate } from '../../../utils/navigationDevis';
 import { Modal } from '../../../components/common/Modal';
 import { confirmer } from '../../../utils/dialogue';
+import { poursuivreMalgreDoublons } from '../../../utils/doublonsContrat';
 import { BoutonPieceJointe } from '../../../components/common/PieceJointe';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import {
@@ -1144,6 +1145,8 @@ export const ViewQuoteModal = ({
                         message: `Sa période, du ${formatDate(quote.date_effet)} au ${formatDate(quote.date_expiration)}, est échue : le contrat sera émis avec ces dates. Pour couvrir une nouvelle période, modifiez d'abord les dates du devis.`,
                         confirmer: 'Confirmer en contrat',
                       }))) return;
+                      // Doublon possible (même client, même branche, mêmes dates) : signalé, la fiche reste ouverte si l'on revient
+                      if (!(await poursuivreMalgreDoublons(quote.iddevis || quote.id))) return;
                       onClose();
                       onConvertToContract(quote);
                     }}

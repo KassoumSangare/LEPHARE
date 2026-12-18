@@ -204,12 +204,14 @@ DROITS = [
     ("consommations.import", "Importer les relevés du gestionnaire santé", "Relevés de prestations et effectifs reçus du gestionnaire (MCI CARE).",
      True, False, False),
     ("consommations.fraude", "Détecter et instruire les anomalies santé",
-     "Signaux d'anomalie par bénéficiaire et décision d'instruction ; aucune décision n'est automatique.", True, False, False),
+     "Signaux d'anomalie par bénéficiaire et décision d'instruction ; aucune décision n'est automatique. Seuils des contrôles des "
+     "consommations (Réglages RAFAS et consommations santé).", True, False, False),
 
     ("rafas.view", "Consulter le RAFAS",
      "Conventions des régimes autofinancés, fonds, effectifs, dépenses de santé et contrôles du gestionnaire. Données de santé.", True, False, False),
     ("rafas.manage", "Gérer les conventions RAFAS et leur fonds",
-     "Conventions, exercices et collèges, appels de fonds, versements du souscripteur, honoraires et commission.", True, False, False),
+     "Conventions, exercices et collèges, appels de fonds, versements du souscripteur, honoraires et commission ; valeurs proposées "
+     "aux nouvelles conventions et alertes (Réglages RAFAS et consommations santé).", True, False, False),
     ("rafas.import", "Importer les fichiers du gestionnaire RAFAS", "Effectifs et relevés de prestations (VITALIS SANTE).", True, False, False),
 
     ("approbations.view", "Consulter les demandes d'autorisation", "", False, False, False),

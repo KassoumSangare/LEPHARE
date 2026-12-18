@@ -19,7 +19,7 @@ import { exportToExcel, exportToPdf } from '../../../utils/exportUtils';
 import { filtresRemplis, libelleCompagnie, libelleProduits } from '../../../utils/filtresAffaires';
 import { aujourdhui, bornesMois, dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
 import { imprimerCourrierReclamation, imprimerEtatRecapitulatifCommissions, imprimerRecapitulatifReclamation } from '../../../utils/impressionsFinance';
-import { documentsCompagnie } from '../../../utils/parametrage';
+import { documentsCompagnie, parametre } from '../../../utils/parametrage';
 import { useActualisationAuto } from '../../../utils/useActualisationAuto';
 import { ChequeReconnu } from './ChequeReconnu';
 import { arrondi, envoyerAvecConfirmation, montantFr, useChequeReconnu } from './chequesOutils';
@@ -71,9 +71,14 @@ const Onglet = ({ actif, onClick, icone: Icone, compte, children }) => (
 // ------------------------------------------------------------------ état récapitulatif
 const DROITE = { textAlign: 'right' };
 const libelleMois = (cle) => (cle ? new Date(`${cle}-01T00:00:00`).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' }) : '-');
-// Ancienneté d'une commission en attente : au-delà de 30 jours à relancer, au-delà de 60 jours en retard
-const Anciennete = ({ jours }) => (jours === null || jours === undefined ? null
-  : <StatusBadge label={`${jours} j`} color={jours > 60 ? 'rose' : jours > 30 ? 'amber' : 'blue'} />);
+// Ancienneté d'une commission en attente : à relancer, puis en retard au-delà des réglages alertes.commission_relance_jours et
+// alertes.reclamation_ancienne_jours (Le cabinet & règles de gestion ; 30 et 60 jours à l'origine)
+const Anciennete = ({ jours }) => {
+  if (jours === null || jours === undefined) return null;
+  const retard = parametre('alertes.reclamation_ancienne_jours', 60);
+  const relance = parametre('alertes.commission_relance_jours', 30);
+  return <StatusBadge label={`${jours} j`} color={jours > retard ? 'rose' : jours > relance ? 'amber' : 'blue'} />;
+};
 
 const SyntheseCommissions = ({ libelle, groupes, total }) => (
   <div className="table-wrapper">

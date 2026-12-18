@@ -32,6 +32,7 @@ from rest_framework.parsers import FormParser, MultiPartParser
 from rest_framework.response import Response
 
 from autorisations.rbac import a_le_droit
+from configuration_api.parametrage import decimal_parametre, entier_parametre
 from production.renouvellement import AUTHENTIFICATION, _lignes
 
 logger = logging.getLogger(__name__)
@@ -39,7 +40,10 @@ logger = logging.getLogger(__name__)
 ZERO = Decimal("0")
 TAILLE_MAX = 25 * 1024 * 1024
 STATUTS = {"A": "Assuré principal", "C": "Conjoint", "E": "Enfant"}
+# Valeurs d'origine des réglages consommations.* (Administration > Réglages par branche > Santé > Réglages RAFAS et consommations santé,
+# droit consommations.fraude) : seuil_bons(), seuil_pharmacie(), seuil_plafond(), seuil_alerte_provision() les lisent
 SEUIL_BONS, SEUIL_PHARMACIE, SEUIL_PLAFOND = 15, Decimal("200000"), Decimal("0.8")
+# Délais de carence en mois : ceux du programme (Réglages Oreole Santé, Réglages Santé MINENE), carences() ; ces valeurs à défaut
 CARENCES = {"MATERNITE": 9, "OPTIQUE": 10}
 CARENCE_DEFAUT = 3
 DECISIONS = {"A_INSTRUIRE": "À instruire", "JUSTIFIE": "Justifié", "FRAUDE": "Anomalie avérée", "SANS_SUITE": "Sans suite"}
@@ -126,6 +130,37 @@ class ErreurConsommation(Exception):
 GARANT_MINENE = "OREOLEMINENE"
 OREOLE, MINENE = "oreole", "minene"
 LIBELLES_PROGRAMME = {OREOLE: "Oreole Santé", MINENE: "MINENE Santé"}
+
+# Délais de carence de chaque programme : maternité, optique, autres prestations
+CLES_CARENCE = {
+    OREOLE: ("oreole.carence_maternite", "oreole.carence_optique", "oreole.carence_maladie"),
+    MINENE: ("sante.minene.carence_maternite", "sante.minene.carence_optique", "sante.minene.carence_soins_courants"),
+}
+
+
+def carences(programme=OREOLE):
+    """{"MATERNITE", "OPTIQUE", "DEFAUT"} en mois : délais de carence réglés pour le programme, sinon CARENCES et CARENCE_DEFAUT."""
+    maternite, optique, defaut = CLES_CARENCE.get(programme, CLES_CARENCE[OREOLE])
+    return {"MATERNITE": entier_parametre(maternite, CARENCES["MATERNITE"]), "OPTIQUE": entier_parametre(optique, CARENCES["OPTIQUE"]),
+            "DEFAUT": entier_parametre(defaut, CARENCE_DEFAUT)}
+
+
+def seuil_bons():
+    return entier_parametre("consommations.alerte_bons", SEUIL_BONS)
+
+
+def seuil_pharmacie():
+    return decimal_parametre("consommations.alerte_pharmacie", SEUIL_PHARMACIE)
+
+
+def seuil_plafond():
+    """Part du plafond annuel (0,8 pour 80 %) à partir de laquelle la situation d'un assuré passe en alerte."""
+    return decimal_parametre("consommations.seuil_plafond", SEUIL_PLAFOND * 100) / 100
+
+
+def seuil_alerte_provision():
+    """Part de la provision (0,8 pour 80 %) que les dépenses projetées atteignent quand la police est « À surveiller »."""
+    return decimal_parametre("consommations.seuil_provision", SEUIL_ALERTE_PROVISION * 100) / 100
 
 
 def programme_demande(params):
@@ -953,6 +988,7 @@ def fiche_famille(matricule_assure, programme_attendu=None):
         programme = _programme_des_matricules(cursor, "matricule_assure", matricule_assure)
         if programme_attendu in (OREOLE, MINENE) and programme != programme_attendu:
             raise ErreurConsommation(f"Cette famille relève de {LIBELLES_PROGRAMME[programme]} : ouvrez sa fiche depuis cet espace.")
+        quota_bons, quota_pharmacie, delais_carence = seuil_bons(), seuil_pharmacie(), carences(programme)
         baremes = _baremes(cursor)
         exercice = _exercice(cursor, programme)
         membres = _lignes(cursor, f"""SELECT e.*, COALESCE(c.code_bareme, '') AS bareme FROM lephare_sante_effectif e LEFT JOIN lephare_sante_college c ON c.college = e.college
@@ -997,7 +1033,7 @@ def fiche_famille(matricule_assure, programme_attendu=None):
             "SoldeDentaire": _nombre(plafond_dent - dentaire) if plafond_dent is not None else None,
             "Optique": _nombre(optique), "PlafondOptique": _nombre(plafond_opt) if plafond_opt is not None else None,
             "SoldeOptique": _nombre(plafond_opt - optique) if plafond_opt is not None else None,
-            "AlerteBons": len(siennes) >= SEUIL_BONS, "AlertePharmacie": pharmacie >= SEUIL_PHARMACIE,
+            "AlerteBons": len(siennes) >= quota_bons, "AlertePharmacie": pharmacie >= quota_pharmacie,
             "Score": (scores.get(mat) or {}).get("Score", 0), "Niveau": (scores.get(mat) or {}).get("Niveau"),
         })
     par_famille = defaultdict(lambda: [0, ZERO, ZERO])
@@ -1016,12 +1052,13 @@ def fiche_famille(matricule_assure, programme_attendu=None):
         "MatriculeAssure": matricule_assure, "Nom": nom_famille, "Police": (principal or {}).get("police") or (prestations[0]["police"] if prestations else ""),
         "Garant": (principal or {}).get("garant") or (prestations[0]["garant"] if prestations else ""), "College": (principal or {}).get("college") or (prestations[0]["college"] if prestations else ""),
         "Bareme": code, "LibelleBareme": bareme["libelle"] if bareme else "Barème inconnu : collège sans correspondance",
-        "Garanties": _garanties(bareme), "Carences": [{"Famille": "Maternité", "Mois": CARENCES["MATERNITE"]}, {"Famille": "Optique", "Mois": CARENCES["OPTIQUE"]},
-                                                      {"Famille": "Autres prestations", "Mois": CARENCE_DEFAUT}],
+        "Garanties": _garanties(bareme), "Carences": [{"Famille": "Maternité", "Mois": delais_carence["MATERNITE"]},
+                                                      {"Famille": "Optique", "Mois": delais_carence["OPTIQUE"]},
+                                                      {"Famille": "Autres prestations", "Mois": delais_carence["DEFAUT"]}],
         "Programme": programme, "Exercice": exercice, "Droits": {
             "PlafondAnnuel": _nombre(plafond) if plafond is not None else None, "ConsommeExercice": _nombre(consomme),
             "Taux": float(consomme / plafond) if plafond else None, "Solde": _nombre(plafond - consomme) if plafond is not None else None,
-            "Situation": "Barème inconnu" if plafond is None else "Plafond dépassé" if consomme > plafond else "Alerte" if consomme >= SEUIL_PLAFOND * plafond else "Normal",
+            "Situation": "Barème inconnu" if plafond is None else "Plafond dépassé" if consomme > plafond else "Alerte" if consomme >= seuil_plafond() * plafond else "Normal",
         },
         "Totaux": {"Prestations": len(prestations), "Reclame": _nombre(sum((p["mt_reclame"] for p in prestations), ZERO)), "Rembourse": _nombre(total),
                    "ResteACharge": _nombre(sum((p["mt_reclame"] - p["mt_rembourse"] for p in prestations), ZERO))},
@@ -1149,6 +1186,7 @@ def entreprises(params):
 def plafonds(params):
     """Consommation face aux plafonds : famille (annuel), personne (dentaire annuel, optique), avec taux et solde."""
     programme = programme_demande(params)
+    alerte_plafond = seuil_plafond()
     with connection.cursor() as cursor:
         baremes = _baremes(cursor)
         exercice = int(params.get("exercice") or _exercice(cursor, programme))
@@ -1169,7 +1207,7 @@ def plafonds(params):
 
     def ligne(niveau, garantie, mat, nom, police, plafond, consomme, assure):
         taux = float(consomme / plafond) if plafond else None
-        situation = "Barème inconnu" if not plafond else "Plafond dépassé" if consomme > plafond else "Alerte" if consomme >= SEUIL_PLAFOND * plafond else "Normal"
+        situation = "Barème inconnu" if not plafond else "Plafond dépassé" if consomme > plafond else "Alerte" if consomme >= alerte_plafond * plafond else "Normal"
         return {"Niveau": niveau, "Garantie": garantie, "Matricule": mat, "MatriculeAssure": assure, "Nom": nom, "Police": police, "Plafond": _nombre(plafond) if plafond else None,
                 "Consomme": _nombre(consomme), "Taux": taux, "Solde": _nombre(plafond - consomme) if plafond else None, "Situation": situation}
 
@@ -1200,6 +1238,7 @@ def controles(code=None, programme=OREOLE):
                                     ORDER BY idecart DESC LIMIT 200""")
         effectif = _lignes(cursor, f"SELECT * FROM lephare_sante_effectif e WHERE actif AND {sql_programme(programme, 'e.garant')}")
         doublons = doublons_importes(cursor, programme=programme)
+    delais_carence = carences(programme)
     anomalies = []
 
     def ajouter(code, gravite, libelle, explication, p=None, matricule=None, police="", montant=None):
@@ -1235,10 +1274,11 @@ def controles(code=None, programme=OREOLE):
                     "Ni base = réclamé - exclusion - dépassement, ni remboursé = base x (1 - ticket modérateur), dépassement de plafond déduit ou non.", p)
         if p["date_effet"] and soins and soins >= p["date_effet"]:
             mois = (soins.year - p["date_effet"].year) * 12 + soins.month - p["date_effet"].month - (1 if soins.day < p["date_effet"].day else 0)
-            carence = CARENCES.get(p["famille"], CARENCE_DEFAUT)
+            carence = delais_carence.get(p["famille"], delais_carence["DEFAUT"])
             if mois < carence:
                 ajouter("CARENCE", "Moyenne", "Soins pendant la carence",
-                        f"{mois} mois depuis la date d'effet ; carence de {carence} mois pour la famille {p['famille'].lower()} (barèmes d'OREOLE, à confirmer selon le contrat).", p)
+                        f"{mois} mois depuis la date d'effet ; carence de {carence} mois pour la famille {p['famille'].lower()} "
+                        f"(délais de carence de {LIBELLES_PROGRAMME.get(programme, 'Oreole Santé')}, à confirmer selon le contrat).", p)
     for e in ecarts:
         ajouter("MONTANT_CHANGE", "Moyenne", "Montant modifié par un relevé suivant",
                 f"{e['champ']} : {e['ancienne']} puis {e['nouvelle']} ; la valeur d'origine est conservée.")

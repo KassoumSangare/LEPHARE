@@ -21,7 +21,7 @@ from rest_framework import permissions, status
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 from rest_framework.response import Response
 
-from configuration_api.parametrage import valeur_parametre
+from configuration_api.parametrage import entier_parametre, valeur_parametre
 from production.contrats_renouvelables import sql_se_renouvelle
 from production.minene_connexes import OFFRE_IA, OFFRE_RC, OFFRES_SANTE_MINENE
 from production.renouvellement import AUTHENTIFICATION, CODES_BASE
@@ -30,6 +30,7 @@ from production.renouvellement import AUTHENTIFICATION, CODES_BASE
 # MINENE ont le leur) et contrats qui ne se renouvellent pas (Voyage non annuel, Transport : production/contrats_renouvelables.py)
 ID_PRODUIT_SANTE = 5
 OFFRES_MINENE = tuple(OFFRES_SANTE_MINENE) + (OFFRE_IA, OFFRE_RC)
+# Horizon des contrats repris dans le courrier : valeur d'origine du réglage alertes.courrier_horizon_jours (Le cabinet & règles de gestion)
 JOURS_APRES = 200
 
 # ------------------------------------------------------------------ textes d'origine (modèles OREOLE du 2026-12-01)
@@ -175,10 +176,10 @@ def _client_demande(cursor, params):
 
 
 def echeances_du_client(cursor, id_client, aujourdhui=None):
-    """Contrats en cours du client (branches hormis la Santé) qui arrivent à échéance d'ici JOURS_APRES jours, groupés par date de
-    renouvellement, de la plus proche à la plus lointaine."""
+    """Contrats en cours du client (branches hormis la Santé) qui arrivent à échéance d'ici alertes.courrier_horizon_jours jours (200 à
+    l'origine), groupés par date de renouvellement, de la plus proche à la plus lointaine."""
     aujourdhui = aujourdhui or date.today()
-    fin = aujourdhui + timedelta(days=JOURS_APRES)
+    fin = aujourdhui + timedelta(days=entier_parametre("alertes.courrier_horizon_jours", JOURS_APRES))
     periodes = _lignes(cursor, f"""
         SELECT c.idcontrat, c.iddevis, c.numeropolice, c.idproduit, a.codeavenant, c.dateeffet::date AS effet,
                c.dateexpiration::date AS expiration, COALESCE(c.primettc, 0) AS primettc, p.libelleproduit AS branche,

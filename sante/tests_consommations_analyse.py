@@ -4,12 +4,25 @@ délais, constats, partie « Analyses complémentaires » du rapport Word. Sans 
 import datetime as dt
 import io
 from decimal import Decimal as D
+from unittest import mock
 
 from django.test import SimpleTestCase
 from docx import Document
 
 from .consommations_analyse import analyser, constats, mois_de_la_periode, rythme_mensuel, situation_provision
 from .consommations_rapport import Rapport, _analyses_complementaires
+
+
+# Réglages de l'administration (lephare_parametre, demande du 2026-12-17) : valeurs d'origine du code, sans base de données
+_REGLAGES = mock.patch("configuration_api.parametrage.valeur_parametre", side_effect=lambda cle, defaut=None: defaut)
+
+
+def setUpModule():
+    _REGLAGES.start()
+
+
+def tearDownModule():
+    _REGLAGES.stop()
 
 DU, AU = dt.date(2026, 1, 1), dt.date(2026, 12, 31)
 

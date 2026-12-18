@@ -24,10 +24,11 @@ from django.db import connection, transaction
 from rest_framework import permissions
 from rest_framework.decorators import api_view, authentication_classes, permission_classes
 
+from configuration_api.parametrage import decimal_parametre
 from production.renouvellement import AUTHENTIFICATION, _lignes
 
 from .consommations import (
-    OREOLE, ErreurConsommation, SEUIL_ALERTE_PROVISION, SOURCE_SOUSCRIPTIONS, _iso, _nombre, _reponse, lire_date, normaliser, sql_programme,
+    OREOLE, ErreurConsommation, SOURCE_SOUSCRIPTIONS, _iso, _nombre, _reponse, lire_date, normaliser, seuil_alerte_provision, sql_programme,
 )
 
 ZERO = Decimal("0")
@@ -37,6 +38,8 @@ TRANCHES = [(0, 7, "0-7 ans"), (8, 11, "8-11 ans"), (12, 15, "12-15 ans"), (16, 
 STATUTS = {"A": "Assuré principal", "C": "Conjoint", "E": "Enfant"}
 GENRES = {"M": "Masculin", "F": "Féminin"}
 GENERIQUES = {"POUR", "COMPTE", "SARL", "SA", "ET", "DE", "DU", "LES", "LA", "LE", "DES", "EN"}
+# Trop d'actes par bénéficiaire, coût par acte élevé (fois celui du portefeuille) : valeurs d'origine des réglages
+# consommations.actes_par_beneficiaire et consommations.cout_acte_coefficient
 SEUIL_ACTES = 10
 SEUIL_SCORE_CRITIQUE = 1
 SEUIL_COUT_ACTE = Decimal("1.3")
@@ -266,6 +269,8 @@ def entreprises_a_risque(prestations, effectif, jour):
     for e in effectif:
         eff_police[e["police"]].append(e)
     portefeuille = indicateurs(prestations, [], jour)
+    trop_actes = float(decimal_parametre("consommations.actes_par_beneficiaire", SEUIL_ACTES))
+    cout_eleve = float(decimal_parametre("consommations.cout_acte_coefficient", SEUIL_COUT_ACTE))
     lignes = []
     for police, ps in par_police.items():
         ind = indicateurs(ps, [], jour)
@@ -277,9 +282,9 @@ def entreprises_a_risque(prestations, effectif, jour):
         # Critique dès que le score atteint 1 (consigne du 2026-11-09)
         if score >= SEUIL_SCORE_CRITIQUE:
             alertes.append("Critique")
-        if (ind["Frequence"] or 0) > SEUIL_ACTES:
+        if (ind["Frequence"] or 0) > trop_actes:
             alertes.append("Trop d'actes")
-        if portefeuille["CoutParActe"] and (ind["CoutParActe"] or 0) > float(SEUIL_COUT_ACTE) * portefeuille["CoutParActe"]:
+        if portefeuille["CoutParActe"] and (ind["CoutParActe"] or 0) > cout_eleve * portefeuille["CoutParActe"]:
             alertes.append("Coût par acte élevé")
         lignes.append({"Police": police, "Beneficiaires": ind["Consommants"], "Effectif": len(eff_police.get(police, [])), "Actes": ind["Actes"],
                        "Depenses": ind["Rembourse"], "AgeMoyen": round(sum(ages) / len(ages)) if ages else None, "CoutParBeneficiaire": ind["CoutParBeneficiaire"],
@@ -306,12 +311,14 @@ def tableau_de_bord(params):
         c["Beneficiaires"].add(p["matricule_beneficiaire"])
     eff = Counter(e["police"] for e in effectif if e["actif"])
 
+    alerte_provision = seuil_alerte_provision()
+
     def situation(provision, consommation):
         if not provision:
             return "Sans provision"
         if consommation > provision:
             return "Provision dépassée"
-        return "Alerte" if consommation >= SEUIL_ALERTE_PROVISION * provision else "Normal"
+        return "Alerte" if consommation >= alerte_provision * provision else "Normal"
 
     controle, polices_liees = [], set()
     for c, police, confirme in liens:

@@ -4,6 +4,7 @@ présentation du rapport Word. Sans base de données."""
 import datetime as dt
 import io
 from decimal import Decimal as D
+from unittest import mock
 
 from django.test import SimpleTestCase
 from docx import Document
@@ -15,6 +16,18 @@ from openpyxl import Workbook
 from .consommations import _lire, exercice_du_fichier
 from .consommations_pilotage import entreprises_a_risque, mouvements_effectif, ordre_des_tranches, proposer_liens, repartition, tranche
 from .consommations_rapport import BLEU_CIEL, POLICE, Rapport, _chasse, _mots, _ordre_statuts, _souscripteur, _statut
+
+
+# Réglages de l'administration (lephare_parametre, demande du 2026-12-17) : valeurs d'origine du code, sans base de données
+_REGLAGES = mock.patch("configuration_api.parametrage.valeur_parametre", side_effect=lambda cle, defaut=None: defaut)
+
+
+def setUpModule():
+    _REGLAGES.start()
+
+
+def tearDownModule():
+    _REGLAGES.stop()
 
 ENTETE = ["Entreprises", " Effectifs par entreprise ", "OPTIONS", "Primes HT par personnes", "Primes HT par entreprise ", "Primes TTC Oreole santé encaisées",
           "Primes IA", "Primes AFA ", "Cotisations santé pure", "Honoraires MCI (11%)", "Commissions (7%)", "Apporteurs d'affaires",

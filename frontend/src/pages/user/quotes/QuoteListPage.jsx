@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { confirmer } from '../../../utils/dialogue';
+import { poursuivreMalgreDoublons } from '../../../utils/doublonsContrat';
 import { useNavigate } from 'react-router-dom';
 import { DataTable } from '../../../components/common/DataTable';
 import { BoutonsNouveauDevis, OngletsBranches, iconeOnglet } from '../../../components/common/BranchesDevis';
@@ -255,7 +256,9 @@ export const QuoteListPage = () => {
     setTypeDevis('tous');
   };
 
-  const handleConvertContract = (quote) => {
+  const handleConvertContract = async (quote) => {
+    // Doublon possible signalé d'abord : l'utilisateur poursuit ou revient au registre
+    if (!(await poursuivreMalgreDoublons(quote.id))) return;
     setSelectedQuote(quote);
     setIsConfirmModalOpen(true);
   };

@@ -18,6 +18,7 @@ from rest_framework.response import Response
 
 from autorisations.models import DemandeAutorisation, StatutDemande
 from autorisations.rbac import a_le_droit
+from configuration_api.parametrage import entier_parametre
 from institutionnel.models import ConventionAssureur
 
 from . import chiffre_affaires, views_finance
@@ -29,9 +30,10 @@ from .views_reprise import AUTHENTIFICATION
 DROIT = "tableau.view"
 EXERCICES_PROPOSES = 6
 COMPAGNIES_AFFICHEES = 8
-# Délai de reversement des primes encaissées quand la convention de la compagnie n'en fixe pas
+# Délai de reversement des primes encaissées quand la convention de la compagnie n'en fixe pas ; prime non soldée … jours après
+# l'effet ; commissions réclamées sans règlement depuis plus de … jours. Valeurs d'origine des réglages alertes.delai_reversement_jours,
+# alertes.impaye_apres_jours et alertes.reclamation_ancienne_jours (Le cabinet & règles de gestion)
 DELAI_REVERSEMENT_JOURS = 30
-# Prime non soldée … jours après l'effet ; commissions réclamées sans règlement depuis plus de … jours
 IMPAYE_APRES_JOURS = 30
 RECLAMATION_ANCIENNE_JOURS = 60
 
@@ -226,20 +228,23 @@ def _par_compagnie(cursor, p, ca):
 def _situation(cursor, jour, du=None, au=None):
     """Situation au jour, quel que soit l'exercice affiché : reversements, commissions, chèques, impayés, dérogations ;
     sauf le cumul des réclamations de commission, émises sur l'exercice affiché (du … au …)."""
-    # Primes encaissées à reverser, au-delà du délai de la convention de la compagnie (30 jours sinon)
+    delai_defaut = entier_parametre("alertes.delai_reversement_jours", DELAI_REVERSEMENT_JOURS)
+    impaye_apres = entier_parametre("alertes.impaye_apres_jours", IMPAYE_APRES_JOURS)
+    reclamation_ancienne = entier_parametre("alertes.reclamation_ancienne_jours", RECLAMATION_ANCIENNE_JOURS)
+    # Primes encaissées à reverser, au-delà du délai de la convention de la compagnie (réglage de l'administration sinon)
     delais = {c.idcompagnie: c.delai_reversement_jours for c in ConventionAssureur.objects.exclude(idcompagnie=None)
               if c.delai_reversement_jours}
     a_reverser = views_finance.encaissements_a_reverser()
     en_retard = []
     for l in a_reverser:
-        delai = delais.get(l["IdCompagnie"]) or DELAI_REVERSEMENT_JOURS
+        delai = delais.get(l["IdCompagnie"]) or delai_defaut
         if l["DateEncaissement"] and (jour - date.fromisoformat(l["DateEncaissement"])).days > delai:
             en_retard.append(l)
     plus_ancien = min((l["DateEncaissement"] for l in a_reverser if l["DateEncaissement"]), default=None)
 
     recap = views_finance.recapitulatif_commissions(jour=jour)
     total = recap["Total"]
-    anciennes = [r for r in recap["Reclamations"] if (r["Anciennete"] or 0) > RECLAMATION_ANCIENNE_JOURS]
+    anciennes = [r for r in recap["Reclamations"] if (r["Anciennete"] or 0) > reclamation_ancienne]
 
     cheques = _une(cursor, """
         SELECT COUNT(*) AS n, COALESCE(SUM(montantinitial), 0) AS m FROM stdcheque
@@ -252,7 +257,7 @@ def _situation(cursor, jour, du=None, au=None):
         WHERE {sql_reste()} > 0 AND q.dateeffet::date < %s AND q.dateexpiration::date >= %s
           AND EXISTS (SELECT 1 FROM stdcontrat c WHERE c.idquittance = q.idquittance AND c.numeropolice = q.numeropolice
                         AND {CONTRAT_VALIDE})
-    """, [jour - timedelta(days=IMPAYE_APRES_JOURS), jour])
+    """, [jour - timedelta(days=impaye_apres), jour])
     derogations = DemandeAutorisation.objects.filter(statut=StatutDemande.EN_ATTENTE).count()
 
     return {
@@ -261,16 +266,17 @@ def _situation(cursor, jour, du=None, au=None):
             "Compagnies": len({l["IdCompagnie"] for l in a_reverser}), "PlusAncien": plus_ancien,
             "EnRetard": {"Nombre": len(en_retard), "Montant": _franc(sum(l["ResteAReverser"] for l in en_retard)),
                          "Compagnies": len({l["IdCompagnie"] for l in en_retard})},
-            "DelaiJours": DELAI_REVERSEMENT_JOURS,
+            "DelaiJours": delai_defaut,
         },
         "Commissions": {
             "AReclamer": _franc(total["EnAttenteAReclamer"]), "Reclamees": _franc(total["EnAttenteReclamee"]),
             "Payees": _franc(total["CommissionPayee"]), "TauxRecouvrement": total["TauxRecouvrement"],
-            "ReclamationsAnciennes": {"Nombre": len(anciennes), "Montant": _franc(sum(r["Reste"] for r in anciennes))},
+            "ReclamationsAnciennes": {"Nombre": len(anciennes), "Montant": _franc(sum(r["Reste"] for r in anciennes)),
+                                      "ApresJours": reclamation_ancienne},
             "ReclamationsCumul": views_finance.cumul_reclamations(recap["Lignes"], du or date(jour.year, 1, 1), au or jour),
         },
         "ChequesEchus": {"Nombre": cheques["n"], "Montant": _franc(cheques["m"])},
-        "Impayes": {"Nombre": impayes["n"], "Montant": _franc(impayes["m"]), "ApresJours": IMPAYE_APRES_JOURS},
+        "Impayes": {"Nombre": impayes["n"], "Montant": _franc(impayes["m"]), "ApresJours": impaye_apres},
         "DerogationsEnAttente": derogations,
     }
 
@@ -300,7 +306,7 @@ def _alertes(s):
     if c["ReclamationsAnciennes"]["Nombre"]:
         alertes.append({
             "Code": "reclamations_anciennes", "Ton": "attention", "Vers": "/admin/commissions", "Droit": "commissions.view",
-            "Libelle": f"Bordereaux de commissions réclamés sans règlement depuis plus de {RECLAMATION_ANCIENNE_JOURS} jours",
+            "Libelle": f"Bordereaux de commissions réclamés sans règlement depuis plus de {c['ReclamationsAnciennes']['ApresJours']} jours",
             "Nombre": c["ReclamationsAnciennes"]["Nombre"], "Montant": c["ReclamationsAnciennes"]["Montant"],
         })
     if s["DerogationsEnAttente"]:

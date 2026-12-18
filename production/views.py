@@ -1330,6 +1330,14 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
     #   en_cours      autres contrats
     STATUTS_PORTEFEUILLE = ("en_cours", "a_renouveler", "echu", "renouvele", "resilie", "annule")
     DELAI_RENOUVELLEMENT_JOURS = 30
+
+    @staticmethod
+    def delai_renouvellement():
+        """« À renouveler » : échéance dans les … jours, réglage alertes.cockpit_echeance_jours (celui des échéances du cockpit, qui
+        renvoie ici), DELAI_RENOUVELLEMENT_JOURS à défaut."""
+        from configuration_api.parametrage import entier_parametre
+
+        return entier_parametre("alertes.cockpit_echeance_jours", ContratViewSet.DELAI_RENOUVELLEMENT_JOURS)
     # Tri du portefeuille (?ordre=effet, ?ordre=-prime…), le dernier contrat émis départageant
     ORDRES_PORTEFEUILLE = {
         "police": "numeropolice",
@@ -1469,7 +1477,7 @@ class ContratViewSet(ListModelMixin, RetrieveModelMixin, GenericViewSet):
                 When(dateexpiration__date__lt=aujourdhui, then=Value("echu")),
                 When(
                     se_renouvelle_annote=True,
-                    dateexpiration__date__lte=aujourdhui + timedelta(days=self.DELAI_RENOUVELLEMENT_JOURS),
+                    dateexpiration__date__lte=aujourdhui + timedelta(days=self.delai_renouvellement()),
                     then=Value("a_renouveler"),
                 ),
                 default=Value("en_cours"),

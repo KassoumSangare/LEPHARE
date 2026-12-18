@@ -12,12 +12,14 @@ const affichage = (p, v) => {
   if (p.Type === 'booleen') return ['true', '1', 'oui'].includes(String(v).toLowerCase()) ? 'Oui' : 'Non';
   if (['montant'].includes(p.Type)) return `${Number(v).toLocaleString('fr-FR')} F`;
   if (p.Type === 'texte_long') return String(v).split(/\r?\n/).length > 1 ? `${String(v).split(/\r?\n/).length} lignes` : v;
-  return `${v}${p.Unite ? ` ${p.Unite}` : ''}`;
+  const texte = ['decimal', 'pourcentage'].includes(p.Type) ? String(v).replace('.', ',') : v;
+  return `${texte}${p.Unite ? ` ${p.Unite}` : ''}`;
 };
 
 /**
  * Un paramètre (lephare_parametre) : saisie typée, unité, valeur d'origine, dernière modification.
  * `modifier` / `retablir` : appels d'enregistrement (par défaut, route des règles de gestion du cabinet).
+ * `lectureSeule` : valeur affichée sans saisie ni bouton (droit du domaine du réglage absent).
  */
 export const LigneParametre = ({
   parametre,
@@ -25,6 +27,7 @@ export const LigneParametre = ({
   modifier = parametrageApi.modifierParametre,
   retablir = parametrageApi.retablirParametre,
   lignes = 3,
+  lectureSeule = false,
 }) => {
   const { success, error: toastError } = useToast();
   const [valeur, setValeur] = useState(parametre.Valeur);
@@ -49,6 +52,10 @@ export const LigneParametre = ({
   let saisie;
   if (parametre.Type === 'image') {
     saisie = null;
+  } else if (lectureSeule) {
+    saisie = parametre.Type === 'texte_long'
+      ? <div className="ligne-parametre-lecture" style={{ whiteSpace: 'pre-line' }}>{parametre.Valeur || 'vide'}</div>
+      : <div className="ligne-parametre-lecture">{affichage(parametre, parametre.Valeur)}</div>;
   } else if (parametre.Type === 'booleen') {
     saisie = (
       <select className="form-control" value={['true', '1'].includes(String(valeur)) ? 'true' : 'false'} onChange={(e) => setValeur(e.target.value)}>
@@ -86,7 +93,7 @@ export const LigneParametre = ({
         </div>
       </div>
       <div>{saisie}</div>
-      <div style={{ display: 'flex', gap: '0.4rem' }}>
+      {!lectureSeule && <div style={{ display: 'flex', gap: '0.4rem' }}>
         <button type="button" className="btn btn-primary" disabled={!modifie || envoi} onClick={() => envoyer(false)} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.8rem' }}>
           {envoi ? <Loader2 size={14} className="spin" /> : <Save size={14} />} Enregistrer
         </button>
@@ -95,7 +102,7 @@ export const LigneParametre = ({
             <RotateCcw size={14} /> Rétablir
           </button>
         )}
-      </div>
+      </div>}
     </div>
   );
 };

@@ -16,6 +16,7 @@ import { useToast } from '../../../context/ToastContext';
 import { useAuth } from '../../../context/AuthContext';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { confirmer } from '../../../utils/dialogue';
+import { poursuivreMalgreDoublons } from '../../../utils/doublonsContrat';
 import { downloadBlob } from '../../../utils/exportUtils';
 import { branchesProduction, moduleDuProduit } from '../../../utils/parametrage';
 import { lienDevisReprise } from './modeReprise';
@@ -81,6 +82,7 @@ const FinaliserDevis = ({ idDevis, anneeLimite, onFini, onFermer }) => {
     setErreur('');
     if (!f.NumeroPoliceCompagnie.trim()) { setErreur('Saisissez le numéro de police de la compagnie.'); return; }
     if (Math.abs(ecart) > 2) { setErreur(`Écart de ${fcfa(ecart)} avec la quittance : modifiez le devis et imposez sa prime.`); return; }
+    if (!(await poursuivreMalgreDoublons(idDevis))) return;
     setEnvoi(true);
     try {
       const r = await repriseApi.finaliserDevis(idDevis, f);

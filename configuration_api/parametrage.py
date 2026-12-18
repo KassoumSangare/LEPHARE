@@ -17,6 +17,7 @@ la valeur d'origine prévue par l'appelant.
 import base64
 import binascii
 import json
+import logging
 import re
 import time
 from datetime import date
@@ -33,6 +34,7 @@ from autorisations.journal import completer_audit
 from .models import CompagnieDocument, ParametreGeneral, ParametreSite, Produit, ProduitParametre
 from .views_grilles_voyage import AUTHENTIFICATION, EstAdministrateur
 
+logger = logging.getLogger(__name__)
 
 def regles_garanties_auto():
     from .parametrage_auto import regles_garanties_json
@@ -100,6 +102,74 @@ def valeur_parametre(cle, defaut=None):
     try:
         return _convertir(*lu)
     except (ValueError, TypeError):
+        return defaut
+
+
+def entier_parametre(cle, defaut):
+    """Nombre entier d'un paramètre (jours, mois, nombre d'actes…), `defaut` s'il manque ou est illisible."""
+    valeur = valeur_parametre(cle, defaut)
+    try:
+        return int(valeur)
+    except (TypeError, ValueError):
+        return int(defaut)
+
+
+def texte_parametre(cle, defaut):
+    """Texte d'un paramètre sans espaces autour, `defaut` s'il manque ou est vide."""
+    return str(valeur_parametre(cle, "") or "").strip() or defaut
+
+
+def decimal_parametre(cle, defaut):
+    """Nombre décimal d'un paramètre (montant, taux, coefficient), `defaut` s'il manque ou est illisible."""
+    valeur = valeur_parametre(cle, defaut)
+    try:
+        return Decimal(str(valeur))
+    except (InvalidOperation, TypeError, ValueError):
+        return Decimal(str(defaut))
+
+
+# Réglages saisis en tableau, une ligne par élément et des colonnes séparées par « | » (texte_long) : nombre de colonnes,
+# colonnes en nombre (rang à partir de 0) et exemple montré en cas d'erreur
+TABLEAUX = {
+    "rafas.montants_entites": (3, (1, 2), "CLUB SAINT MICHEL | 1500000 | 0"),
+    "rafas.cotisations_convention": (3, (2,), "EXAT AGRICULTURE | CADRES | 701316"),
+}
+
+
+def _nombre_cellule(texte):
+    return Decimal(re.sub(r"[\s  ]", "", texte).replace(",", "."))
+
+
+def lire_tableau(texte, colonnes, numeriques=()):
+    """Lignes « a | b | c » d'un réglage en tableau : liste de listes, nombres convertis ; ValueError en nommant la ligne fautive."""
+    lignes = []
+    for rang, ligne in enumerate(str(texte or "").splitlines(), start=1):
+        if not ligne.strip():
+            continue
+        cellules = [c.strip() for c in ligne.split("|")]
+        if len(cellules) != colonnes or not all(cellules):
+            raise ValueError(f"ligne {rang} : {colonnes} valeurs séparées par « | » attendues")
+        for i in numeriques:
+            try:
+                cellules[i] = _nombre_cellule(cellules[i])
+            except (InvalidOperation, ValueError) as erreur:
+                raise ValueError(f"ligne {rang} : « {cellules[i]} » n'est pas un nombre") from erreur
+            if cellules[i] < 0:
+                raise ValueError(f"ligne {rang} : nombre négatif")
+        lignes.append(cellules)
+    return lignes
+
+
+def tableau_parametre(cle, defaut):
+    """Lignes d'un réglage en tableau (TABLEAUX), `defaut` (liste de listes) s'il manque ou est illisible."""
+    colonnes, numeriques, _ = TABLEAUX[cle]
+    texte = valeur_parametre(cle, None)
+    if texte is None:
+        return defaut
+    try:
+        return lire_tableau(texte, colonnes, numeriques)
+    except ValueError:
+        logger.warning("Réglage %s illisible : valeurs d'origine appliquées", cle)
         return defaut
 
 
@@ -176,6 +246,12 @@ def _valider_parametre(parametre, valeur):
         return str(typee)
     if parametre.Type == "date":
         return typee.isoformat()
+    if parametre.Cle in TABLEAUX:
+        colonnes, numeriques, exemple = TABLEAUX[parametre.Cle]
+        try:
+            lire_tableau(texte, colonnes, numeriques)
+        except ValueError as erreur:
+            raise ErreurParametrage(f"{parametre.Libelle} : {erreur} (exemple : {exemple}).") from erreur
     return _texte(texte, 2000 if parametre.Type == "texte_long" else 200, parametre.Libelle)
 
 

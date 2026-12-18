@@ -26,6 +26,7 @@ export const CATALOGUE = [
       { erreur: 'Contrat ou avenant émis par erreur, rien encaissé', correction: 'Le supprimer depuis sa fiche : le devis redevient confirmable.', lien: '/user/contracts', outil: 'Contrats', droit: 'contrats.delete' },
       { erreur: 'Le client renonce au contrat', correction: 'Avenant d’annulation ou de résiliation depuis la fiche du contrat.', lien: '/user/contracts', outil: 'Contrats', droit: 'contrats.cancel' },
       { erreur: 'Affaire antérieure mal saisie', correction: 'La corriger ou la supprimer depuis Affaires antérieures.', lien: '/user/reprises', outil: 'Affaires antérieures', droit: 'contrats.reprise' },
+      { erreur: 'Ayant droit IA « NAN » laissé par un ancien import Excel', correction: 'Le retirer, pour un client ou pour tous, depuis « À corriger ».', onglet: 'anomalies', outil: 'À corriger', droit: 'contrats.admin_update' },
     ],
   },
   {
