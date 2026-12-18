@@ -111,7 +111,7 @@ class CertificateDbApplicationViewSet(viewsets.ViewSet):
         if not serializer_class.is_valid():
             return Response(serializer_class.errors, status=status.HTTP_400_BAD_REQUEST)
         else:
-            user_id = request.user.id if request.user and request.user.is_authenticated else 1
+            user_id = request.user.id  # compte connecté (IsAuthenticated) : jamais un compte par défaut
             messages = RequestSender.send_certificate_application_from_db(
                 request.data["id_contrat"],
                 user_id,
@@ -132,7 +132,7 @@ class CheckApplicationStatusViewset(viewsets.ViewSet):
             reference_demande = request.data.get("reference_demande")
             if not reference_demande:
                 return Response({"detail": "reference_demande requise"}, status=status.HTTP_400_BAD_REQUEST)
-            user_id = request.user.id if request.user and request.user.is_authenticated else 1
+            user_id = request.user.id  # compte connecté (IsAuthenticated) : jamais un compte par défaut
             messages = RequestSender.application_status_check(
                 user_id,
                 reference_demande,

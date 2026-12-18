@@ -93,6 +93,7 @@ export const RechercheClient = ({ label, personne, onChoisir, onNouveau, erreur,
             onChange={(e) => { setTerme(e.target.value); onSaisie?.(e.target.value); if (!e.target.value) onChoisir(null); }}
             onFocus={() => resultats.length && setOuvert(true)}
             placeholder="Rechercher un client…"
+            data-recherche="non" // choix d'une personne du formulaire, jamais remis au retour sur la page
             style={{ paddingRight: '2.2rem' }}
           />
           <span style={{ position: 'absolute', right: '0.7rem', top: '50%', transform: 'translateY(-50%)', color: 'var(--text-muted)', display: 'flex' }}>

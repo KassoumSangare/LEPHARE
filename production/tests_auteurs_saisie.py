@@ -69,6 +69,13 @@ class Auteurs(SimpleTestCase):
         noms, _ = self._lire(au.auteurs_devis, [devis(50)], saisies={50: 8})
         self.assertEqual(noms[50]["saisi_par"], "")
 
+    def test_seule_la_creation_journalisee_designe_l_auteur(self):
+        # Une modification par un collègue n'en fait jamais l'auteur (traçabilité, 2026-12-18)
+        _, requetes = self._lire(au.auteurs_devis, [devis(150)], saisies={150: 8})
+        recherche = next(sql for sql, _ in requetes if "DISTINCT ON" in sql)
+        self.assertIn("action = 'devis.create'", recherche)
+        self.assertNotIn("devis.update", recherche)
+
     def test_journal_vide(self):
         noms, _ = self._lire(au.auteurs_devis, [devis(150)], premier=None, saisies={150: 8})
         self.assertEqual(noms[150]["saisi_par"], "")

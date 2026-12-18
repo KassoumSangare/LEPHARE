@@ -84,8 +84,8 @@ export const SubscriptionIssuanceModal = ({
     setIsSubmitting(true);
     try {
       const auditLog = {
-        gestionnaire_nom: user?.nomcomplet || user?.username || 'Gestionnaire Production',
-        gestionnaire_id: user?.id || 1,
+        gestionnaire_nom: user?.nomcomplet || user?.username || '',
+        gestionnaire_id: user?.id ?? null,
         date_emission: new Date().toISOString(),
         assureur: quote.compagnie,
         produit: quote.produit,

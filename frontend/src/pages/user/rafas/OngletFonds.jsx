@@ -4,13 +4,14 @@ import {
   Ban, Banknote, Building2, Check, CircleAlert, Coins, HandCoins, LineChart, Loader2, Plus, Printer, ReceiptText, ShieldCheck, Trash2, TrendingUp, Undo2, UserMinus,
   UserPlus, Users, Wallet,
 } from 'lucide-react';
-import { rafasApi } from '../../../api/endpoints';
+import { rafasApi, settingsApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
 import { confirmer, saisirTexte } from '../../../utils/dialogue';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { imprimerAppel, imprimerFacture, imprimerMouvement } from '../../../utils/impressionsRafas';
 import Modal from '../../../components/common/Modal';
+import { ChoixBanque } from '../../../components/cash/BanqueModal';
 import { Cadre, ColonnesSignees, Courbes, Jauge } from '../sante/consommations/graphiques';
 import {
   Badge, Carte, Champ, ChampMontant, Constats, Sommaire, Tableau, Tuile, dateFr, entier, francs, francsCourts, libelleRang, moisFr, pct, periode, seuilFonds,
@@ -27,11 +28,15 @@ const PRELEVEMENT = ['PRELEVEMENT', 'Prélevé sur la provision'];
 const libelleMode = (m) => ([...MODES, PRELEVEMENT].find((x) => x[0] === m) || [m, m || '-'])[1];
 const aujourdhui = () => new Date().toISOString().slice(0, 10);
 const joursEntre = (du, au) => Math.round((new Date(`${au}T00:00:00`) - new Date(`${du}T00:00:00`)) / 86400000) + 1;
-const jourSuivant = (iso) => {
+const plusJours = (iso, n) => {
+  if (!iso) return '';
   const x = new Date(`${iso}T00:00:00`);
-  x.setDate(x.getDate() + 1);
+  x.setDate(x.getDate() + n);
   return `${x.getFullYear()}-${String(x.getMonth() + 1).padStart(2, '0')}-${String(x.getDate()).padStart(2, '0')}`;
 };
+const jourSuivant = (iso) => plusJours(iso, 1);
+// Délai de versement d'un appel de fonds rempli d'office (choix du 2026-12-18 : les courriers d'OREOLE n'en fixent pas), modifiable
+const DELAI_VERSEMENT = 30;
 
 /* Entités du groupe souscripteur (demande du 2026-12-07 : « les entités d'EXAT peuvent être séparées ») : le serveur les lit dans les libellés
    des collèges ; fonds.EntitesSeparables (migration 0248) et plusieurs entités : appels, versements et factures se rattachent à l'une d'elles. */
@@ -67,16 +72,22 @@ const reportEntite = (fonds, entite) => {
   return r && r.Solde < 0 ? r : null;
 };
 
+// Appel de fonds d'UNE entreprise (consigne de l'utilisateur du 2026-12-18 : « l'appel de fonds est fait séparément pour les deux entreprises ») :
+// dans la vue de tout le groupe, l'entreprise se choisit, d'office la première à qui un appel est conseillé
 const FormulaireAppel = ({ fonds, ouvert, onFermer, onValider }) => {
   const [d, setD] = useState({});
   const [lignes, setLignes] = useState([]);
+  const [choix, setChoix] = useState(0);
   const ex = fonds.Exercice;
   useEffect(() => {
     if (!ouvert) return;
-    setD({ date_appel: aujourdhui(), objet: fonds.Appels.length ? 'Réapprovisionnement du fonds' : 'Provision initiale pour dépenses de santé', date_limite: '',
-      factures_stock: '', factures_stock_au: '' });
+    const jour = aujourdhui();
+    setD({ date_appel: jour, objet: fonds.Appels.length ? 'Réapprovisionnement du fonds' : 'Provision initiale pour dépenses de santé',
+      date_limite: plusJours(jour, DELAI_VERSEMENT), factures_stock: '', factures_stock_au: jour });
     // Vue d'ensemble d'un groupe : une ligne par entité, à son appel conseillé ; sinon l'entité affichée ou l'entité unique
     const sources = fonds.ParEntite || [{ Entite: fonds.Entite || (fonds.Entites || [])[0] || '', AppelConseille: fonds.AppelConseille, AppelSaisi: fonds.AppelSaisi, EnAttente: fonds.EnAttente, DernierMois: fonds.DernierMois }];
+    const conseillee = sources.findIndex((e) => e.AppelConseille > 0);
+    setChoix(conseillee >= 0 ? conseillee : 0);
     setLignes(sources.map((e) => {
       const siennes = fonds.Appels.filter((a) => !fonds.ParEntite || a.entite === e.Entite);
       const precedents = siennes.filter(baseConnue);
@@ -88,10 +99,15 @@ const FormulaireAppel = ({ fonds, ouvert, onFermer, onValider }) => {
     }));
   }, [ouvert, fonds, ex.date_effet]);
   const changer = (i, champ, v) => setLignes((ls) => ls.map((l, j) => (j === i ? { ...l, [champ]: v } : l)));
-  const total = lignes.reduce((s, l) => s + (Number(l.montant) || 0), 0);
+  // Date limite et date d'évaluation des factures en stock suivent la date de l'appel tant qu'elles n'ont pas été changées
+  const changerDate = (v) => setD((x) => ({ ...x, date_appel: v,
+    date_limite: x.date_limite === plusJours(x.date_appel, DELAI_VERSEMENT) ? plusJours(v, DELAI_VERSEMENT) : x.date_limite,
+    factures_stock_au: x.factures_stock_au === x.date_appel ? v : x.factures_stock_au }));
+  const ligne = lignes[choix];
   const conseil = (l) => (l.conseille ? `${l.saisi ? 'Au moins' : 'Conseillé :'} ${francs(l.conseille)}` : l.attente ? `${francs(l.attente)} appelés restent à verser` : undefined);
   const groupe = lignes.length > 1;
   const factures = avecAnnulation(fonds);
+  const pret = Boolean(ligne && Number(ligne.montant) > 0 && d.date_appel);
   const caseReport = (l, i) => (l.reportMontant > 0 ? (
     <label className="cs-filtre en-ligne">
       <input type="checkbox" checked={l.report} onChange={(e) => changer(i, 'report', e.target.checked)} />
@@ -99,52 +115,40 @@ const FormulaireAppel = ({ fonds, ouvert, onFermer, onValider }) => {
     </label>
   ) : null);
   return (
-    <Modal isOpen={ouvert} onClose={onFermer} size={groupe ? 'large' : undefined} title="Appel de fonds au souscripteur"
+    <Modal isOpen={ouvert} onClose={onFermer} title="Appel de fonds au souscripteur"
       subtitle="Provision mise à la disposition du cabinet pour faire face aux dépenses de santé">
       <div className="rafas-grille-2">
-        <Champ libelle="Date de l'appel" requis><input type="date" className="form-control" value={d.date_appel || ''} onChange={(e) => setD({ ...d, date_appel: e.target.value })} /></Champ>
+        {groupe && (
+          <Champ libelle="Entreprise" requis large>
+            <select className="form-control" value={choix} onChange={(e) => setChoix(Number(e.target.value))}>
+              {lignes.map((l, i) => <option key={l.entite} value={i}>{l.entite}</option>)}
+            </select>
+          </Champ>
+        )}
+        <Champ libelle="Date de l'appel" requis><input type="date" className="form-control" value={d.date_appel || ''} onChange={(e) => changerDate(e.target.value)} /></Champ>
         <Champ libelle="À verser au plus tard"><input type="date" className="form-control" value={d.date_limite || ''} onChange={(e) => setD({ ...d, date_limite: e.target.value })} /></Champ>
-        {!groupe && lignes[0] && (
+        {ligne && (
           <>
-            <Champ libelle="Montant (F)" requis aide={conseil(lignes[0])}><ChampMontant valeur={lignes[0].montant} onChange={(v) => changer(0, 'montant', v)} /></Champ>
-            <Champ libelle="Sinistres à payer"><input className="form-control" maxLength={300} value={lignes[0].actes} onChange={(e) => changer(0, 'actes', e.target.value)} /></Champ>
-            {factures && <Champ libelle="N° de facture" requis><input className="form-control" maxLength={60} value={lignes[0].numero_facture} onChange={(e) => changer(0, 'numero_facture', e.target.value.toUpperCase())} /></Champ>}
+            <Champ libelle="Montant (F)" requis aide={conseil(ligne)}><ChampMontant key={ligne.entite} valeur={ligne.montant} onChange={(v) => changer(choix, 'montant', v)} /></Champ>
+            <Champ libelle="Sinistres à payer"><input className="form-control" maxLength={300} value={ligne.actes} onChange={(e) => changer(choix, 'actes', e.target.value)} /></Champ>
+            {factures && <Champ libelle="N° de facture"><input className="form-control" value={ligne.numero_facture} readOnly /></Champ>}
           </>
         )}
-        <Champ libelle="Objet" large={groupe}><input className="form-control" value={d.objet || ''} onChange={(e) => setD({ ...d, objet: e.target.value })} /></Champ>
-        {!groupe && lignes[0] && caseReport(lignes[0], 0) && <div className="rafas-champ large">{caseReport(lignes[0], 0)}</div>}
-        {groupe && (
-          <div className="rafas-champ large">
-            <span className="form-label">Montant par entité</span>
-            <div className="table-wrapper">
-              <table className="data-table" style={{ fontSize: '0.85rem' }}>
-                <thead><tr><th>Entité</th><th>Sinistres à payer</th>{factures && <th>N° de facture</th>}<th className="cs-nombre">Montant (F)</th></tr></thead>
-                <tbody>
-                  {lignes.map((l, i) => (
-                    <tr key={l.entite}>
-                      <td><span className="rafas-facture"><strong>{l.entite}</strong>{conseil(l) && <span>{conseil(l)}</span>}</span>{caseReport(l, i)}</td>
-                      <td><input className="form-control" maxLength={300} value={l.actes} onChange={(e) => changer(i, 'actes', e.target.value)} aria-label={`Sinistres à payer, ${l.entite}`} /></td>
-                      {factures && <td style={{ minWidth: 190 }}><input className="form-control" maxLength={60} value={l.numero_facture} onChange={(e) => changer(i, 'numero_facture', e.target.value.toUpperCase())} aria-label={`Numéro de facture, ${l.entite}`} /></td>}
-                      <td style={{ minWidth: 150 }}><ChampMontant valeur={l.montant} onChange={(v) => changer(i, 'montant', v)} aria-label={`Montant appelé, ${l.entite}`} /></td>
-                    </tr>
-                  ))}
-                </tbody>
-                <tfoot><tr><td colSpan={factures ? 3 : 2}>Total</td><td className="cs-nombre">{francs(total)}</td></tr></tfoot>
-              </table>
-            </div>
-          </div>
-        )}
+        <Champ libelle="Objet"><input className="form-control" value={d.objet || ''} onChange={(e) => setD({ ...d, objet: e.target.value })} /></Champ>
+        {ligne && caseReport(ligne, choix) && <div className="rafas-champ large">{caseReport(ligne, choix)}</div>}
         <Champ libelle="Factures en stock à solder (F)"><ChampMontant valeur={d.factures_stock} onChange={(v) => setD({ ...d, factures_stock: v })} /></Champ>
-        <Champ libelle="Évaluées au"><input type="date" className="form-control" value={d.factures_stock_au || ''} onChange={(e) => setD({ ...d, factures_stock_au: e.target.value })} /></Champ>
+        {Number(d.factures_stock) > 0 && (
+          <Champ libelle="Évaluées au"><input type="date" className="form-control" value={d.factures_stock_au || ''} onChange={(e) => setD({ ...d, factures_stock_au: e.target.value })} /></Champ>
+        )}
       </div>
       <div className="rafas-pied-assistant">
         <button type="button" className="btn btn-secondary" onClick={onFermer}>Annuler</button>
         <button type="button" className="btn btn-primary rafas-bouton"
-          disabled={!total || !d.date_appel || (factures && lignes.some((l) => Number(l.montant) > 0 && !String(l.numero_facture || '').trim()))}
+          disabled={!pret}
           onClick={() => onValider({ ...d, factures_stock_au: d.factures_stock ? d.factures_stock_au : '',
-            lignes: lignes.filter((l) => Number(l.montant) > 0).map((l) => ({ entite: l.entite, montant: l.montant, actes: l.actes,
-              numero_facture: factures ? l.numero_facture : '', report: l.reportMontant > 0 && l.report })) })}>
-          <Check size={15} /> {groupe ? `Émettre ${lignes.filter((l) => Number(l.montant) > 0).length > 1 ? 'les appels' : "l'appel"} : ${francs(total)}` : "Émettre l'appel"}
+            lignes: [{ entite: ligne.entite, montant: ligne.montant, actes: ligne.actes, numero_facture: '',
+              report: ligne.reportMontant > 0 && ligne.report }] })}>
+          <Check size={15} /> {groupe && ligne ? `Émettre l'appel pour ${ligne.entite}` : "Émettre l'appel"}
         </button>
       </div>
     </Modal>
@@ -171,15 +175,31 @@ const fraisEntite = (fonds, entite) => {
   return emis || !montant ? null : { Honoraires: x.Budget.Honoraires, Commission: x.Budget.Commission, Total: montant, Versements: x.Versements || 0 };
 };
 
+// Banque choisie dans la liste du paramétrage (demande du 2026-12-18), pour les virements et les chèques ; le versement garde son nom
+const AVEC_BANQUE = ['VIREMENT', 'CHEQUE'];
+const nomBanque = (b) => String(b?.libelle || '').trim();
+
 const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
   const [d, setD] = useState({});
+  const [banques, setBanques] = useState(null);
   useEffect(() => {
-    if (ouvert) setD({ date_versement: aujourdhui(), montant: appel ? appel.reste : '', mode: 'VIREMENT', reference: '', banque: '', idappel: appel?.idappel || '', entite: fonds.Entite || '', prelever: null });
+    if (ouvert) setD({ date_versement: aujourdhui(), montant: appel ? appel.reste : '', mode: null, reference: '', idbanque: null, idappel: appel?.idappel || '', entite: fonds.Entite || '', prelever: null });
   }, [ouvert, appel, fonds.Entite]);
+  useEffect(() => {
+    if (!ouvert || banques) return;
+    settingsApi.getBanques().then((l) => setBanques(Array.isArray(l) ? l : [])).catch(() => setBanques([]));
+  }, [ouvert, banques]);
   const ouverts = fonds.Appels.filter((x) => x.reste > 0);
   const choixEntite = plusieursEntites(fonds) && !d.idappel;
   const appelChoisi = ouverts.find((o) => String(o.idappel) === String(d.idappel));
   const entite = appelChoisi ? appelChoisi.entite : (d.entite || fonds.Entite || (fonds.Entites || [])[0] || '');
+  // Mode et banque repris du dernier versement de la même entreprise tant qu'ils ne sont pas changés (noms comparés sans accents ni casse)
+  const entiteConnue = !plusieursEntites(fonds) || Boolean(appelChoisi || d.entite || fonds.Entite);
+  const precedent = entiteConnue ? [...(fonds.ListeVersements || [])].reverse().find((v) => !v.annule && (!plusieursEntites(fonds) || memeEntite(v.entite, entite))) : null;
+  const mode = d.mode ?? (precedent && MODES.some(([m]) => m === precedent.mode) ? precedent.mode : 'VIREMENT');
+  const avecBanque = AVEC_BANQUE.includes(mode);
+  const banqueReprise = precedent?.banque ? (banques || []).find((b) => memeEntite(nomBanque(b), precedent.banque)) : null;
+  const idbanque = d.idbanque ?? (banqueReprise ? String(banqueReprise.idbanque) : '');
   const frais = plusieursEntites(fonds) && !entite ? null : fraisEntite(fonds, entite);
   // Premier versement de l'entité : prélèvement coché d'office ; une entité déjà approvisionnée sans honoraires facturés (réglés à part) : décoché
   const prelever = Boolean(frais) && (d.prelever ?? frais.Versements === 0);
@@ -195,9 +215,14 @@ const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
         {choixEntite && <ChoixEntite fonds={fonds} valeur={d.entite} onChange={(v) => setD({ ...d, entite: v })} />}
         <Champ libelle="Date du versement" requis><input type="date" className="form-control" value={d.date_versement || ''} onChange={(e) => setD({ ...d, date_versement: e.target.value })} /></Champ>
         <Champ libelle="Montant (F)" requis><ChampMontant valeur={d.montant} onChange={(v) => setD({ ...d, montant: v })} /></Champ>
-        <Champ libelle="Mode"><select className="form-control" value={d.mode} onChange={(e) => setD({ ...d, mode: e.target.value })}>{MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Champ>
+        <Champ libelle="Mode"><select className="form-control" value={mode} onChange={(e) => setD({ ...d, mode: e.target.value })}>{MODES.map(([v, l]) => <option key={v} value={v}>{l}</option>)}</select></Champ>
         <Champ libelle="Référence"><input className="form-control" value={d.reference || ''} onChange={(e) => setD({ ...d, reference: e.target.value })} placeholder="N° de virement ou de chèque" /></Champ>
-        <Champ libelle="Banque"><input className="form-control" value={d.banque || ''} onChange={(e) => setD({ ...d, banque: e.target.value })} /></Champ>
+        {avecBanque && (
+          <Champ libelle="Banque">
+            <ChoixBanque banques={banques || []} value={idbanque} libelleVide={banques ? 'Choisir' : 'Chargement…'}
+              onChange={(v) => setD({ ...d, idbanque: String(v) })} onBanqueCreee={(b) => setBanques((l) => [...(l || []), b])} />
+          </Champ>
+        )}
         {frais && (
           <label className="rafas-importer-aussi" style={{ gridColumn: '1 / -1' }}>
             <input type="checkbox" checked={prelever} onChange={(e) => setD({ ...d, prelever: e.target.checked })} />
@@ -211,7 +236,9 @@ const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
       <div className="rafas-pied-assistant">
         <button type="button" className="btn btn-secondary" onClick={onFermer}>Annuler</button>
         <button type="button" className="btn btn-primary rafas-bouton" disabled={!d.montant || !d.date_versement || (choixEntite && !d.entite)}
-          onClick={() => onValider({ ...d, idappel: d.idappel || null, entite: d.idappel ? '' : d.entite, prelever_frais: prelever })}><Check size={15} /> Enregistrer</button>
+          onClick={() => onValider({ date_versement: d.date_versement, montant: d.montant, mode, reference: d.reference,
+            banque: avecBanque ? nomBanque((banques || []).find((b) => String(b.idbanque) === idbanque)) : '',
+            idappel: d.idappel || null, entite: d.idappel ? '' : d.entite, prelever_frais: prelever })}><Check size={15} /> Enregistrer</button>
       </div>
     </Modal>
   );
@@ -569,7 +596,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
       </select>
     );
   };
-  // Lettre d'appel : elle présente tous les appels émis le même jour, toutes entités ; une entité affichée relit l'exercice entier
+  // Lettre d'appel : celle de l'entreprise de l'appel (un appel, une lettre par entreprise) ; une entité affichée relit l'exercice entier
   const imprimerLettre = async (x) => {
     if (!fonds.Entite) { imprimerAppel(conv, fonds, x); return; }
     try {
@@ -839,7 +866,7 @@ const OngletFonds = ({ id, convention, onModifie }) => {
           pied={{ Libelle: 'Total', Familles: fonds.Colleges.reduce((s, c) => s + c.Familles, 0),
             FamillesApresMouvements: fonds.Colleges.reduce((s, c) => s + (c.FamillesApresMouvements || 0), 0),
             FamillesReelles: fonds.BudgetReel ? fonds.Colleges.reduce((s, c) => s + (c.FamillesReelles || 0), 0) : null, Cotisation: null, Budget: budget.Cotisations, BudgetReel: budget.Cotisations, Code: '' }} />
-        {fonds.FamillesNonRattachees > 0 && <p className="cs-note">{`${entier(fonds.FamillesNonRattachees)} familles de l'effectif relèvent de collèges du gestionnaire non rattachés : onglet Fichiers du gestionnaire.`}</p>}
+        {fonds.FamillesNonRattachees > 0 && <p className="cs-note">{fonds.FamillesNonRattachees === 1 ? "1 famille de l'effectif relève d'un collège du gestionnaire non rattaché : onglet Fichiers du gestionnaire." : `${entier(fonds.FamillesNonRattachees)} familles de l'effectif relèvent de collèges du gestionnaire non rattachés : onglet Fichiers du gestionnaire.`}</p>}
       </Carte>
 
       <Carte id="fonds-mouvements" className="rafas-ancre" titre="Incorporations et retraits" sousTitre="Familles entrées dans un collège ou sorties en cours d'exercice : elles ajustent les cotisations, les honoraires et la commission."
@@ -883,13 +910,13 @@ const OngletFonds = ({ id, convention, onModifie }) => {
         </>}>
         <Tableau vide={filtre ? 'Aucun appel de fonds sur la période.' : 'Aucun appel de fonds sur cet exercice.'} colonnes={[
           { cle: 'numero', libelle: 'Appel', rendu: (x) => (
-            <span className="rafas-facture">
+            <span className="rafas-facture souple">
               <strong>{x.numero_facture || x.numero}</strong>
               <span>{`${x.rang ? `${rangLettre(x.rang)} appel, ` : ''}le ${dateFr(x.date_appel)}${x.numero_facture ? `, ${x.numero}` : ''}`}</span>
             </span>
           ) },
           ...(vueEnsemble ? [{ cle: 'entite', libelle: 'Entité', rendu: (x) => celluleEntite('appels', x.idappel, x.entite, true) }] : []),
-          { cle: 'objet', libelle: 'Objet', rendu: (x) => <span className="rafas-facture">{x.objet}{x.base?.Actes ? <span>{x.base.Actes}</span> : null}</span> },
+          { cle: 'objet', libelle: 'Objet', rendu: (x) => <span className="rafas-facture souple">{x.objet}{x.base?.Actes ? <span>{x.base.Actes}</span> : null}</span> },
           // Base de la demande, gardée avec l'appel : consommation connue et provision disponible au jour de l'appel
           { cle: 'base', libelle: "Consommation à l'appel", nombre: true, rendu: (x) => (baseConnue(x) ? (
             <span className="rafas-facture droite"><strong>{francs(x.base.Depenses)}</strong><span>{x.base.DernierMois ? `jusqu'à fin ${moisFr(x.base.DernierMois).toLowerCase()}` : 'aucun relevé'}</span></span>
@@ -977,8 +1004,8 @@ const OngletFonds = ({ id, convention, onModifie }) => {
 
       <FormulaireAppel fonds={fonds} ouvert={fenetre?.type === 'appel'} onFermer={() => setFenetre(null)}
         onValider={async (d) => {
-          const r = await action(() => rafasApi.creerAppel(ex.idexercice, d), (d.lignes || []).length > 1 ? 'Appels de fonds émis.' : 'Appel de fonds émis.');
-          // Lettre des appels créés (une seule pour toutes les entités, même date) : le serveur renvoie le fonds de tout l'exercice
+          const r = await action(() => rafasApi.creerAppel(ex.idexercice, d), 'Appel de fonds émis.');
+          // Lettre de l'appel créé, à son entreprise seule : le serveur renvoie le fonds de tout l'exercice
           const appel = r?.Numero ? r.Appels.find((x) => x.idappel === r.IdAppel) : null;
           if (appel) imprimerAppel(conv, r, appel);
         }} />

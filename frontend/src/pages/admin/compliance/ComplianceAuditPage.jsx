@@ -45,12 +45,13 @@ export const ComplianceAuditPage = () => {
             // Normaliser les données du journal
             const normalized = logs.map((l, idx) => ({
               id: l.id || `audit-${idx + 1}`,
-              horodatage: l.date_creation ? l.date_creation.replace('T', ' ').substring(0, 19) : (l.horodatage || '2026-09-06'),
-              utilisateur: l.auteur || l.utilisateur || 'Opérateur CIMA',
+              horodatage: l.date_creation ? l.date_creation.replace('T', ' ').substring(0, 19) : '',
+              // Auteur et adresse réellement enregistrés, jamais une valeur inventée
+              utilisateur: l.auteur || 'Non enregistré',
               action: l.type_operation || l.action || 'TRAÇABILITÉ',
               entite: l.reference_reglementaire || l.objet || 'CIMA Art. 13',
               details: l.description || l.details || '',
-              ip: l.ip || '192.168.1.15',
+              ip: l.adresse_ip || '',
               gravite: l.gravite || (l.statut_conformite === 'CONFORME' || l.statut === 'SUCCÈS' ? 'info' : (l.statut_conformite === 'ALERTE' ? 'warning' : 'danger')),
             }));
             setAuditLogs(normalized);

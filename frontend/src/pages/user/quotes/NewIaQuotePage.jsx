@@ -1488,6 +1488,7 @@ export const NewIaQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Rechercher un client..."
+                data-recherche="non" // choix d'une personne du formulaire, jamais remis au retour sur la page
                 value={rechercheSouscripteur}
                 onChange={(e) => { setRechercheSouscripteur(e.target.value); setListeSouscripteurOuverte(true); }}
                 onFocus={() => setListeSouscripteurOuverte(true)}
@@ -1555,6 +1556,7 @@ export const NewIaQuotePage = () => {
                     type="text"
                     className="form-control"
                     placeholder="Rechercher un assuré..."
+                    data-recherche="non" // choix d'une personne du formulaire, jamais remis au retour sur la page
                     value={rechercheAssure}
                     onChange={(e) => { setRechercheAssure(e.target.value); setListeAssureOuverte(true); }}
                     onFocus={() => setListeAssureOuverte(true)}

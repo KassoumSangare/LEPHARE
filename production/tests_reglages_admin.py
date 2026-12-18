@@ -25,10 +25,12 @@ from sante import consommations, consommations_analyse, consommations_pilotage, 
 
 MIGRATION = importlib.import_module("production.migrations.0262_reglages_suivi_rafas_consommations")
 REGLAGES = {p[1]: p for p in MIGRATION.PARAMETRES}
+# valeurs de départ mises à jour depuis (0264 : appel de fonds de CLUB SAINT MICHEL repris des courriers d'OREOLE)
+MISES_A_JOUR = importlib.import_module("production.migrations.0264_rafas_appel_club_saint_michel").NOUVELLES
 
 
 def valeur(cle):
-    return REGLAGES[cle][5]
+    return MISES_A_JOUR.get(cle, REGLAGES[cle][5])
 
 
 @contextmanager

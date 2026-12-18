@@ -196,7 +196,7 @@ export const DocumentManagementPage = () => {
       formData.append('entite_type', 'contrat');
       formData.append('entite_id', entity);
       formData.append('statut_validation', 'Validé');
-      formData.append('auteur', 'Opérateur LE PHARE');
+      // Auteur : le compte connecté, inscrit par le serveur
 
       await documentApi.uploadDocument(formData);
     } catch (err) {

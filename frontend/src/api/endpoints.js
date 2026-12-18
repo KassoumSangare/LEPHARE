@@ -1440,6 +1440,11 @@ export const rafasApi = {
   proposerConvention: async (fichier) => (await apiClient.post('/rafas/conventions/proposition/', fichierConsommations(fichier), { ...multipartRafas, timeout: 300000 })).data,
   lire: async (id) => (await apiClient.get(`/rafas/conventions/${id}/`, { timeout: 120000 })).data,
   modifier: async (id, convention) => (await apiClient.put(`/rafas/conventions/${id}/`, { Convention: convention })).data,
+  // Suppression définitive (droit rafas.delete) : ce qu'elle emporte ou ce qui l'empêche, puis suppression avec le motif (en-tête X-Motif)
+  preparerSuppression: async (id) => (await apiClient.get(`/rafas/conventions/${id}/suppression/`)).data,
+  supprimer: async (id, motif) => (await apiClient.delete(`/rafas/conventions/${id}/suppression/`, {
+    headers: { 'X-Motif': encodeURIComponent(motif) }, motifEnvoye: true,
+  })).data,
   ajouterExercice: async (id, exercice) => (await apiClient.post(`/rafas/conventions/${id}/exercices/`, exercice)).data,
   renouveler: async (id, familles) => (await apiClient.post(`/rafas/conventions/${id}/exercices/`, { renouvellement: true, familles })).data,
   modifierExercice: async (id, idExercice, exercice) => (await apiClient.put(`/rafas/conventions/${id}/exercices/${idExercice}/`, exercice)).data,

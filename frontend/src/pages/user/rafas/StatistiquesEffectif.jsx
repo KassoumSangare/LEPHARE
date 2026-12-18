@@ -355,15 +355,19 @@ const StatistiquesEffectif = ({ id, situation, entrepriseFiltre }) => {
   const { error: toastError } = useToast();
   const [stats, setStats] = useState(null);
   const [reference, setReference] = useState('');
+  // effectif analysé : d'office celui de la période ; un autre (liste d'OREOLE plus récente, effectif antérieur) se choisit dans l'en-tête
+  const [choisie, setChoisie] = useState('');
+  const analysee = choisie || situation;
   const [entreprise, setEntreprise] = useState('');
   const [vue, setVue] = useState('zones-sexe');
   const [export_, setExport] = useState(false);
   useEffect(() => {
     let annule = false;
     setStats(null);
-    rafasApi.statistiques(id, { situation, reference }).then((r) => { if (!annule) setStats(r); }).catch((err) => toastError(messageErreurApi(err)));
+    rafasApi.statistiques(id, { situation: analysee, reference }).then((r) => { if (!annule) setStats(r); }).catch((err) => toastError(messageErreurApi(err)));
     return () => { annule = true; };
-  }, [id, situation, reference, toastError]);
+  }, [id, analysee, reference, toastError]);
+  useEffect(() => { setChoisie(''); setReference(''); }, [situation]);
   const liste = stats?.Entreprises || [];
   const e = liste.find((x) => x.Entreprise === entreprise) || liste.find((x) => x.Entreprise === entrepriseFiltre) || liste[0];
   const vues = e ? VUES.filter((v) => !v.zones || e.Zones.length) : VUES;
@@ -371,7 +375,7 @@ const StatistiquesEffectif = ({ id, situation, entrepriseFiltre }) => {
   const exporter = async () => {
     setExport(true);
     try {
-      const r = await rafasApi.statistiquesExcel(id, { situation, reference, entreprise: e.Entreprise });
+      const r = await rafasApi.statistiquesExcel(id, { situation: analysee, reference, entreprise: e.Entreprise });
       telecharger(r.data, nomFichier(r, 'Statistiques effectif.xlsx'));
     } catch (err) {
       toastError(messageErreurApi(err));
@@ -390,6 +394,11 @@ const StatistiquesEffectif = ({ id, situation, entrepriseFiltre }) => {
       sousTitre={`${libelleSituation(stats.Situation)} ; âge au ${stats.AgeAu}.`}
       actions={(
         <>
+          {(stats.Situations || []).length > 1 && (
+            <select className="form-control rafas-stats-reference" value={stats.Situation?.IdImport || ''} onChange={(ev) => { setChoisie(ev.target.value); setReference(''); }} aria-label="Effectif analysé">
+              {stats.Situations.map((x) => <option key={x.IdImport} value={x.IdImport}>{libelleSituation(x)}</option>)}
+            </select>
+          )}
           {autres.length > 0 && (
             <select className="form-control rafas-stats-reference" value={reference || stats.Reference?.IdImport || 'aucun'} onChange={(ev) => setReference(ev.target.value)} aria-label="Comparer avec">
               {autres.map((x) => <option key={x.IdImport} value={x.IdImport}>{`Comparer avec : ${libelleSituation(x)}`}</option>)}

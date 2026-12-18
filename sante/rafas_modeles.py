@@ -31,9 +31,12 @@ MONTANT_APPEL_FONDS = 40000000
 DEFAUTS_EXERCICE = {"taux_honoraires": 8.5, "taux_commission": 6.5, "mois_provision": 3, "seuil_alerte_mois": 1,
                     "seuil_alerte_montant": SEUIL_ALERTE_FONDS, "montant_appel": MONTANT_APPEL_FONDS}
 # Seuil d'alerte et appel de fonds propres à une entreprise du groupe, à défaut de ceux de l'exercice (réponse de l'utilisateur du
-# 2026-12-14 pour CLUB SAINT MICHEL, 7 familles et 2,5 M de cotisations par an : « met seuil à 1,5M et le montant d'appel sera saisi ») ;
-# appel 0 = montant saisi à chaque appel de fonds. Un exercice peut fixer d'autres valeurs (montants_entites, migration production 0255).
-MONTANTS_ENTITES = {"CLUB SAINT MICHEL": {"seuil": 1500000, "appel": 0}}
+# 2026-12-14 pour CLUB SAINT MICHEL, 7 familles et 2,5 M de cotisations par an : « met seuil à 1,5M »). Montant d'un appel repris des courriers
+# d'OREOLE (consigne du 2026-12-18 : « regarde dans les courriers pour avoir le bon montant pour chaque entreprise ») : CLUB SAINT MICHEL
+# 1 200 000 F (factures 01-RAF-KOT/APPRORAFAS-024 et 01-RAF-CSM/APPRORAFAS-025, situation de compte 2024) ; EXAT AGRICULTURE 40 000 000 F
+# (appels 01 à 03-REM-MUC/APPRORAFAS-026), celui de l'exercice. Appel 0 = montant saisi à chaque appel de fonds. Un exercice peut fixer
+# d'autres valeurs (montants_entites, migration production 0255) ; le réglage rafas.montants_entites remplace ce défaut (migration 0264).
+MONTANTS_ENTITES = {"CLUB SAINT MICHEL": {"seuil": 1500000, "appel": 1200000}}
 # Quota d'alerte automatique du barème : à partir du 15e bon de prise en charge, à partir de 200 000 F de frais pharmaceutiques
 ALERTE_BONS = 15
 ALERTE_PHARMACIE = 200000
@@ -173,4 +176,6 @@ def college_type(categorie, libelle=""):
 def modeles():
     """Valeurs proposées à l'écran pour une nouvelle convention."""
     return {"Convention": defauts_convention(), "Exercice": defauts_exercice(), "Colleges": {c: college_type(c) for c in ("AM/O", "CADRES")},
-            "AlerteBons": alerte_bons(), "AlertePharmacie": alerte_pharmacie()}
+            "AlerteBons": alerte_bons(), "AlertePharmacie": alerte_pharmacie(),
+            # seuil et appel propres aux entreprises d'un groupe : premier versement et alerte de chacune dans l'assistant de création
+            "MontantsEntites": [{"Entite": e, "Seuil": v["seuil"], "Appel": v["appel"]} for e, v in montants_entites().items()]}

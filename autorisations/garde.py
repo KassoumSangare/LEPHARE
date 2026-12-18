@@ -422,6 +422,9 @@ REGLES = [
     R("POST", r"rafas/conventions/(?P<idconvention>\d+)/import/analyse/?$", "rafas.import", lecture=True),
     R("POST", r"rafas/conventions/(?P<idconvention>\d+)/import/?$", "rafas.import", objet="releve_rafas", cles=("idconvention",)),
     R("DELETE", r"rafas/conventions/(?P<idconvention>\d+)/imports/(?P<idimport>\d+)/?$", "rafas.import", objet="releve_rafas", cles=("idimport",)),
+    # Suppression définitive d'une convention : droit à part, motif obligatoire (aperçu sans écriture, puis suppression)
+    R("GET", r"rafas/conventions/\d+/suppression/?$", "rafas.delete"),
+    R("DELETE", r"rafas/conventions/(?P<idconvention>\d+)/suppression/?$", "rafas.delete", objet="rafas_convention", cles=("idconvention",)),
     R("POST,PUT,PATCH,DELETE", r"rafas/", "rafas.manage", objet="rafas"),
     R("GET", r"rafas/", "rafas.view"),
     R("POST", r"afa/devis/?$", _devis_creer_ou_modifier, objet="devis", cles=CLES_DEVIS, instantane=instantane_devis),

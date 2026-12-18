@@ -57,6 +57,12 @@ except Exception:
 # =========================================================================
 # 1. CRM PIPELINE & LEADS
 # =========================================================================
+def nom_connecte(request):
+    """Nom du compte connecté, inscrit comme auteur (historique d'un prospect, interaction, document)."""
+    utilisateur = request.user
+    return ((getattr(utilisateur, "name", "") or "").strip() or getattr(utilisateur, "email", "") or str(utilisateur))[:100]
+
+
 class CrmLeadViewSet(viewsets.ModelViewSet):
     """Prospects du suivi commercial : réservés aux utilisateurs connectés (écriture comprise)."""
 
@@ -70,7 +76,9 @@ class CrmLeadViewSet(viewsets.ModelViewSet):
         # calculée par l'écran, qui la dupliquait après une suppression)
         from .views_questionnaires import reference_prospect
 
-        serializer.save(id_lead=reference_prospect())
+        # Création inscrite au nom du compte connecté, pas du commercial à qui le prospect est attribué
+        serializer.save(id_lead=reference_prospect(), historique_echanges=[{
+            "date": datetime.date.today().isoformat(), "auteur": nom_connecte(self.request), "action": "Création de l'opportunité"}])
 
     @action(detail=True, methods=["post", "patch"])
     def changer_statut(self, request, pk=None):
@@ -93,7 +101,7 @@ class CrmLeadViewSet(viewsets.ModelViewSet):
         
         lead.historique_echanges.append({
             "date": datetime.date.today().isoformat(),
-            "auteur": request.user.username if request.user and request.user.is_authenticated else "Conseiller Commercial",
+            "auteur": nom_connecte(request),
             "action": f"Transition d'étape : de '{ancien_statut}' vers '{nouveau_statut}'"
         })
         lead.save()
@@ -122,7 +130,10 @@ class CrmInteractionViewSet(viewsets.ModelViewSet):
     queryset = CrmInteraction.objects.all().order_by("-date_interaction")
     serializer_class = CrmInteractionSerializer
     pagination_class = ResultsOnlyPagination
-    permission_classes = [permissions.AllowAny]
+    permission_classes = [permissions.IsAuthenticated]
+
+    def perform_create(self, serializer):
+        serializer.save(auteur=nom_connecte(self.request))
 
 
 # =========================================================================
@@ -191,22 +202,8 @@ class Customer360View(APIView):
             }
         ]
 
+        # Échanges réellement enregistrés seulement : plus d'exemples au nom de personnes inventées
         interactions = list(CrmInteraction.objects.filter(client_id=client_id).values())
-        if not interactions:
-            interactions = [
-                {
-                    "date_interaction": "2026-09-02T10:30:00Z",
-                    "type_interaction": "Appel",
-                    "auteur": "Koffi Serge",
-                    "resume": "Point d'étape annuel de renouvellement de la police automobile. Client très satisfait de la réactivité sur le sinistre d'août."
-                },
-                {
-                    "date_interaction": "2026-08-30T14:15:00Z",
-                    "type_interaction": "Rendez-vous",
-                    "auteur": "Amina Diallo",
-                    "resume": "Réception des pièces justificatives originales pour le dossier de sinistre collision."
-                }
-            ]
 
         return Response({
             "client": client_data,
@@ -467,6 +464,9 @@ class DocumentGEDViewSet(viewsets.ModelViewSet):
     serializer_class = DocumentGEDSerializer
     pagination_class = ResultsOnlyPagination
     permission_classes = [permissions.AllowAny]
+
+    def perform_create(self, serializer):
+        serializer.save(auteur=nom_connecte(self.request))
 
 
 

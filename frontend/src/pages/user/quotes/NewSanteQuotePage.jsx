@@ -1406,6 +1406,7 @@ export const NewSanteQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Rechercher un client..."
+                data-recherche="non" // choix d'une personne du formulaire, jamais remis au retour sur la page
                 value={rechercheClient}
                 onChange={(e) => { setRechercheClient(e.target.value); setListeClientsOuverte(true); }}
                 onFocus={() => setListeClientsOuverte(true)}

@@ -21,10 +21,11 @@ class CrmLeadSerializer(serializers.ModelSerializer):
     class Meta:
         model = CrmLead
         fields = "__all__"
-        # Référence attribuée par le serveur à la création (CrmLeadViewSet.perform_create)
-        read_only_fields = ("id_lead", "date_creation", "date_maj")
-        # « — À attribuer — » dans l'écran : un prospect peut ne pas encore avoir de commercial
-        extra_kwargs = {"commercial_attribue": {"allow_blank": True}}
+        # Référence et historique tenus par le serveur (CrmLeadViewSet) : chaque ligne de l'historique porte le nom du compte connecté
+        read_only_fields = ("id_lead", "date_creation", "date_maj", "historique_echanges")
+        # « — À attribuer — » dans l'écran : un prospect peut ne pas encore avoir de commercial ; jamais attribué d'office au nom
+        # de démonstration que la table garde par défaut (« Koffi Serge »)
+        extra_kwargs = {"commercial_attribue": {"allow_blank": True, "default": ""}}
 
     def validate_statut(self, valeur):
         if valeur not in CrmLead.STATUTS:
@@ -36,6 +37,8 @@ class CrmInteractionSerializer(serializers.ModelSerializer):
     class Meta:
         model = CrmInteraction
         fields = "__all__"
+        # Auteur = compte connecté (CrmInteractionViewSet.perform_create)
+        read_only_fields = ("auteur", "date_interaction")
 
 
 class QuestionnaireProspectSerializer(serializers.ModelSerializer):
@@ -153,6 +156,8 @@ class DocumentGEDSerializer(serializers.ModelSerializer):
     class Meta:
         model = DocumentGED
         fields = "__all__"
+        # Auteur = compte connecté (DocumentGEDViewSet.perform_create)
+        read_only_fields = ("auteur", "date_upload")
 
     def validate_fichier(self, value):
         if value:
@@ -168,6 +173,14 @@ class AuditLogCimaSerializer(serializers.ModelSerializer):
     class Meta:
         model = AuditLogCima
         fields = "__all__"
+
+    def to_representation(self, instance):
+        # Jamais un nom fictif ni un compte qui n'a pas agi (autorisations/journal.auteur_reel)
+        from autorisations.journal import auteur_reel
+
+        donnees = super().to_representation(instance)
+        donnees["auteur"], donnees["utilisateur"] = auteur_reel(instance)
+        return donnees
 
 
 class QuittanceCimaSerializer(serializers.ModelSerializer):

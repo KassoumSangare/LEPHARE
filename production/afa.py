@@ -731,9 +731,10 @@ def enregistrer(donnees, id_utilisateur):
             else:
                 id_devis = _devis_affaire_nouvelle(cursor, entete, id_utilisateur)
 
+        # Auteur du devis gardé : une modification par un collègue ne le remplace pas (traçabilité, 2026-12-18)
         cursor.execute(
             """
-            UPDATE stddevis SET idoperateur = %s, idcompagnie = %s, idaperiteur = %s, idclient = %s, idassure = %s, idoffre = %s,
+            UPDATE stddevis SET idoperateur = COALESCE(NULLIF(idoperateur, 0), %s), idcompagnie = %s, idaperiteur = %s, idclient = %s, idassure = %s, idoffre = %s,
                    flotte = TRUE, coassurance = FALSE, periode = fn_calcul_periode_contrat(%s::date - %s::date),
                    dateemission = %s, dateeffet = %s, dateexpiration = %s, idduree = fn_calcul_id_duree_contrat(%s::date - %s::date),
                    numeropolicecompagnie = %s, primeimposee = TRUE

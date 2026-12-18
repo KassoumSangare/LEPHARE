@@ -213,6 +213,9 @@ DROITS = [
      "Conventions, exercices et collèges, appels de fonds, versements du souscripteur, honoraires et commission ; valeurs proposées "
      "aux nouvelles conventions et alertes (Réglages RAFAS et consommations santé).", True, False, False),
     ("rafas.import", "Importer les fichiers du gestionnaire RAFAS", "Effectifs et relevés de prestations (VITALIS SANTE).", True, False, False),
+    ("rafas.delete", "Supprimer une convention RAFAS",
+     "Suppression définitive d'une convention et de toutes ses données (exercices, fichiers du gestionnaire, appels, factures), quand "
+     "aucun argent n'y reste enregistré ; motif obligatoire, état d'avant au journal.", True, True, False),
 
     ("approbations.view", "Consulter les demandes d'autorisation", "", False, False, False),
     ("approbations.decider", "Approuver ou rejeter une demande", "Décisions sur les demandes et dérogations accordées.", True, False, True),

@@ -158,11 +158,12 @@ const PointDeDepart = ({ proposition, lecture, onFichier, onOuvrirExistante }) =
   );
 };
 
-// Premier versement d'une entité : montant reçu (par défaut ses cotisations annuelles), date, mode, référence ; honoraires de gestion
-// prélevés et fonds des sinistres qui en reste
-const PremierVersement = ({ v, b, seuil, appel, prelever, plusieurs, onChange }) => {
+// Premier versement d'une entité : montant reçu (par défaut le montant de son appel de fonds, comme le 1er appel des courriers d'OREOLE :
+// 40 000 000 F pour EXAT AGRICULTURE, 1 200 000 F pour CLUB SAINT MICHEL ; sans montant fixé, ses cotisations annuelles), date, mode,
+// référence ; honoraires de gestion prélevés et fonds des sinistres qui en reste, face au seuil d'alerte de l'entité
+const PremierVersement = ({ v, b, defaut, seuil, appel, prelever, plusieurs, onChange }) => {
   const frais = prelever ? b.Honoraires + b.Commission : 0;
-  const fonds = (Number(v.montant ?? b.Cotisations) || 0) - frais;
+  const fonds = (Number(v.montant ?? defaut) || 0) - frais;
   return (
     <div className={`rafas-versement${v.recu ? '' : ' inactif'}`}>
       <div className="rafas-versement-tete">
@@ -172,7 +173,7 @@ const PremierVersement = ({ v, b, seuil, appel, prelever, plusieurs, onChange })
       {v.recu && (
         <>
           <div className="rafas-grille-4">
-            <Champ libelle="Montant versé (F)" requis><ChampMontant valeur={v.montant ?? b.Cotisations} onChange={(x) => onChange({ montant: x })} aria-label={`Montant versé, ${v.entite}`} /></Champ>
+            <Champ libelle="Montant versé (F)" requis><ChampMontant valeur={v.montant ?? defaut} onChange={(x) => onChange({ montant: x })} aria-label={`Montant versé, ${v.entite}`} /></Champ>
             <Champ libelle="Date du versement" requis><input type="date" className="form-control" value={v.date_versement || ''} onChange={(ev) => onChange({ date_versement: ev.target.value })} /></Champ>
             <Champ libelle="Mode"><select className="form-control" value={v.mode} onChange={(ev) => onChange({ mode: ev.target.value })}>{MODES.map(([x, l]) => <option key={x} value={x}>{l}</option>)}</select></Champ>
             <Champ libelle="Référence"><input className="form-control" value={v.reference || ''} placeholder="N° de virement ou de chèque" onChange={(ev) => onChange({ reference: ev.target.value })} /></Champ>
@@ -185,7 +186,7 @@ const PremierVersement = ({ v, b, seuil, appel, prelever, plusieurs, onChange })
           </dl>
           {fonds < seuil && (
             <p className="rafas-avertissement"><TriangleAlert size={15} aria-hidden="true" />
-              <span>{`Sous le seuil d'alerte de ${francs(seuil)} : un appel de fonds de ${francs(appel)} sera conseillé.`}</span></p>
+              <span>{`Sous le seuil d'alerte de ${francs(seuil)} : un appel de fonds${appel > 0 ? ` de ${francs(appel)}` : ''} sera conseillé.`}</span></p>
           )}
         </>
       )}
@@ -241,10 +242,17 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
     }
   };
 
-  // Premier versement : une ligne par entité, gardée quand on revient en arrière ; montant par défaut = cotisations de l'entité
+  // Premier versement : une ligne par entité, gardée quand on revient en arrière ; montant par défaut = appel de fonds de l'entité
   const entites = entitesDe(colleges, c.souscripteur);
   const budgetEntite = (nom) => budgetColleges(entites.length > 1 ? colleges.filter((x) => memeNom(entiteCollege(x, c.souscripteur), nom)) : colleges,
     e.taux_honoraires, e.taux_commission);
+  // Seuil d'alerte et appel propres à une entreprise du groupe (réglage de l'administration : CLUB SAINT MICHEL 1 500 000 F et 1 200 000 F),
+  // sinon ceux de l'exercice
+  const montantsEntite = (nom) => {
+    const propre = entites.length > 1 && (modeles?.MontantsEntites || []).find((x) => memeNom(x.Entite, nom));
+    return propre ? { seuil: propre.Seuil, appel: propre.Appel } : montantsFonds(e);
+  };
+  const versementDefaut = (nom) => montantsEntite(nom).appel || budgetEntite(nom).Cotisations;
   useEffect(() => {
     if (etape !== 3) return;
     setVersements((avant) => entites.map((nom) => avant.find((v) => memeNom(v.entite, nom))
@@ -252,7 +260,7 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [etape]);
   const changerVersement = (i, champs) => setVersements((vs) => vs.map((v, j) => (j === i ? { ...v, ...champs } : v)));
-  const verses = versements.filter((v) => v.recu).map((v) => ({ ...v, montant: v.montant ?? budgetEntite(v.entite).Cotisations }));
+  const verses = versements.filter((v) => v.recu).map((v) => ({ ...v, montant: v.montant ?? versementDefaut(v.entite) }));
   const totalVerse = verses.reduce((s, v) => s + (Number(v.montant) || 0), 0);
   const fraisPreleves = prelever ? verses.reduce((s, v) => { const x = budgetEntite(v.entite); return s + x.Honoraires + x.Commission; }, 0) : 0;
   const { seuil, appel } = montantsFonds(e);
@@ -378,7 +386,8 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
               </span>
             </label>
             {versements.map((v, i) => (
-              <PremierVersement key={v.entite} v={v} b={budgetEntite(v.entite)} seuil={seuil} appel={appel} prelever={prelever} plusieurs={versements.length > 1}
+              <PremierVersement key={v.entite} v={v} b={budgetEntite(v.entite)} defaut={versementDefaut(v.entite)} seuil={montantsEntite(v.entite).seuil}
+                appel={montantsEntite(v.entite).appel} prelever={prelever} plusieurs={versements.length > 1}
                 onChange={(champs) => changerVersement(i, champs)} />
             ))}
           </div>

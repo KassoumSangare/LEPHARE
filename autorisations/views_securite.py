@@ -29,7 +29,7 @@ from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 from institutionnel.models import AuditLogCima
 
 from .catalogue import MODULES
-from .journal import completer_audit, journaliser
+from .journal import PREFIXE_CONSOLE, auteur_reel, completer_audit, journaliser
 from .models import Droit, Role, SecuriteUtilisateur, UtilisateurRole
 from .rbac import compte_expire, droits_utilisateur
 
@@ -505,8 +505,9 @@ def droit(request, code):
 
 # ------------------------------------------------------------------ journal d'audit
 def _journal_json(e, complet=False):
+    auteur, compte = auteur_reel(e)
     donnees = {
-        "id": e.id, "date": _iso(e.date_creation), "utilisateur_id": e.utilisateur_id, "auteur": e.auteur,
+        "id": e.id, "date": _iso(e.date_creation), "utilisateur_id": compte, "auteur": auteur,
         "module": e.module or e.type_operation.lower(), "action": e.action, "description": e.description,
         "objet_type": e.objet_type, "objet_id": e.objet_id, "resultat": e.resultat or e.statut_conformite,
         "adresse_ip": e.adresse_ip, "motif": e.motif,
@@ -524,7 +525,8 @@ def _journal_json(e, complet=False):
 def _journal_filtre(params):
     liste = AuditLogCima.objects.all().order_by("-date_creation", "-id")
     if params.get("utilisateur"):
-        liste = liste.filter(utilisateur_id=params["utilisateur"])
+        # Opérations de la console du serveur : faites sur le compte, pas par lui
+        liste = liste.filter(utilisateur_id=params["utilisateur"]).exclude(auteur__startswith=PREFIXE_CONSOLE)
     if params.get("module"):
         liste = liste.filter(Q(module=params["module"]) | Q(module="", type_operation__iexact=params["module"]))
     if params.get("action"):

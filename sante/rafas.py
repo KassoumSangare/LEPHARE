@@ -46,6 +46,7 @@ from rest_framework.decorators import api_view, authentication_classes, parser_c
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
+from autorisations.garde import MOTIF_LONGUEUR_MIN, _motif
 from autorisations.journal import completer_audit, journaliser
 from production.renouvellement import AUTHENTIFICATION
 
@@ -291,8 +292,8 @@ def _montants_saisis(exercice):
 def montants_fonds(exercice, entite=None):
     """Seuil d'alerte et montant d'un appel de fonds (règle de l'utilisateur du 2026-12-09 : 15 000 000 F et 40 000 000 F), ceux de
     l'exercice, à défaut ces valeurs (avant la migration 0250). Une entreprise du groupe prend d'abord ceux que l'exercice lui fixe
-    (migration 0255), sinon ceux du réglage rafas.montants_entites (rafas_modeles.MONTANTS_ENTITES à défaut ; 2026-12-14 : CLUB SAINT
-    MICHEL, seuil 1 500 000 F, appel saisi),
+    (migration 0255), sinon ceux du réglage rafas.montants_entites (rafas_modeles.MONTANTS_ENTITES à défaut : CLUB SAINT MICHEL, seuil
+    1 500 000 F, appel 1 200 000 F des courriers d'OREOLE),
     sinon ceux de l'exercice. Appel 0 : montant saisi à chaque appel de fonds."""
     seuil = exercice.get("seuil_alerte_montant")
     appel = exercice.get("montant_appel")
@@ -363,14 +364,24 @@ def numero_facture_appel(rang, code, annee):
     return f"{int(rang):02d}-{str(code).strip().upper()}/APPRORAFAS-{int(annee) % 1000:03d}"
 
 
+def premier_numero_libre(rang, code, annee, pris):
+    """Numéro de facture au rang de l'appel, ou au premier rang suivant qu'aucun appel en cours ne porte (pris : numéros en majuscules)."""
+    rang = max(int(rang), 1)
+    while numero_facture_appel(rang, code, annee).upper() in pris:
+        rang += 1
+    return numero_facture_appel(rang, code, annee)
+
+
 def facture_proposee(cursor, idconvention, annee, entite, rang):
-    """Numéro de facture du prochain appel d'une entité : code repris de son dernier appel numéroté, toutes périodes de la convention
-    (« REM-MUC » pour EXAT AGRICULTURE chez OREOLE), sinon code_entite_facture."""
+    """Numéro de facture du prochain appel d'une entité, attribué d'office à l'émission (demande du 2026-12-18) : code repris de son dernier
+    appel numéroté, toutes périodes de la convention (« REM-MUC » pour EXAT AGRICULTURE chez OREOLE), sinon code_entite_facture ; rang suivant
+    si un appel non annulé porte déjà ce numéro. Migration 0249 requise (colonne annule)."""
     precedents = _lignes(cursor, """SELECT a.numero_facture, a.entite FROM lephare_rafas_appel a JOIN lephare_rafas_exercice e ON e.idexercice = a.idexercice
                                     WHERE e.idconvention = %s AND a.numero_facture <> '' ORDER BY a.date_appel DESC, a.idappel DESC""", [idconvention])
     cle = normaliser(entite)
     code = next((m.group(1) for p in precedents if normaliser(p["entite"]) == cle for m in [MOTIF_FACTURE.match(p["numero_facture"])] if m), None)
-    return numero_facture_appel(rang, code or code_entite_facture(entite), annee)
+    cursor.execute("SELECT upper(numero_facture) FROM lephare_rafas_appel WHERE numero_facture <> '' AND NOT annule")
+    return premier_numero_libre(rang, code or code_entite_facture(entite), annee, {x[0] for x in cursor.fetchall()})
 
 
 def _fr(n):
@@ -1121,11 +1132,17 @@ def lire_convention(idconvention):
         e = exercice_du_jour(exercices, dt.date.today())
         fonds = situation_fonds(cursor, c, e, liens) if e else None
         proposes = modeles_proposes(cursor)
+    # détails des imports : jsonb rendu en texte par le curseur ; les listes lourdes (doublons, lignes à corriger, répartition) restent
+    # dans la base, l'écran n'en garde que le nombre (la liste d'OREOLE se reconnaît à details.Source)
+    for i in imports:
+        d = i["details"] if isinstance(i["details"], dict) else json.loads(i["details"] or "{}")
+        i["details"] = {k: (len(v) if k in ("Doublons", "Anomalies") and isinstance(v, list) else v) for k, v in d.items() if k != "Repartition"}
     effectifs = [i for i in imports if i["nature"] == "EFFECTIF"]
     return _json({"Convention": c, "Client": client, "Exercices": exercices, "ExerciceCourant": e["idexercice"] if e else None,
                   "Liens": list(liens.values()), "Imports": imports, "MoisDisponibles": mois,
-                  "Situations": sorted(({"IdImport": i["idimport"], "Situation": i["situation"], "Lignes": i["lignes"], "Feuille": i["feuille"]} for i in effectifs
-                                        if i["situation"]), key=lambda x: x["Situation"]),
+                  "Situations": sorted(({"IdImport": i["idimport"], "Situation": i["situation"], "Lignes": i["lignes"], "Feuille": i["feuille"],
+                                         "Source": i["details"].get("Source") or ""} for i in effectifs if i["situation"]),
+                                       key=lambda x: (x["Situation"], x["Source"] == SOURCE_LISTE)),
                   "Fonds": fonds, "Modeles": proposes})
 
 
@@ -2238,7 +2255,7 @@ def fonds(idconvention, params):
         resultat = situation_fonds(cursor, c, e, liens, entite=str(params.get("entite") or "").strip() or None)
         noms = [resultat["Entite"]] if resultat["Entite"] else resultat["Entites"]
         if colonnes_annulation(cursor):
-            # Numéro de facture proposé pour le prochain appel de chaque entité (modifiable à l'émission)
+            # Numéro de facture du prochain appel de chaque entité, attribué d'office à l'émission
             resultat["ProchainesFactures"] = {n: facture_proposee(cursor, idconvention, e["date_effet"].year, n, sum(
                 1 for a in resultat["Appels"] if normaliser(a.get("entite")) == normaliser(n)) + 1) for n in noms}
         resultat["ReportANouveau"] = report_a_nouveau(cursor, c, exercices, e, liens, noms if resultat["EntitesSeparables"] else [None])
@@ -2332,9 +2349,9 @@ def base_appel(s, jour, actes="", stock=None, stock_au=None, rang=None, report=N
 
 def creer_appel(idexercice, d, user):
     """Appel de fonds au souscripteur. Plusieurs entités : lignes [{entite, montant, actes}], un appel numéroté par entité, à la même date
-    (une seule lettre les présente, comme le courrier d'appel à provision d'OREOLE : entité, sinistres à payer, montant) ; factures en stock
+    (l'écran envoie une entreprise à la fois : appel de fonds séparé pour chacune, une lettre par entreprise, demande du 2026-12-18) ; factures en stock
     à solder : une évaluation pour toute la lettre. Chaque appel garde sa base : consommation et situation du fonds de son entité à la date
-    de l'appel. Migration 0249 : lignes[].numero_facture (vide : proposé, unique parmi les appels non annulés), lignes[].report (report à
+    de l'appel. Migration 0249 : lignes[].numero_facture (vide, cas de l'écran : attribué d'office, unique parmi les appels non annulés), lignes[].report (report à
     nouveau du dépassement de l'exercice précédent, ligne de la lettre comme au 1er appel 2026 d'OREOLE, hors du montant appelé) ; même
     entité, même date et même montant qu'un appel non annulé : refusé (double saisie)."""
     jour = _date_saisie(d.get("date_appel"), "Date de l'appel") or dt.date.today()
@@ -2673,6 +2690,103 @@ def supprimer_honoraire(idhonoraire):
     return fonds(h["idconvention"], {"exercice": h["idexercice"]})
 
 
+# ------------------------------------------------------------------ suppression d'une convention
+# Demande du 2026-12-18 : « permettre la suppression d'une convention RAFAS ». Droit rafas.delete, motif obligatoire, état d'avant au journal.
+# Toutes les tables RAFAS dépendent de la convention (ON DELETE CASCADE) : exercices, collèges, fichiers du gestionnaire, bénéficiaires,
+# prestations, appels, versements, factures, mouvements. Refusée tant que de l'argent y reste enregistré : versement non annulé, facture
+# réglée (comme un contrat, supprimable seulement sans encaissement). La fiche du client du portefeuille n'est pas touchée.
+def _quantite(n, singulier, pluriel=None):
+    n = int(n or 0)
+    return f"{n:,}".replace(",", " ") + " " + (singulier if n <= 1 else (pluriel or singulier + "s"))
+
+
+def _bilan_suppression(cursor, idconvention):
+    """(convention, effets, blocages) : ce que la suppression emporte et ce qui l'empêche."""
+    convention = _une(cursor, "SELECT idconvention, souscripteur, polices, gestionnaire, idclient FROM lephare_rafas_convention WHERE idconvention = %s",
+                      [idconvention])
+    if not convention:
+        raise ErreurRafas("Convention RAFAS introuvable.")
+    actif = " AND NOT v.annule" if colonnes_annulation(cursor) else ""
+    par_exercice = {t: f"JOIN lephare_rafas_exercice e ON e.idexercice = {t}.idexercice WHERE e.idconvention = %(c)s" for t in "avhm"}
+    n = _une(cursor, f"""SELECT
+        (SELECT COUNT(*) FROM lephare_rafas_exercice WHERE idconvention = %(c)s) AS exercices,
+        (SELECT COUNT(*) FROM lephare_rafas_import WHERE idconvention = %(c)s) AS imports,
+        (SELECT COUNT(*) FROM lephare_rafas_beneficiaire b JOIN lephare_rafas_import i ON i.idimport = b.idimport WHERE i.idconvention = %(c)s) AS beneficiaires,
+        (SELECT COUNT(*) FROM lephare_rafas_prestation WHERE idconvention = %(c)s) AS prestations,
+        (SELECT COUNT(*) FROM lephare_rafas_appel a {par_exercice['a']}) AS appels,
+        (SELECT COUNT(*) FROM lephare_rafas_versement v {par_exercice['v']}) AS versements,
+        (SELECT COUNT(*) FROM lephare_rafas_versement v {par_exercice['v']}{actif}) AS versements_actifs,
+        (SELECT COALESCE(SUM(v.montant), 0) FROM lephare_rafas_versement v {par_exercice['v']}{actif}) AS montant_verse,
+        (SELECT COUNT(*) FROM lephare_rafas_honoraire h {par_exercice['h']}) AS factures,
+        (SELECT COUNT(*) FROM lephare_rafas_honoraire h {par_exercice['h']} AND h.date_paiement IS NOT NULL) AS factures_reglees,
+        (SELECT COUNT(*) FROM lephare_rafas_mouvement m {par_exercice['m']}) AS mouvements""", {"c": idconvention})
+    blocages = []
+    if n["versements_actifs"]:
+        blocages.append(f"{_fr(n['montant_verse'])} reçus du souscripteur ({_quantite(n['versements_actifs'], 'versement')}) : "
+                        "annulez d'abord ces versements dans l'onglet Fonds et honoraires.")
+    if n["factures_reglees"]:
+        blocages.append(f"{_quantite(n['factures_reglees'], 'facture réglée', 'factures réglées')} : retirez d'abord le règlement de ces factures "
+                        "dans l'onglet Fonds et honoraires.")
+    effets = [f"La convention et {'son exercice' if n['exercices'] <= 1 else 'ses ' + _quantite(n['exercices'], 'exercice')}, "
+              "avec leurs collèges, cotisations et barèmes."]
+    if n["imports"]:
+        fichiers = _quantite(n["imports"], "fichier du gestionnaire", "fichiers du gestionnaire")
+        effectif = _quantite(n["beneficiaires"], "ligne d'effectif", "lignes d'effectif")
+        effets.append(f"{fichiers} : {effectif}, {_quantite(n['prestations'], 'prestation')}.")
+    if n["appels"]:
+        effets.append(f"{_quantite(n['appels'], 'appel de fonds', 'appels de fonds')}.")
+    if n["versements"]:
+        effets.append(f"{_quantite(n['versements'], 'versement annulé', 'versements annulés')}.")
+    if n["factures"]:
+        effets.append(f"{_quantite(n['factures'], 'facture')} d'honoraires et de commission, retirées du chiffre d'affaires du cabinet.")
+    if n["mouvements"]:
+        effets.append(f"{_quantite(n['mouvements'], 'incorporation ou retrait', 'incorporations et retraits')} de familles.")
+    if convention["idclient"]:
+        effets.append("La fiche du client reste dans le portefeuille.")
+    return convention, effets, blocages
+
+
+def apercu_suppression_convention(idconvention):
+    with connection.cursor() as cursor:
+        convention, effets, blocages = _bilan_suppression(cursor, idconvention)
+    return {"IdConvention": convention["idconvention"], "Souscripteur": convention["souscripteur"], "Polices": convention["polices"] or "",
+            "Gestionnaire": convention["gestionnaire"] or "", "Supprimable": not blocages, "Effets": effets, "Blocages": blocages}
+
+
+def resume_convention(idconvention):
+    """État d'avant la suppression, pour le journal d'audit : convention, exercices, fichiers, appels, versements et factures (les lignes
+    d'effectif et de prestations sont comptées, pas recopiées)."""
+    with connection.cursor() as cursor:
+        convention = _une(cursor, "SELECT * FROM lephare_rafas_convention WHERE idconvention = %s", [idconvention])
+        if not convention:
+            return None
+        par_exercice = "FROM {t} x JOIN lephare_rafas_exercice e ON e.idexercice = x.idexercice WHERE e.idconvention = %s ORDER BY 1"
+        resume = {
+            "Convention": convention,
+            "Exercices": _lignes(cursor, "SELECT idexercice, rang, date_effet, date_echeance FROM lephare_rafas_exercice WHERE idconvention = %s "
+                                         "ORDER BY date_effet", [idconvention]),
+            "Fichiers": _lignes(cursor, "SELECT idimport, nature, fichier, situation, mois_du, mois_au, lignes, montant, date_import, operateur "
+                                        "FROM lephare_rafas_import WHERE idconvention = %s ORDER BY idimport", [idconvention]),
+            "Appels": _lignes(cursor, "SELECT x.idappel, x.numero, x.date_appel, x.montant, x.entite, x.annule "
+                                      + par_exercice.format(t="lephare_rafas_appel"), [idconvention]),
+            "Versements": _lignes(cursor, "SELECT x.idversement, x.date_versement, x.montant, x.mode, x.reference, x.entite, x.annule, x.motif_annulation "
+                                          + par_exercice.format(t="lephare_rafas_versement"), [idconvention]),
+            "Factures": _lignes(cursor, "SELECT x.idhonoraire, x.numero, x.beneficiaire, x.entite, x.montant, x.date_emission, x.date_paiement "
+                                        + par_exercice.format(t="lephare_rafas_honoraire"), [idconvention]),
+        }
+    return _json(resume)
+
+
+def supprimer_convention(idconvention):
+    with transaction.atomic(), connection.cursor() as cursor:
+        cursor.execute("SELECT 1 FROM lephare_rafas_convention WHERE idconvention = %s FOR UPDATE", [idconvention])
+        convention, _, blocages = _bilan_suppression(cursor, idconvention)
+        if blocages:
+            raise ErreurRafas("Suppression impossible : " + " ".join(blocages))
+        cursor.execute("DELETE FROM lephare_rafas_convention WHERE idconvention = %s", [idconvention])
+    return {"IdConvention": convention["idconvention"], "Souscripteur": convention["souscripteur"]}
+
+
 # Chiffre d'affaires : la commission du courtier (factures COURTIER) est lue par production/chiffre_affaires.py (lire_rafas),
 # rattachée à l'exercice où commence la période facturée
 
@@ -2736,6 +2850,26 @@ def vue_convention(request, idconvention):
     if request.method == "PUT":
         return _reponse(enregistrer_convention, request.data, request.user, idconvention)
     return _reponse(lire_convention, idconvention)
+
+
+@api_view(["GET", "DELETE"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_suppression_convention(request, idconvention):
+    """GET : ce que la suppression emporterait, ou ce qui l'empêche ; DELETE : suppression définitive (droit rafas.delete, motif en
+    en-tête X-Motif, état d'avant au journal d'audit)."""
+    if request.method == "GET":
+        return _reponse(apercu_suppression_convention, idconvention)
+    # Le motif est exigé ici aussi : la garde le demande seulement quand le droit est déjà inscrit en base.
+    if len(_motif(request)) < MOTIF_LONGUEUR_MIN:
+        return Response({"error": "Motif obligatoire pour « Supprimer une convention RAFAS ».", "code": "motif_requis",
+                         "droit": "rafas.delete", "libelle": "Supprimer une convention RAFAS"},
+                        status=status.HTTP_428_PRECONDITION_REQUIRED)
+    avant = resume_convention(idconvention)
+    if avant:
+        completer_audit(request, objet_type="rafas_convention", objet_id=str(idconvention), avant=avant,
+                        description=f"Suppression de la convention RAFAS {avant['Convention']['souscripteur']}")
+    return _reponse(supprimer_convention, idconvention)
 
 
 @api_view(["POST"])

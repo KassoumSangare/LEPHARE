@@ -606,9 +606,10 @@ def _nouvel_entete(cursor, produit, periode, id_assure, id_utilisateur):
 
 
 def _maj_entete(cursor, id_devis, periode, id_assure, id_utilisateur):
-    """Devis IA ou RC du package réenregistré avec la Santé : souscripteur, période et durée de la Santé."""
+    """Devis IA ou RC du package réenregistré avec la Santé : souscripteur, période et durée de la Santé. Son auteur est gardé :
+    un collègue qui réenregistre le package n'en devient pas l'auteur (traçabilité, 2026-12-18)."""
     cursor.execute(
-        """UPDATE stddevis SET idoperateur = %s, idclient = %s, idassure = %s, dateemission = %s, dateeffet = %s, dateexpiration = %s,
+        """UPDATE stddevis SET idoperateur = COALESCE(NULLIF(idoperateur, 0), %s), idclient = %s, idassure = %s, dateemission = %s, dateeffet = %s, dateexpiration = %s,
                periode = fn_calcul_periode_contrat(%s::date - %s::date), idduree = COALESCE(%s, fn_calcul_id_duree_contrat(%s::date - %s::date)),
                numeropoliceconnexe = %s
            WHERE iddevis = %s AND NOT COALESCE(confirme, FALSE)""",

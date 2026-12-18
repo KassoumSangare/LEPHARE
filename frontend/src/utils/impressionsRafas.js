@@ -175,13 +175,14 @@ const natureEncaissement = (v) => `${majuscules(v.Banque || ({ VIREMENT: 'Vireme
     même jour, report à nouveau du dépassement de l'exercice précédent), factures en stock, relevé joint, formules de politesse et signature
     du directeur général ; puis la facture de chaque appel (« FACTURE N°03-REM-MUC/APPRORAFAS-026 », DOIT : entité, collèges, effectif,
     cotisation par famille, total, appel à provision) et le relevé de compte de l'entité (règlements, dépenses de chaque collège mois par
-    mois, provision disponible, coût moyen des dépenses mensuelles). Les appels émis le même jour partagent la lettre. */
+    mois, provision disponible, coût moyen des dépenses mensuelles). Une lettre par entreprise : l'appel de fonds est séparé pour chacune. */
 export const imprimerAppel = (convention, fonds, appel) => {
   const cabinet = nomCabinet();
   const jour = jourDe(appel.date_appel) || aujourdhui();
-  const lot = (fonds.Appels || []).filter((a) => jourDe(a.date_appel) === jour);
-  const appels = lot.length ? lot : [appel];
   const nom = (a) => a.entite || convention.souscripteur;
+  // Appel de fonds séparé pour chaque entreprise : la lettre ne reprend que les appels de l'entreprise de cet appel
+  const lot = (fonds.Appels || []).filter((a) => jourDe(a.date_appel) === jour && memeNom(nom(a), nom(appel)));
+  const appels = lot.length ? lot : [appel];
   const rangDe = (a) => Number(a.rang || a.base?.Rang) || 1;
   const rangs = [...new Set(appels.map(rangDe))];
   const rangCommun = rangs.length === 1 ? rangs[0] : null;

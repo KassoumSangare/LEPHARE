@@ -28,7 +28,7 @@ from production.renouvellement import AUTHENTIFICATION
 
 from . import consommations_graphiques as graphiques
 from .consommations_rapport import TOTAL, Rapport, _f, _p
-from .rafas import _reponse, charger_analyse, fonds
+from .rafas import _charger_statistiques, _reponse, charger_analyse, fonds
 from .rafas_lecture import ErreurRafas, libelle_mois, normaliser
 
 LIGNES_CONTROLE = 40
@@ -220,6 +220,52 @@ def _effectifs(r, a):
     if e["ParZone"]:
         principales = e["ParZone"][:2]
         r.para(" ; ".join(f"{z['Zone']} : {_f(z['Total'])} bénéficiaires, {_p(z['Part'])} de l'effectif" for z in principales) + ".")
+
+
+def _incorporations(r, idconvention, a, entreprise):
+    """I.5 : incorporations et retraits de familles enregistrés sur l'exercice de l'effectif retenu (avenants de l'onglet Fonds), par
+    entreprise, comme dans les statistiques de l'effectif ; l'entreprise choisie seule pour un rapport « P/C », sinon celles des collèges
+    retenus. Rien sans avenant."""
+    if not a.get("Situation"):
+        return
+    try:
+        stats = _charger_statistiques(idconvention, {"situation": a["Situation"]["IdImport"], "reference": "aucun"})[-1]
+    except ErreurRafas:
+        return
+    retenues = ({normaliser(entreprise)} if entreprise else
+                {normaliser(c["Entite"]) for c in a["Colleges"] if c.get("Entite") and (not a["Selection"] or c["Code"] in a["Selection"])})
+    blocs = [e for e in stats["Entreprises"] if e.get("Avenants") and (not retenues or normaliser(e["Entreprise"]) in retenues)]
+    if not blocs:
+        return
+    r.titre("I.5. Incorporations et retraits de familles", 2)
+
+    def familles(n, participe):
+        return f"{_f(n)} famille{'s' if n > 1 else ''} {participe}{'s' if n > 1 else ''}"
+    for e in blocs:
+        av, t = e["Avenants"], e["Avenants"]["Total"]
+        nom = e["Entreprise"]
+        # montant signé comme dans l'onglet Fonds : cotisation annuelle ajoutée (incorporation) ou retirée (retrait, négative)
+        r.tableau(f"Incorporations et retraits de familles, {nom}", ["Avenant", "Nature", "Date d'effet", "Collège", "Familles", "Personnes",
+                                                                    "Cotisation annuelle", "Adhérents"],
+                  [(x["Numero"] or "-", x["Nature"], _d(str(x["Date"])), x["College"], _f(x["Familles"]), _f(x["Personnes"]) if x["Personnes"] else "-",
+                    _f(x["Montant"]), x["Adherents"] or "-") for x in av["Liste"]])
+        # personnes retirées : connues seulement quand l'avenant les compte
+        avec_retires = t["RetPersonnes"] > 0
+        r.tableau(f"Incorporations et retraits par collège, {nom}",
+                  ["Collège", "Familles incorporées", "Personnes incorporées", "Familles retirées"] + (["Personnes retirées"] if avec_retires else [])
+                  + ["Solde des familles"],
+                  [[x["College"] or "-", _f(x["IncFamilles"]), _f(x["IncPersonnes"]), _f(x["RetFamilles"])] + ([_f(x["RetPersonnes"])] if avec_retires else [])
+                   + [_f(x["SoldeFamilles"])] for x in av["ParCollege"]],
+                  total=[TOTAL, _f(t["IncFamilles"]), _f(t["IncPersonnes"]), _f(t["RetFamilles"])] + ([_f(t["RetPersonnes"])] if avec_retires else [])
+                  + [_f(t["SoldeFamilles"])])
+        morceaux = []
+        if t["IncFamilles"]:
+            morceaux.append(f"{familles(t['IncFamilles'], 'incorporée')} ({_f(t['IncPersonnes'])} personnes, {_f(t['IncMontant'])} F de cotisation annuelle)")
+        if t["RetFamilles"]:
+            retires = f"{_f(t['RetPersonnes'])} personnes, " if t["RetPersonnes"] else ""
+            morceaux.append(f"{familles(t['RetFamilles'], 'retirée')} ({retires}{_f(abs(t['RetMontant']))} F de cotisation annuelle en moins)")
+        solde = t["SoldeFamilles"]
+        r.para(f"{nom} : {' et '.join(morceaux)} ; solde de {'+' if solde > 0 else ''}{_f(solde)} famille{'s' if abs(solde) > 1 else ''} sur l'exercice.")
 
 
 # ------------------------------------------------------------------ II. dépenses
@@ -464,6 +510,7 @@ def produire(idconvention, params):
     r.para("Source : effectifs et relevés de prestations du gestionnaire importés dans LE PHARE ; dépenses = montants remboursés ; âges au 31 décembre de "
            "l'année de fin de période. Document contenant des données de santé : diffusion restreinte.", italique=True)
     _effectifs(r, a)
+    _incorporations(r, idconvention, a, entreprise)
     _depenses(r, a)
     _comparatif(r, a)
     _controles(r, a)

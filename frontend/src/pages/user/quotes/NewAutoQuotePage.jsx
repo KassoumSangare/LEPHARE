@@ -5123,6 +5123,7 @@ export const NewAutoQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Rechercher un client..."
+                data-recherche="non" // choix d'une personne du formulaire, jamais remis au retour sur la page
                 value={searchSouscripteur}
                 onChange={(e) => setSearchSouscripteur(e.target.value)}
                 style={{ marginBottom: '0.4rem' }}

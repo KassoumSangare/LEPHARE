@@ -10,9 +10,9 @@ from unittest import mock
 from django.test import SimpleTestCase
 from openpyxl import Workbook
 
-from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _date_saisie, _entier, alertes_fonds, annoter_entites, appel_conseille, budget, budget_ajuste, code_college,
+from .rafas import (ENTIER_MAX, MOTIF_FACTURE, _bilan_suppression, _date_saisie, _entier, alertes_fonds, annoter_entites, appel_conseille, budget, budget_ajuste, code_college,
                     code_entite_facture, colleges_proposes, cotisations_existantes, entite_college, entite_connue, entite_de, familles_ajustees, fraction_restante, historique_fonds, liste_entites, montant_mouvement,
-                    familles_couvertes, lire_montants_entites, montants_fonds, montants_par_entite, mois_entre, nom_police, numero_facture_appel,
+                    familles_couvertes, lire_montants_entites, montants_fonds, montants_par_entite, mois_entre, nom_police, numero_facture_appel, premier_numero_libre,
                     periode_proposee, regularisation_honoraires, repartition_effectif, selection_colleges)
 from .rafas_analyse import Contexte, analyser, repartition_personnes, tranche
 from .rafas_lecture import (ErreurRafas, categorie_depuis_college, categorie_lue, lire_classeur, mois_cloture, proposer_college, repartir_sinistres,
@@ -449,6 +449,11 @@ class FacturesEtControlesDuFonds(SimpleTestCase):
         self.assertEqual(code_entite_facture("CLUB SAINT MICHEL"), "RAF-CSM")
         self.assertEqual(code_entite_facture("Exat Agriculture"), "RAF-EXA")
         self.assertEqual(code_entite_facture(""), "RAF")
+        # Attribué d'office : un numéro déjà porté par un appel en cours fait passer au rang suivant
+        self.assertEqual(premier_numero_libre(3, "REM-MUC", 2026, set()), "03-REM-MUC/APPRORAFAS-026")
+        self.assertEqual(premier_numero_libre(3, "REM-MUC", 2026, {"03-REM-MUC/APPRORAFAS-026", "04-REM-MUC/APPRORAFAS-026"}),
+                         "05-REM-MUC/APPRORAFAS-026")
+        self.assertEqual(premier_numero_libre(1, "RAF-CSM", 2026, {"01-RAF-CSM/APPRORAFAS-025"}), "01-RAF-CSM/APPRORAFAS-026")
 
     def situation(self, **valeurs):
         b = budget([{"code": "C", "cotisation": 701316, "familles": 37}, {"code": "A", "cotisation": 224400, "familles": 1043}], D("8.5"), D("6.5"))
@@ -500,19 +505,22 @@ class SeuilEtAppelDeFonds(SimpleTestCase):
         self.assertEqual(appel_conseille(10, 0, 0, 40000000), 0)
 
     def test_seuil_et_appel_par_entreprise(self):
-        # Réponse du 2026-12-14 : CLUB SAINT MICHEL, seuil 1 500 000 F et appel saisi (0) ; les autres entreprises gardent ceux de l'exercice
+        # CLUB SAINT MICHEL : seuil 1 500 000 F (réponse du 2026-12-14), appel de 1 200 000 F des courriers d'OREOLE (2026-12-18) ; les autres
+        # entreprises gardent ceux de l'exercice (EXAT AGRICULTURE : 40 000 000 F, comme ses courriers)
         e = {"seuil_alerte_montant": D("15000000"), "montant_appel": D("40000000")}
         self.assertEqual(montants_fonds(e, "EXAT AGRICULTURE"), (15000000, 40000000))
         self.assertEqual(montants_fonds(e, "Club Saint-Michel"), (15000000, 40000000))  # autre nom : pas la même entreprise
-        self.assertEqual(montants_fonds(e, "club saint michel"), (1500000, 0))
+        self.assertEqual(montants_fonds(e, "club saint michel"), (1500000, 1200000))
         self.assertEqual(montants_fonds(e), (15000000, 40000000))
         # Valeurs enregistrées sur l'exercice (migration 0255) : prioritaires, jsonb lu en texte compris
         propre = {**e, "montants_entites": '{"CLUB SAINT MICHEL": {"seuil": 2000000, "appel": 3000000}, "EXAT AGRICULTURE": {"seuil": 10000000, "appel": 0}}'}
         self.assertEqual(montants_fonds(propre, "CLUB SAINT MICHEL"), (2000000, 3000000))
         self.assertEqual(montants_fonds(propre, "EXAT AGRICULTURE"), (10000000, 0))
-        self.assertEqual(montants_fonds({**e, "montants_entites": "{}"}, "CLUB SAINT MICHEL"), (1500000, 0))
+        self.assertEqual(montants_fonds({**e, "montants_entites": "{}"}, "CLUB SAINT MICHEL"), (1500000, 1200000))
         lignes = montants_par_entite(e, ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"])
-        self.assertEqual([(x["Seuil"], x["Appel"], x["AppelSaisi"]) for x in lignes], [(15000000, 40000000, False), (1500000, 0, True)])
+        self.assertEqual([(x["Seuil"], x["Appel"], x["AppelSaisi"]) for x in lignes], [(15000000, 40000000, False), (1500000, 1200000, False)])
+        # 31/07/2025 : 1 063 308 F disponibles sous le seuil de 1 500 000 F, un appel de 1 200 000 F conseillé
+        self.assertEqual(appel_conseille(1063308, 0, 1500000, 1200000), 1200000)
         self.assertEqual(montants_par_entite(e, ["EXAT AGRICULTURE"]), [])
         # Appel saisi : l'appel conseillé est le manque pour repasser le seuil, arrondi à la centaine de mille
         self.assertEqual(appel_conseille(1200000, 0, 1500000, 0), 300000)
@@ -774,3 +782,75 @@ class ListeEffectifOreole(SimpleTestCase):
         self.assertEqual(contenu[:2], b"PK")
         contenu = classeur_statistiques({"souscripteur": "EXAT AGRICULTURE"}, dt.date(2026, 10, 31), csm)
         self.assertEqual(contenu[:2], b"PK")
+
+
+class CurseurSuppression:
+    """Convention fictive : compteurs de ce qu'elle contient, migration 0249 appliquée."""
+
+    def __init__(self, **compteurs):
+        self.compteurs = {"exercices": 2, "imports": 3, "beneficiaires": 120, "prestations": 900, "appels": 2, "versements": 1,
+                          "versements_actifs": 0, "montant_verse": 0, "factures": 2, "factures_reglees": 0, "mouvements": 1, **compteurs}
+
+    def execute(self, sql, params=None):
+        if "information_schema.columns" in sql:
+            self.description, self.lignes = [("n",)], [(4,)]
+        elif "FROM lephare_rafas_convention WHERE" in sql:
+            colonnes = ("idconvention", "souscripteur", "polices", "gestionnaire", "idclient")
+            self.description, self.lignes = [(c,) for c in colonnes], [(7, "AGRO FICTIVE", "P-1", "GESTIONNAIRE FICTIF", 5)]
+        else:
+            self.description, self.lignes = [(c,) for c in self.compteurs], [tuple(self.compteurs.values())]
+
+    def fetchall(self):
+        return self.lignes
+
+    def fetchone(self):
+        return self.lignes[0]
+
+
+class SuppressionDUneConvention(SimpleTestCase):
+    """Demande du 2026-12-18 : suppression d'une convention RAFAS, refusée tant que de l'argent y reste enregistré."""
+
+    def test_sans_argent_supprimable_avec_le_detail(self):
+        convention, effets, blocages = _bilan_suppression(CurseurSuppression(), 7)
+        self.assertEqual(convention["souscripteur"], "AGRO FICTIVE")
+        self.assertEqual(blocages, [])
+        texte = " ".join(effets)
+        for attendu in ("ses 2 exercices", "3 fichiers du gestionnaire : 120 lignes d'effectif, 900 prestations", "2 appels de fonds",
+                        "1 versement annulé", "chiffre d'affaires du cabinet", "1 incorporation ou retrait", "fiche du client reste"):
+            self.assertIn(attendu, texte)
+
+    def test_versement_recu_ou_facture_reglee_bloquent(self):
+        _, _, blocages = _bilan_suppression(CurseurSuppression(versements_actifs=2, montant_verse=40000000, factures_reglees=1), 7)
+        self.assertEqual(len(blocages), 2)
+        self.assertIn("40 000 000 F reçus du souscripteur (2 versements)", blocages[0])
+        self.assertIn("1 facture réglée", blocages[1])
+
+    def test_droit_dedie_et_motif_obligatoire(self):
+        from autorisations.catalogue import DROITS
+        from autorisations.garde import REGLES, _regle
+
+        for methode in ("GET", "DELETE"):
+            regle, _ = _regle(REGLES, methode, "rafas/conventions/7/suppression/")
+            self.assertEqual(regle.droit, "rafas.delete")
+        self.assertEqual(_regle(REGLES, "DELETE", "rafas/conventions/7/imports/3/")[0].droit, "rafas.import")
+        droit = next(d for d in DROITS if d[0] == "rafas.delete")
+        self.assertTrue(droit[3] and droit[4])  # sensible, motif obligatoire
+
+    def test_motif_exige_par_la_vue_meme_avant_l_inscription_du_droit(self):
+        from rest_framework.test import APIRequestFactory, force_authenticate
+
+        from . import rafas
+
+        def appeler(**entetes):
+            requete = APIRequestFactory().delete("/api/rafas/conventions/7/suppression/", **entetes)
+            force_authenticate(requete, user=mock.Mock(is_authenticated=True))
+            return rafas.vue_suppression_convention(requete, idconvention=7)
+
+        with mock.patch("autorisations.garde.controler"), mock.patch("autorisations.garde.apres_reponse"), \
+                mock.patch.object(rafas, "resume_convention", return_value=None), \
+                mock.patch.object(rafas, "supprimer_convention", return_value={"IdConvention": 7}) as supprimer:
+            self.assertEqual(appeler().status_code, 428)
+            self.assertEqual(appeler(HTTP_X_MOTIF="abc").status_code, 428)
+            supprimer.assert_not_called()
+            self.assertEqual(appeler(HTTP_X_MOTIF="convention saisie en double").status_code, 200)
+            supprimer.assert_called_once_with(7)

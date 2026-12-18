@@ -1,5 +1,6 @@
 import React, { lazy, Suspense } from 'react';
 import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import MemoireRecherches from './components/common/MemoireRecherches';
 import { ThemeProvider } from './context/ThemeContext';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { ToastProvider } from './context/ToastContext';
@@ -174,6 +175,7 @@ function App() {
       <AuthProvider>
         <ToastProvider>
           <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
+            <MemoireRecherches />
             <Suspense fallback={<main className="page-container" role="status">Chargement de la page…</main>}>
             <Routes>
               {/* Public Login */}

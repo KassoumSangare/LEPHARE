@@ -31,6 +31,23 @@ CLES_SECRETES = re.compile(
 ROUTES_SECRETES = re.compile(r"mot-de-passe|password", re.I)
 TAILLE_MAX = 30000
 
+# Entrées sans auteur réel (traçabilité, 2026-12-18) : exemples de démonstration semés à l'ouverture du module institutionnel
+# (institutionnel/demo.py ; trois entrées de septembre 2026, au nom de personnes inventées, que la table en ajout seul garde), et
+# opérations faites depuis la console du serveur, autrefois rattachées au compte traité au lieu de n'avoir aucun compte.
+AUTEURS_DEMONSTRATION = frozenset({"Démonstration", "Koffi Serge", "Amina Diallo", "Direction Financière LE PHARE"})
+LIBELLE_DEMONSTRATION = "Exemple de démonstration (aucun utilisateur)"
+PREFIXE_CONSOLE = "console serveur"
+
+
+def auteur_reel(entree):
+    """(auteur affiché, compte) d'une entrée du journal : jamais un nom inventé, ni un compte qui n'a pas fait l'opération."""
+    auteur = entree.auteur or ""
+    if entree.utilisateur_id is None and not entree.action and auteur in AUTEURS_DEMONSTRATION:
+        return LIBELLE_DEMONSTRATION, None
+    if auteur.startswith(PREFIXE_CONSOLE):
+        return auteur, None
+    return auteur, entree.utilisateur_id
+
 
 def adresse_ip(request):
     if request is None:

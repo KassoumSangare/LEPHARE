@@ -5321,6 +5321,12 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 .rafas-page .rafas-tableau .data-table tbody tr:hover td { background: var(--cs-survol); }
 .rafas-page .rafas-tableau .data-table .cs-nombre { white-space: nowrap; font-variant-numeric: tabular-nums; }
 .rafas-page .rafas-tableau .data-table tfoot td { background: color-mix(in srgb, var(--primary-500) 6%, transparent); }
+/* en-têtes sur deux lignes quand la place manque, pour voir toutes les colonnes ; cartes en demi-largeur : sans largeur minimale, marges serrées */
+.rafas-page .rafas-tableau .data-table thead th, .rafas-page .rafas-tableau .data-table thead th.cs-nombre { white-space: normal; line-height: 1.25; vertical-align: bottom; }
+.rafas-page .cs-deux .rafas-tableau .data-table { min-width: 0; }
+.rafas-page .cs-deux .rafas-tableau .data-table th, .rafas-page .cs-deux .rafas-tableau .data-table td { padding-left: 0.45rem; padding-right: 0.45rem; }
+.rafas-facture.souple { white-space: normal; }
+.rafas-facture.souple > strong { white-space: nowrap; }
 .rafas-page .rafas-facture > span { font-size: 0.76rem; color: var(--text-secondary); }
 
 /* sommaire de l'onglet Fonds : collé sous la barre de l'application ; les filtres de cet onglet ne collent pas */
@@ -5445,7 +5451,20 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 .rafas-org-zone[open] > summary { border-bottom: 1px solid var(--border-subtle); }
 .rafas-org-zone[open] > :not(summary) { animation: mouvement-apparait 0.22s ease both; }
 .rafas-org-zone > .table-wrapper, .rafas-org-zone > .cs-plus { margin: 0.5rem 0.75rem; }
+/* onglet Effectif : tableaux de l'étude repliés sous une bascule */
+.rafas-complements { display: flex; align-items: center; gap: 0.75rem; width: 100%; padding: 0.85rem 1.15rem; border-radius: var(--rafas-rayon, var(--radius-lg));
+  border: 1px solid var(--border-subtle); text-align: left; cursor: pointer; color: var(--text-primary); font: inherit; transition: border-color 0.15s ease, box-shadow 0.15s ease; }
+.rafas-complements:hover { border-color: var(--primary-300, var(--border-medium)); box-shadow: var(--shadow-sm); }
+.rafas-complements:focus-visible { outline: 2px solid var(--primary-500); outline-offset: 2px; }
+.rafas-complements > svg { flex: none; color: var(--primary-600, var(--text-secondary)); transition: transform 0.2s ease; }
+.rafas-complements[aria-expanded="true"] > svg { transform: rotate(180deg); }
+.rafas-complements span { display: flex; flex-direction: column; gap: 0.15rem; }
+.rafas-complements strong { font-size: 0.95rem; }
+.rafas-complements small { font-size: 0.8rem; color: var(--text-secondary); }
+.rafas-complements-corps { animation: mouvement-apparait 0.22s ease both; }
 @media (prefers-reduced-motion: reduce) {
+  .rafas-complements, .rafas-complements > svg { transition: none; }
+  .rafas-complements-corps { animation: none; }
   .rafas-stats-vue, .rafas-org-zone[open] > :not(summary) { animation: none; }
   .rafas-ordre-fichiers li, .rafas-stats-bascule button { transition: none; }
 }
@@ -6190,4 +6209,16 @@ details.ristournes-guichet[open] > .table-wrapper { animation: slideUp 0.3s ease
 @media (prefers-reduced-motion: reduce) {
   .ristournes-guichet, details.ristournes-guichet[open] > .table-wrapper { animation: none; }
   details.ristournes-guichet > summary::after { transition: none; }
+}
+/* Suppression d'une convention RAFAS (SuppressionConvention.jsx) */
+.rafas-page .rafas-supprimer:hover:not(:disabled) { color: var(--cs-statut-critique); border-color: var(--cs-statut-critique); }
+.rafas-suppression { display: flex; flex-direction: column; gap: 1rem; font-size: 0.85rem; }
+.rafas-suppression-cadre { padding: 0.75rem 0.9rem; border-radius: 8px; border: 1px solid; animation: slideUp 0.25s ease-out both; }
+.rafas-suppression-cadre.critique { border-color: rgba(208, 59, 59, 0.45); background: rgba(208, 59, 59, 0.08); }
+.rafas-suppression-cadre.attention { border-color: rgba(250, 178, 25, 0.55); background: rgba(250, 178, 25, 0.1); }
+.rafas-suppression-cadre strong { display: flex; align-items: center; gap: 0.4rem; color: var(--text-primary); }
+.rafas-suppression-cadre ul { margin: 0.4rem 0 0; padding-left: 1.1rem; display: flex; flex-direction: column; gap: 0.25rem; }
+.rafas-suppression .rafas-pied-assistant { margin-top: 0; }
+@media (prefers-reduced-motion: reduce) {
+  .rafas-suppression-cadre { animation: none; }
 }

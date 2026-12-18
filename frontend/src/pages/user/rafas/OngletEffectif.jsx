@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { useSearchParams } from 'react-router-dom';
-import { ChevronLeft, ChevronRight, FileUp, Home, Loader2, Search, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
+import { ChevronDown, ChevronLeft, ChevronRight, FileUp, Home, Loader2, Search, UserCheck, UserMinus, UserPlus, Users } from 'lucide-react';
 import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
@@ -223,10 +223,13 @@ const ListeBeneficiaires = ({ id, donnees, onFamille }) => {
 const OngletEffectif = ({ id, donnees: a }) => {
   const e = a.Effectifs;
   const [famille, setFamille] = useState(null);
+  const [complements, setComplements] = useState(false);
   const total = e.Mouvements.length ? e.Mouvements[e.Mouvements.length - 1] : null;
   const categories = e.Categories;
   // Entreprise choisie dans la barre de filtres (collèges d'une seule entreprise) : affichée d'office dans les statistiques
   const entites = [...new Set((a.Colleges || []).filter((c) => (a.Selection || []).includes(c.Code)).map((c) => c.Entite))];
+  // Tableaux de l'étude par collège, âge, zone et statut : repris en détail par entreprise dans les statistiques, donc repliés d'office
+  const ouverts = complements || !a.Situation;
   return (
     <div className="cs-pile">
       <div className="cs-tuiles larges">
@@ -238,43 +241,53 @@ const OngletEffectif = ({ id, donnees: a }) => {
       </div>
       <MiseAJourEffectif />
       {a.Situation && <StatistiquesEffectif id={id} situation={a.Situation.IdImport} entrepriseFiltre={entites.length === 1 ? entites[0] : ''} />}
-      {total ? (
-        <Carte titre="Effectif consolidé par collège" sousTitre={`Comparé à l'effectif du ${dateFr(a.Reference?.Date)} : présents les deux années, nouveaux et sortis.`}>
-          <Tableau colonnes={[
-            { cle: 'Libelle', libelle: 'Collège' }, { cle: 'Presents', libelle: 'Présents les deux années', nombre: true }, { cle: 'TotalRef', libelle: 'Total un an plus tôt', nombre: true },
-            { cle: 'Nouveaux', libelle: 'Nouveaux', nombre: true }, { cle: 'Sortis', libelle: 'Sortis', nombre: true }, { cle: 'Total', libelle: 'Total à date', nombre: true },
-            { cle: 'TauxMaintien', libelle: 'Maintien', nombre: true, rendu: (l) => pct(l.TauxMaintien) }, { cle: 'TauxSortie', libelle: 'Sortie', nombre: true, rendu: (l) => pct(l.TauxSortie) },
-            { cle: 'TauxAdhesion', libelle: 'Adhésion', nombre: true, rendu: (l) => pct(l.TauxAdhesion) },
-          ]} lignes={e.Mouvements.slice(0, -1)} pied={total} />
-        </Carte>
-      ) : (
-        <Carte titre="Effectif par collège" sousTitre="Importez l'effectif de l'année précédente pour compter les nouveaux et les sortis.">
-          <Tableau colonnes={[{ cle: 'Libelle', libelle: 'Collège' }, { cle: 'F', libelle: 'Femmes', nombre: true }, { cle: 'M', libelle: 'Hommes', nombre: true },
-            { cle: 'Total', libelle: 'Total', nombre: true }, { cle: 'Part', libelle: '%', nombre: true, rendu: (l) => pct(l.Part) }]} lignes={e.ParCollege.slice(0, -1)} pied={e.ParCollege[e.ParCollege.length - 1]} />
-        </Carte>
-      )}
-      <RepartitionPersonnes r={e.Repartition} />
-      <div className="cs-deux">
-        <Carte titre="Pyramide des âges" sousTitre={`Âge au ${a.Periode.AgeAu}, femmes et hommes.`}>
-          <Pyramide libelleGauche="Femmes" libelleDroite="Hommes"
-            lignes={[...e.ParTranche].reverse().map((t) => ({ cle: t.Tranche, libelle: t.Tranche, gauche: categories.reduce((s, c) => s + (t[c]?.F || 0), 0), droite: categories.reduce((s, c) => s + (t[c]?.M || 0), 0) }))} />
-        </Carte>
-        <Carte titre="Zones de concentration" sousTitre="Bénéficiaires par zone et par catégorie de collège.">
-          <BarresClassees format={entier} libelleValeur="Bénéficiaires" colonnes={categories}
-            lignes={e.ParZone.map((z) => ({ cle: z.Zone, libelle: z.Zone, valeur: z.Total, valeurAffichee: `${entier(z.Total)} - ${pct(z.Part, 0)}`, annexes: categories.map((c) => entier(z[c]?.Total)) }))} />
-        </Carte>
-      </div>
-      {e.ParStatut.length > 0 && (
-        <Carte titre="Statuts et genres" sousTitre={a.Reference ? "Effectif retenu et effectif de l'année précédente." : 'Effectif retenu.'}>
-          <Tableau compact colonnes={[
-            { cle: 'Statut', libelle: 'Statut' }, { cle: 'Genre', libelle: 'Genre', rendu: (l) => ({ F: 'Femmes', M: 'Hommes' }[l.Genre] || 'Total') },
-            ...(a.Reference ? [{ cle: 'Ref', libelle: 'Un an plus tôt', nombre: true }] : []), { cle: 'Nombre', libelle: 'À date', nombre: true },
-            { cle: 'Part', libelle: '%', nombre: true, rendu: (l) => pct(l.Part) },
-            ...(a.Reference ? [{ cle: 'Ecart', libelle: 'Écart', nombre: true }, { cle: 'Evolution', libelle: 'Évolution', nombre: true, rendu: (l) => pct(l.Evolution) }] : []),
-          ]} lignes={e.ParStatut} />
-        </Carte>
-      )}
       <ListeBeneficiaires id={id} donnees={a} onFamille={setFamille} />
+      {a.Situation && (
+        <button type="button" className="glass-panel rafas-complements" aria-expanded={ouverts} onClick={() => setComplements((v) => !v)}>
+          <ChevronDown size={18} aria-hidden="true" />
+          <span><strong>Autres tableaux de l'effectif</strong><small>Collèges, catégories, pyramide des âges, zones, statuts et genres, toutes entreprises</small></span>
+        </button>
+      )}
+      {ouverts && (
+        <div className="cs-pile rafas-complements-corps">
+          {total ? (
+            <Carte titre="Effectif consolidé par collège" sousTitre={`Comparé à l'effectif du ${dateFr(a.Reference?.Date)} : présents les deux années, nouveaux et sortis.`}>
+              <Tableau colonnes={[
+                { cle: 'Libelle', libelle: 'Collège' }, { cle: 'Presents', libelle: 'Présents les deux années', nombre: true }, { cle: 'TotalRef', libelle: 'Total un an plus tôt', nombre: true },
+                { cle: 'Nouveaux', libelle: 'Nouveaux', nombre: true }, { cle: 'Sortis', libelle: 'Sortis', nombre: true }, { cle: 'Total', libelle: 'Total à date', nombre: true },
+                { cle: 'TauxMaintien', libelle: 'Maintien', nombre: true, rendu: (l) => pct(l.TauxMaintien) }, { cle: 'TauxSortie', libelle: 'Sortie', nombre: true, rendu: (l) => pct(l.TauxSortie) },
+                { cle: 'TauxAdhesion', libelle: 'Adhésion', nombre: true, rendu: (l) => pct(l.TauxAdhesion) },
+              ]} lignes={e.Mouvements.slice(0, -1)} pied={total} />
+            </Carte>
+          ) : (
+            <Carte titre="Effectif par collège" sousTitre="Importez l'effectif de l'année précédente pour compter les nouveaux et les sortis.">
+              <Tableau colonnes={[{ cle: 'Libelle', libelle: 'Collège' }, { cle: 'F', libelle: 'Femmes', nombre: true }, { cle: 'M', libelle: 'Hommes', nombre: true },
+                { cle: 'Total', libelle: 'Total', nombre: true }, { cle: 'Part', libelle: '%', nombre: true, rendu: (l) => pct(l.Part) }]} lignes={e.ParCollege.slice(0, -1)} pied={e.ParCollege[e.ParCollege.length - 1]} />
+            </Carte>
+          )}
+          <RepartitionPersonnes r={e.Repartition} />
+          <div className="cs-deux">
+            <Carte titre="Pyramide des âges" sousTitre={`Âge au ${a.Periode.AgeAu}, femmes et hommes.`}>
+              <Pyramide libelleGauche="Femmes" libelleDroite="Hommes"
+                lignes={[...e.ParTranche].reverse().map((t) => ({ cle: t.Tranche, libelle: t.Tranche, gauche: categories.reduce((s, c) => s + (t[c]?.F || 0), 0), droite: categories.reduce((s, c) => s + (t[c]?.M || 0), 0) }))} />
+            </Carte>
+            <Carte titre="Zones de concentration" sousTitre="Bénéficiaires par zone et par catégorie de collège.">
+              <BarresClassees format={entier} libelleValeur="Bénéficiaires" colonnes={categories}
+                lignes={e.ParZone.map((z) => ({ cle: z.Zone, libelle: z.Zone, valeur: z.Total, valeurAffichee: `${entier(z.Total)} - ${pct(z.Part, 0)}`, annexes: categories.map((c) => entier(z[c]?.Total)) }))} />
+            </Carte>
+          </div>
+          {e.ParStatut.length > 0 && (
+            <Carte titre="Statuts et genres" sousTitre={a.Reference ? "Effectif retenu et effectif de l'année précédente." : 'Effectif retenu.'}>
+              <Tableau compact colonnes={[
+                { cle: 'Statut', libelle: 'Statut' }, { cle: 'Genre', libelle: 'Genre', rendu: (l) => ({ F: 'Femmes', M: 'Hommes' }[l.Genre] || 'Total') },
+                ...(a.Reference ? [{ cle: 'Ref', libelle: 'Un an plus tôt', nombre: true }] : []), { cle: 'Nombre', libelle: 'À date', nombre: true },
+                { cle: 'Part', libelle: '%', nombre: true, rendu: (l) => pct(l.Part) },
+                ...(a.Reference ? [{ cle: 'Ecart', libelle: 'Écart', nombre: true }, { cle: 'Evolution', libelle: 'Évolution', nombre: true, rendu: (l) => pct(l.Evolution) }] : []),
+              ]} lignes={e.ParStatut} />
+            </Carte>
+          )}
+        </div>
+      )}
       <FicheFamille id={id} matricule={famille} onFermer={() => setFamille(null)} />
       <p className="cs-note">{`Coût moyen par bénéficiaire sur la période : ${francsCourts(a.Synthese.CoutParBeneficiaire)}.`}</p>
     </div>

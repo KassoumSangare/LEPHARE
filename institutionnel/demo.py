@@ -214,7 +214,7 @@ def semer_donnees_demo():
             AuditLogCima(
                 type_operation="ENCAISSEMENT",
                 description="Encaissement prime annuelle 450 000 FCFA chèque certifié ECOBANK (Reçu N° REC-2026-001)",
-                auteur="Koffi Serge",
+                auteur="Démonstration",
                 statut_conformite="CONFORME",
                 reference_reglementaire="CIMA Art. 13 - Paiement préalable à la délivrance de l'attestation",
                 details_json={"police": "POL-2026-001", "montant": 450000}
@@ -222,7 +222,7 @@ def semer_donnees_demo():
             AuditLogCima(
                 type_operation="REVERSEMENT",
                 description="Ordre de reversement net de commissions vers NSIA sous délai de 22 jours (conforme max 30 jours)",
-                auteur="Direction Financière LE PHARE",
+                auteur="Démonstration",
                 statut_conformite="CONFORME",
                 reference_reglementaire="Convention Assureur Art. 7 & CIMA",
                 details_json={"compagnie": "NSIA Assurances", "montant": 12850000}
@@ -230,7 +230,7 @@ def semer_donnees_demo():
             AuditLogCima(
                 type_operation="SINISTRE_REGLEMENT",
                 description="Ordonnancement règlement sinistre SIN-00125 (1 650 000 FCFA) conforme au plafond de délégation (5 000 000 FCFA)",
-                auteur="Amina Diallo",
+                auteur="Démonstration",
                 statut_conformite="CONFORME",
                 reference_reglementaire="Mandat de Gestion Déléguée Sinistres",
                 details_json={"sinistre": "SIN-2026-00125", "indemnite": 1650000}

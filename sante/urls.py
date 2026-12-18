@@ -207,6 +207,7 @@ urlpatterns = [
     path(r"rafas/conventions/", rafas.vue_conventions, name="rafas-conventions"),
     path(r"rafas/conventions/proposition/", rafas.vue_proposition, name="rafas-proposition"),
     path(r"rafas/conventions/<int:idconvention>/", rafas.vue_convention, name="rafas-convention"),
+    path(r"rafas/conventions/<int:idconvention>/suppression/", rafas.vue_suppression_convention, name="rafas-convention-suppression"),
     path(r"rafas/conventions/<int:idconvention>/exercices/", rafas.vue_exercices, name="rafas-exercices"),
     path(r"rafas/conventions/<int:idconvention>/exercices/<int:idexercice>/", rafas.vue_exercice, name="rafas-exercice"),
     path(r"rafas/conventions/<int:idconvention>/colleges-gestionnaire/", rafas.vue_liens, name="rafas-liens"),

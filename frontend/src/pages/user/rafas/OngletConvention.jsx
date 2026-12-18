@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { Building2, CalendarPlus, Check, HeartPulse, ListChecks, Loader2, Pencil, Printer, RefreshCw, Trash2, UserRound, X } from 'lucide-react';
 import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
@@ -7,6 +8,7 @@ import { confirmer } from '../../../utils/dialogue';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { imprimerConditions } from '../../../utils/impressionsRafas';
 import Modal from '../../../components/common/Modal';
+import SuppressionConvention from './SuppressionConvention';
 import {
   Badge, Carte, Champ, ChampMontant, EditeurBareme, EditeurColleges, MONTANT_APPEL_FONDS, SEUIL_ALERTE_FONDS, budgetColleges, dateFr, entier, francs, libelleRang,
   memeNom, montantsFonds, nombre, periode, taux,
@@ -134,7 +136,10 @@ const OngletConvention = ({ id, convention, onModifie }) => {
   const [exercice, setExercice] = useState(null);
   const [bareme, setBareme] = useState(null);
   const [envoi, setEnvoi] = useState(false);
+  const [suppression, setSuppression] = useState(false);
+  const navigate = useNavigate();
   const peut = aLeDroit('rafas.manage');
+  const peutSupprimer = aLeDroit('rafas.delete');
   const c = convention.Convention;
   const familles = convention.Fonds ? Object.fromEntries(convention.Fonds.Colleges.filter((x) => x.FamillesReelles !== null).map((x) => [x.Code, x.FamillesReelles])) : null;
 
@@ -174,12 +179,17 @@ const OngletConvention = ({ id, convention, onModifie }) => {
   return (
     <div className="cs-pile">
       <Carte titre="Convention" sousTitre="Souscripteur, gestionnaire, couverture et règles de la famille."
-        actions={peut && (edition ? (
+        actions={(peut || peutSupprimer) && (edition ? (
           <>
             <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setEdition(null)}><X size={15} /> Annuler</button>
             <button type="button" className="btn btn-primary rafas-bouton" disabled={envoi} onClick={enregistrerConvention}><Check size={15} /> Enregistrer</button>
           </>
-        ) : <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setEdition({ ...c })}><Pencil size={15} /> Modifier</button>)}>
+        ) : (
+          <>
+            {peutSupprimer && <button type="button" className="btn btn-secondary rafas-bouton rafas-supprimer" onClick={() => setSuppression(true)}><Trash2 size={15} /> Supprimer</button>}
+            {peut && <button type="button" className="btn btn-secondary rafas-bouton" onClick={() => setEdition({ ...c })}><Pencil size={15} /> Modifier</button>}
+          </>
+        ))}>
         {edition ? (
           <div className="rafas-grille-4">
             {GROUPES.map((g) => (
@@ -270,6 +280,7 @@ const OngletConvention = ({ id, convention, onModifie }) => {
 
       {exercice && <EditeurExercice exercice={exercice} convention={id} souscripteur={c.souscripteur} familiesReelles={familles} onFermer={() => setExercice(null)} onEnregistre={(r) => { setExercice(null); onModifie(r); }} />}
       <EditeurBareme college={bareme} lecture onFermer={() => setBareme(null)} onChange={() => {}} />
+      <SuppressionConvention isOpen={suppression} id={id} onClose={() => setSuppression(false)} onSupprime={() => navigate('/user/rafas')} />
     </div>
   );
 };

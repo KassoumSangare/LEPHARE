@@ -71,6 +71,8 @@ class ClientSerializer(serializers.ModelSerializer):
     class Meta:
         model = Client
         fields = "__all__"
+        # Auteur de la fiche : le compte connecté à la création (ClientViewSet.perform_create), jamais une valeur envoyée
+        read_only_fields = ("IdOperateur",)
         list_serializer_class = ClientListSerializer
 
     def validate(self, attrs):

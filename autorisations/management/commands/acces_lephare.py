@@ -71,8 +71,9 @@ class Command(BaseCommand):
             SecuriteUtilisateur.objects.update_or_create(utilisateur=utilisateur, defaults={
                 "doit_changer_mot_de_passe": provisoire, "echecs_connexion": 0, "verrouille_jusqua": None,
             })
+            # Le compte est l'objet de l'opération, pas son auteur : l'entrée n'est rattachée à aucun compte (traçabilité)
             journaliser(
-                utilisateur=utilisateur, auteur=operateur, module="users",
+                auteur=operateur, module="users",
                 action="users.create" if cree else "users.password",
                 description=f"{'Création' if cree else 'Mot de passe redéfini et compte réactivé'} depuis la console "
                             f"du serveur : {email}" + (f" - rôles ajoutés : {', '.join(r.code for r in roles)}" if roles else ""),

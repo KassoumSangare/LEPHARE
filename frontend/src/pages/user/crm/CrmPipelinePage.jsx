@@ -41,7 +41,6 @@ import {
 
 const enMillions = (v) => `${(v / 1000000).toLocaleString('fr-FR', { maximumFractionDigits: 1 })} M FCFA`;
 const texte = (v) => (v && String(v).trim()) || '-';
-const aujourdhui = () => new Date().toISOString().slice(0, 10);
 
 // Devis à ouvrir pour un prospect : le formulaire Automobile pour l'auto et la flotte
 const routeDevis = (branche) => (/auto|flotte/i.test(branche || '') ? '/user/quotes/auto' : '/user/quotes');
@@ -118,10 +117,8 @@ export const CrmPipelinePage = () => {
         remplacer(data);
         success(`Prospect ${data.nom_prospect} mis à jour.`);
       } else {
-        const { data } = await crmApi.createLead({
-          ...donnees,
-          historique_echanges: [{ date: aujourdhui(), auteur: donnees.commercial_attribue || nomUtilisateur || 'Commercial', action: "Création de l'opportunité" }],
-        });
+        // Historique tenu par le serveur : la création est inscrite au nom du compte connecté
+        const { data } = await crmApi.createLead(donnees);
         setLeads((prev) => [{ ...data, prime_estimee: montantProspect(data.prime_estimee) }, ...prev]);
         success(`Prospect ${data.nom_prospect} enregistré sous la référence ${data.id_lead}.`);
       }

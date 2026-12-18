@@ -43,8 +43,8 @@ def _noms_comptes(cursor, identifiants):
 
 
 def _auteurs_journalises(cursor, ids_devis):
-    """{iddevis: compte} de la première opération de saisie journalisée. Seulement pour les devis créés depuis l'ouverture du
-    journal : sur un devis plus ancien, la première opération connue peut être la modification d'un collègue."""
+    """{iddevis: compte} de la création journalisée. Seulement pour les devis créés depuis l'ouverture du journal, et seulement
+    la création : une modification, même la première connue, peut être celle d'un collègue (traçabilité, 2026-12-18)."""
     if not ids_devis:
         return {}
     cursor.execute(
@@ -58,7 +58,7 @@ def _auteurs_journalises(cursor, ids_devis):
         return {}
     cursor.execute(
         f"""SELECT DISTINCT ON (objet_id) objet_id, utilisateur_id FROM institutionnel_auditlogcima
-            WHERE objet_type = 'devis' AND objet_id = ANY(%s) AND action IN ('devis.create', 'devis.update')
+            WHERE objet_type = 'devis' AND objet_id = ANY(%s) AND action = 'devis.create'
               AND resultat = 'SUCCES' AND utilisateur_id IS NOT NULL AND {HORS_SANTE}
             ORDER BY objet_id, id""",
         [recents],

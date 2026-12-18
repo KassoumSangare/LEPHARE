@@ -622,9 +622,10 @@ def enregistrer_devis(donnees, id_utilisateur):
                 raise ErreurSaisie("Devis déjà confirmé (contrat émis) : modification impossible.")
             if not AffaireTransport.objects.filter(id_devis=id_devis).exists():
                 raise ErreurSaisie("Devis issu d'un bordereau GUCE : il se modifie par un nouvel import, pas ici.")
+            # Auteur du devis gardé : la modification par un collègue ne le remplace pas (traçabilité, 2026-12-18)
             cursor.execute(
                 """
-                UPDATE stddevis SET idoperateur = %s, idoffre = %s, idcompagnie = %s, idaperiteur = %s, idclient = %s,
+                UPDATE stddevis SET idoperateur = COALESCE(NULLIF(idoperateur, 0), %s), idoffre = %s, idcompagnie = %s, idaperiteur = %s, idclient = %s,
                     idassure = %s, periode = %s, dateemission = %s, dateeffet = %s, dateexpiration = %s, idduree = %s,
                     numeropolicecompagnie = %s, renouvelable = %s, primeannuelle = %s, primenette = %s, accessoire = %s,
                     accessoirecompagnie = %s, accessoireintermediaire = %s, taxe = %s, primettc = %s,
