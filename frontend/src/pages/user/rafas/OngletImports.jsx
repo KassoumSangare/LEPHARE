@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, FileSpreadsheet, FileUp, Loader2, Save, Trash2, TriangleAlert, Upload, Users, X } from 'lucide-react';
+import { Check, CircleCheck, ClipboardList, FileSpreadsheet, FileUp, Loader2, Save, Trash2, TriangleAlert, Upload, Users, X } from 'lucide-react';
 import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
@@ -12,17 +12,55 @@ import { Badge, Carte, RepartitionEffectif, Tableau, dateFr, entier, francs, fra
    mêmes polices ; un effectif remplace celui de même date de situation. Rattachement des collèges du gestionnaire. */
 
 const LIENS = { A: 'assurés', C: 'conjoints', E: 'enfants' };
+const NATURES = { EFFECTIF: ['info', 'Effectif du gestionnaire', Users], LISTE: ['bon', "Liste de l'effectif d'OREOLE", ClipboardList], SINISTRES: ['neutre', 'Relevé de prestations', FileSpreadsheet] };
+const SOURCE_LISTE = 'LISTE_OREOLE';
+const estListe = (i) => i.nature === 'EFFECTIF' && i.details?.Source === SOURCE_LISTE;
 
-const Feuille = ({ f, coche, onCocher, situation, onSituation }) => (
+// Points à vérifier d'une liste d'OREOLE, avant l'import : personnes introuvables chez le gestionnaire, retrouvées sans la même date de
+// naissance, écrites deux fois, lignes à corriger
+const PointsListe = ({ f }) => {
+  const blocs = [
+    ['Absents des fichiers du gestionnaire, sexe non renseigné', f.Absents, [{ cle: 'Ligne', libelle: 'Ligne', nombre: true }, { cle: 'Nom', libelle: 'Bénéficiaire' }, { cle: 'Adherent', libelle: 'Adhérent' }, { cle: 'Zone', libelle: 'Zone' }]],
+    ['Retrouvés sans la même date de naissance', f.NomSeul, [{ cle: 'Ligne', libelle: 'Ligne', nombre: true }, { cle: 'Nom', libelle: 'Bénéficiaire' }, { cle: 'Adherent', libelle: 'Adhérent' }, { cle: 'Naissance', libelle: 'Naissance', rendu: (p) => dateFr(p.Naissance) }]],
+    ['Écrits deux fois, comptés une fois', f.Doublons, [{ cle: 'Ligne', libelle: 'Ligne', nombre: true }, { cle: 'Nom', libelle: 'Bénéficiaire' }, { cle: 'Motif', libelle: 'Constat' }]],
+    ['Lignes à corriger dans la liste', f.Anomalies, [{ cle: 'Ligne', libelle: 'Ligne', nombre: true }, { cle: 'Nom', libelle: 'Bénéficiaire' }, { cle: 'Adherent', libelle: 'Adhérent' }, { cle: 'Motif', libelle: 'Constat' }]],
+  ].filter((b) => b[1]?.length);
+  if (!blocs.length) return null;
+  return blocs.map(([titre, lignes, colonnes]) => (
+    <details key={titre} className="rafas-org-zone">
+      <summary><strong>{`${titre} : ${entier(lignes.length)}`}</strong></summary>
+      <Tableau compact max={15} cle={(p, i) => `${p.Ligne}-${i}`} lignes={lignes} colonnes={colonnes} />
+    </details>
+  ));
+};
+
+const Feuille = ({ f, coche, onCocher, situation, onSituation }) => {
+  const [ton, libelle, Icone] = NATURES[f.Nature] || NATURES.SINISTRES;
+  const retrouves = (f.Rapprochement || []).filter((r) => r.Mode !== 'ABSENT').reduce((s, r) => s + r.Personnes, 0);
+  return (
   <div className={`rafas-feuille${coche ? ' cochee' : ''}`}>
     <label className="rafas-feuille-tete">
-      <input type="checkbox" checked={coche} onChange={(e) => onCocher(e.target.checked)} />
-      {f.Nature === 'EFFECTIF' ? <Users size={17} aria-hidden="true" /> : <FileSpreadsheet size={17} aria-hidden="true" />}
+      <input type="checkbox" checked={coche} disabled={f.Bloquee} onChange={(e) => onCocher(e.target.checked)} />
+      <Icone size={17} aria-hidden="true" />
       <strong>{f.Feuille}</strong>
-      <Badge ton={f.Nature === 'EFFECTIF' ? 'info' : 'neutre'}>{f.Nature === 'EFFECTIF' ? 'Effectif' : 'Relevé de prestations'}</Badge>
+      <Badge ton={ton}>{libelle}</Badge>
       <span className="rafas-feuille-compte">{`${entier(f.Lignes)} lignes`}</span>
     </label>
-    {f.Nature === 'SINISTRES' ? (
+    {f.Nature === 'LISTE' ? (
+      <div className="rafas-feuille-corps">
+        <div className="rafas-feuille-situation">
+          <label>
+            <span>Effectif à jour au</span>
+            <input type="date" className="form-control" value={situation || ''} onChange={(e) => onSituation(e.target.value)} />
+          </label>
+          <p>{`${entier(f.Beneficiaires)} personnes, ${entier(f.Familles)} familles${f.Connues ? ` ; ${entier(retrouves)} retrouvées chez le gestionnaire (sexe, police, collège)` : ''}.`}</p>
+        </div>
+        {f.Motif && <p className="rafas-erreur"><TriangleAlert size={14} aria-hidden="true" /> {f.Motif}</p>}
+        {!situation && coche && <p className="rafas-erreur">Indiquez la date de situation de cette liste.</p>}
+        <RepartitionEffectif lignes={f.Repartition} />
+        <PointsListe f={f} />
+      </div>
+    ) : f.Nature === 'SINISTRES' ? (
       <div className="rafas-feuille-corps">
         <p>{`${francs(f.Rembourse)} remboursés${f.Totaux ? ` ; ${f.Totaux} ligne de total écartée` : ''}${f.AutreGarant ? ` ; ${entier(f.AutreGarant)} lignes d'un autre souscripteur écartées` : ''}.`}</p>
         <div className="rafas-mois">
@@ -49,10 +87,33 @@ const Feuille = ({ f, coche, onCocher, situation, onSituation }) => (
       </div>
     )}
   </div>
-);
+  );
+};
 
-const Depot = ({ id, onModifie, onImporte }) => {
-  const { success, warning, error: toastError } = useToast();
+/* Ordre des fichiers (réponse de l'utilisateur du 2026-12-18) : le fichier des sinistres du gestionnaire alimente l'application (matricule, sexe,
+   police et collège de chaque personne) ; la liste de l'effectif d'OREOLE s'importe ensuite (zone, famille, statut). */
+const OrdreFichiers = ({ convention }) => {
+  const imports = convention?.Imports || [];
+  const gestionnaire = imports.find((i) => i.nature === 'SINISTRES' || (i.nature === 'EFFECTIF' && !estListe(i)));
+  const liste = imports.filter(estListe).sort((x, y) => String(y.situation).localeCompare(String(x.situation)))[0];
+  const etapes = [
+    { fait: Boolean(gestionnaire), titre: 'Fichier des sinistres du gestionnaire', texte: gestionnaire ? `Dernier import le ${dateFr(gestionnaire.date_import)}` : 'Relevé des prestations et effectif du mois' },
+    { fait: Boolean(liste), titre: "Liste de l'effectif d'OREOLE", texte: liste ? `Effectif au ${dateFr(liste.situation)}` : 'Fichier EFFECTIF AU …, à importer après les sinistres' },
+  ];
+  return (
+    <ol className="rafas-ordre-fichiers">
+      {etapes.map((x, k) => (
+        <li key={x.titre} className={x.fait ? 'fait' : undefined}>
+          <span className="rafas-ordre-numero" aria-hidden="true">{x.fait ? <CircleCheck size={16} /> : k + 1}</span>
+          <div><strong>{x.titre}</strong><span>{x.texte}</span></div>
+        </li>
+      ))}
+    </ol>
+  );
+};
+
+const Depot = ({ id, convention, onModifie, onImporte }) => {
+  const { success, warning, info, error: toastError } = useToast();
   const entree = useRef(null);
   const [fichier, setFichier] = useState(null);
   const [analyse, setAnalyse] = useState(null);
@@ -69,7 +130,7 @@ const Depot = ({ id, onModifie, onImporte }) => {
       const a = await rafasApi.analyserFichier(id, f);
       setAnalyse(a);
       setCochees(Object.fromEntries(a.Feuilles.map((x) => [x.Feuille, x.Proposee])));
-      setSituations(Object.fromEntries(a.Feuilles.filter((x) => x.Nature === 'EFFECTIF').map((x) => [x.Feuille, x.Situation || ''])));
+      setSituations(Object.fromEntries(a.Feuilles.filter((x) => x.Nature !== 'SINISTRES').map((x) => [x.Feuille, x.Situation || ''])));
     } catch (err) {
       toastError(messageErreurApi(err));
       setFichier(null);
@@ -78,13 +139,17 @@ const Depot = ({ id, onModifie, onImporte }) => {
     }
   };
   const choisies = analyse ? analyse.Feuilles.filter((x) => cochees[x.Feuille]) : [];
-  const manque = choisies.some((x) => x.Nature === 'EFFECTIF' && !situations[x.Feuille]);
+  const manque = choisies.some((x) => x.Nature !== 'SINISTRES' && !situations[x.Feuille]);
   const importer = async () => {
     setEtat('import');
     try {
       const r = await rafasApi.importer(id, fichier, { feuilles: choisies.map((x) => x.Feuille), situations });
-      const morceaux = [r.Prestations && `${entier(r.Prestations)} prestations (${francs(r.Rembourse)})`, r.Beneficiaires && `${entier(r.Beneficiaires)} bénéficiaires`].filter(Boolean);
+      const effectif = r.Beneficiaires - (r.Listes || []).reduce((s, l) => s + l.Beneficiaires, 0);
+      const morceaux = [r.Prestations && `${entier(r.Prestations)} prestations (${francs(r.Rembourse)})`, effectif > 0 && `${entier(effectif)} bénéficiaires`,
+        ...(r.Listes || []).map((l) => `liste de l'effectif au ${dateFr(l.Situation)} : ${entier(l.Beneficiaires)} personnes, ${entier(l.Familles)} familles`)].filter(Boolean);
       success(`Import terminé : ${morceaux.join(' et ')}.${r.Remplacees ? ` ${entier(r.Remplacees)} lignes déjà importées remplacées.` : ''}`);
+      (r.Listes || []).filter((l) => l.Absents > 0).forEach((l) => warning(`${entier(l.Absents)} personnes de la liste sont absentes des fichiers du gestionnaire : voir « À vérifier » dans l'onglet Effectif.`));
+      if (r.ListeAReimporter) info(`Étape suivante : importez la liste de l'effectif d'OREOLE, la dernière importée est au ${dateFr(r.ListeAReimporter)}.`);
       // Le relevé débite la provision : passage sous le seuil d'alerte ou dépassement des fonds reçus signalé avec l'appel de fonds conseillé,
       // jamais refusé (onglet Fonds)
       (r.AlertesFonds || []).forEach((a) => {
@@ -105,7 +170,8 @@ const Depot = ({ id, onModifie, onImporte }) => {
     }
   };
   return (
-    <Carte titre="Importer un fichier du gestionnaire" sousTitre="Classeur Excel reçu du gestionnaire : relevé des prestations (détail des sinistres) et effectif. Les feuilles sont reconnues par leurs colonnes.">
+    <Carte titre="Importer un fichier" sousTitre="D'abord le fichier des sinistres du gestionnaire, puis la liste de l'effectif d'OREOLE. Les feuilles sont reconnues par leurs colonnes.">
+      <OrdreFichiers convention={convention} />
       {!analyse && (
         <div className={`rafas-depot${survol ? ' survol' : ''}`} onDragOver={(e) => { e.preventDefault(); setSurvol(true); }} onDragLeave={() => setSurvol(false)}
           onDrop={(e) => { e.preventDefault(); setSurvol(false); lire(e.dataTransfer.files?.[0]); }}>
@@ -206,7 +272,7 @@ const OngletImports = ({ id, convention, onModifie }) => {
   const { success, error: toastError } = useToast();
   const peutImporter = aLeDroit('rafas.import');
   const supprimer = async (i) => {
-    const libelle = i.nature === 'EFFECTIF' ? `l'effectif du ${dateFr(i.situation)}` : `les ${entier(i.lignes)} prestations de ${i.feuille}`;
+    const libelle = estListe(i) ? `la liste de l'effectif d'OREOLE au ${dateFr(i.situation)}` : i.nature === 'EFFECTIF' ? `l'effectif du ${dateFr(i.situation)}` : `les ${entier(i.lignes)} prestations de ${i.feuille}`;
     if (!(await confirmer({ titre: "Supprimer l'import", message: `Supprimer ${libelle} ?`, confirmer: 'Supprimer', ton: 'danger' }))) return;
     try {
       onModifie(await rafasApi.supprimerImport(id, i.idimport));
@@ -217,11 +283,11 @@ const OngletImports = ({ id, convention, onModifie }) => {
   };
   return (
     <div className="cs-pile">
-      {peutImporter ? <Depot id={id} onModifie={onModifie} /> : <Carte titre="Import"><p className="cs-muet">Le droit « Importer les fichiers du gestionnaire RAFAS » est nécessaire pour importer.</p></Carte>}
+      {peutImporter ? <Depot id={id} convention={convention} onModifie={onModifie} /> : <Carte titre="Import"><p className="cs-muet">Le droit « Importer les fichiers du gestionnaire RAFAS » est nécessaire pour importer.</p></Carte>}
       <Liens id={id} convention={convention} onModifie={onModifie} />
       <Carte titre="Fichiers importés" sousTitre={convention.MoisDisponibles.length ? `Relevés de ${moisFr(convention.MoisDisponibles[0])} à ${moisFr(convention.MoisDisponibles[convention.MoisDisponibles.length - 1]).toLowerCase()}.` : 'Aucun relevé importé.'}>
         <Tableau vide="Aucun fichier importé." cle={(i) => i.idimport} colonnes={[
-          { cle: 'nature', libelle: 'Nature', rendu: (i) => <Badge ton={i.nature === 'EFFECTIF' ? 'info' : 'neutre'}>{i.nature === 'EFFECTIF' ? 'Effectif' : 'Relevé'}</Badge> },
+          { cle: 'nature', libelle: 'Nature', rendu: (i) => (estListe(i) ? <Badge ton="bon">Liste OREOLE</Badge> : <Badge ton={i.nature === 'EFFECTIF' ? 'info' : 'neutre'}>{i.nature === 'EFFECTIF' ? 'Effectif' : 'Relevé'}</Badge>) },
           { cle: 'periode', libelle: 'Période', rendu: (i) => (i.nature === 'EFFECTIF' ? `Au ${dateFr(i.situation)}` : i.mois_du === i.mois_au ? moisFr(i.mois_du) : `${moisFr(i.mois_du)} à ${moisFr(i.mois_au).toLowerCase()}`) },
           { cle: 'feuille', libelle: 'Feuille', rendu: (i) => <span title={i.fichier}>{i.feuille}</span> },
           { cle: 'lignes', libelle: 'Lignes', nombre: true },

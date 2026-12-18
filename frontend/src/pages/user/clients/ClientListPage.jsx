@@ -34,7 +34,7 @@ export const ClientListPage = () => {
   const [archivingClient, setArchivingClient] = useState(null);
   const { success, error: toastError, warning, info } = useToast();
   const navigate = useNavigate();
-  // Carte d'identité choisie avant l'enregistrement de la fiche (exigée pour une personne physique, demande du 2026-12-17),
+  // Carte d'identité choisie avant l'enregistrement de la fiche (facultative, demande du 2026-12-18 : « ne doit pas être bloquant »),
   // envoyée dès la fiche créée ; lecture en cours : la création attend sa fin
   const [cartesEnAttente, setCartesEnAttente] = useState([]);
   const [lectureCarte, setLectureCarte] = useState(false);
@@ -401,11 +401,6 @@ export const ClientListPage = () => {
       setModalTab('identite');
       return;
     }
-    if (!isEntreprise && !cartesEnAttente.length) {
-      toastError('Téléversez la carte d’identité du client.');
-      setModalTab('identite');
-      return;
-    }
     if (!formData.nom.trim()) {
       toastError(isEntreprise ? 'La raison sociale est requise.' : 'Le nom de famille est requis.');
       setModalTab('identite');
@@ -483,10 +478,6 @@ export const ClientListPage = () => {
   // Navigation "Suivant" avec validation minimale de l'étape en cours
   const handleNextTab = () => {
     const isEntreprise = formData.typeclient === 'Entreprise';
-    if (modalTab === 'identite' && !isEntreprise && !cartesEnAttente.length && !lectureCarte) {
-      toastError('Téléversez la carte d’identité du client.');
-      return;
-    }
     if (modalTab === 'identite' && !formData.nom.trim()) {
       toastError(isEntreprise ? 'La raison sociale est requise.' : 'Le nom de famille est requis.');
       return;
@@ -843,7 +834,6 @@ export const ClientListPage = () => {
                   enAttente={cartesEnAttente}
                   setEnAttente={setCartesEnAttente}
                   peutAjouter
-                  obligatoire
                   onOccupe={setLectureCarte}
                   onLecture={(lecture) => lectureVersFiche({ lecture, fiche: formData, setFiche: setFormData,
                     qualites: refData.qualites, professions: refData.professions, nouveau: true })}

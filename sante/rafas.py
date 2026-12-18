@@ -40,15 +40,17 @@ from collections import Counter, defaultdict
 from decimal import Decimal
 
 from django.db import DatabaseError, connection, transaction
+from django.http import HttpResponse
 from rest_framework import permissions, status
 from rest_framework.decorators import api_view, authentication_classes, parser_classes, permission_classes
 from rest_framework.parsers import FormParser, JSONParser, MultiPartParser
 from rest_framework.response import Response
 
-from autorisations.journal import completer_audit
+from autorisations.journal import completer_audit, journaliser
 from production.renouvellement import AUTHENTIFICATION
 
 from .rafas_analyse import Contexte, analyser, mois_entre, moins_un_an
+from .rafas_effectif import SOURCE_LISTE, classeur_statistiques, rapprocher, statistiques
 from .rafas_lecture import (CHAMPS_PRESTATION, ErreurRafas, categorie_depuis_college, categorie_ligne, cle_police, fin_de_mois, libelle_mois, lire_classeur,
                             nom_police, normaliser, proposer_college, repartir_sinistres, zone_depuis_college)
 from .rafas_modeles import (PLAFONDS_FAMILLE, cotisation_convention, defauts_convention, defauts_exercice, modeles, montant_appel_fonds,
@@ -227,6 +229,17 @@ def entite_connue(nom, entites):
     """Nom de l'entité tel qu'il figure dans les collèges (comparaison sans accents ni casse), sinon None."""
     cle = normaliser(nom)
     return next((e for e in entites if normaliser(e) == cle), None) if cle else None
+
+
+COLONNES_LISTE = ("zone", "entreprise", "categorie", "rapprochement")
+
+
+def colonnes_liste(cursor):
+    """Migration production 0263 appliquée : zone, entreprise, collège AM/O ou CADRES et rapprochement de chaque personne de la liste de
+    l'effectif d'OREOLE."""
+    cursor.execute("""SELECT COUNT(*) FROM information_schema.columns WHERE table_schema = 'public' AND table_name = 'lephare_rafas_beneficiaire'
+                      AND column_name = ANY(%s)""", [list(COLONNES_LISTE)])
+    return cursor.fetchone()[0] == len(COLONNES_LISTE)
 
 
 def colonnes_entite(cursor):
@@ -726,9 +739,11 @@ def _colleges_convention(exercices):
 
 
 def _situation(cursor, idconvention, au=None):
-    """Effectif retenu : celui dont la date de situation est la plus proche avant la fin de période (sinon le premier après)."""
-    imports = _lignes(cursor, """SELECT idimport, situation, lignes, fichier, feuille FROM lephare_rafas_import
-                                 WHERE idconvention = %s AND nature = 'EFFECTIF' AND situation IS NOT NULL ORDER BY situation""", [idconvention])
+    """Effectif retenu : celui dont la date de situation est la plus proche avant la fin de période (sinon le premier après). À même date, la
+    liste de l'effectif d'OREOLE l'emporte sur l'effectif du gestionnaire (elle est importée après lui et le complète)."""
+    imports = _lignes(cursor, """SELECT idimport, situation, lignes, fichier, feuille, COALESCE(details->>'Source', '') AS source
+                                 FROM lephare_rafas_import WHERE idconvention = %s AND nature = 'EFFECTIF' AND situation IS NOT NULL
+                                 ORDER BY situation, COALESCE(details->>'Source', '') = %s, idimport""", [idconvention, SOURCE_LISTE])
     if not imports:
         return None, imports
     if au is None:
@@ -1506,6 +1521,51 @@ def _resume_feuilles(lecture, code):
     return feuilles
 
 
+# ------------------------------------------------------------------ liste de l'effectif d'OREOLE (sante/rafas_effectif.py)
+ORDRE_LISTE = ("Importez d'abord le fichier des sinistres du gestionnaire : il donne le matricule, le sexe et l'entreprise de chaque personne "
+               "de la liste de l'effectif.")
+MIGRATION_LISTE = "La liste de l'effectif d'OREOLE demande la migration production 0263 (zone, entreprise et collège de chaque personne)."
+
+
+def _sources_gestionnaire(cursor, idconvention, lecture=None):
+    """Personnes connues du gestionnaire pour la convention, la plus sûre d'abord : effectifs et relevés du fichier lu (aperçu), puis effectifs
+    importés (le plus récent d'abord), puis relevés de prestations importés (le dernier mois de chaque personne)."""
+    sources = []
+    if lecture:
+        for f in sorted(lecture["Effectifs"], key=lambda f: f["Situation"] or dt.date.min, reverse=True):
+            sources += f["Lignes"]
+        for f in lecture["Sinistres"]:
+            sources += [{**p, "nom": p["patient"], "adherent": p["assure"], "lien": p["statut"]} for p in f["Lignes"]]
+    sources += _lignes(cursor, """SELECT b.matricule, b.matricule_adherent, b.adherent, b.nom, b.date_naissance, b.sexe, b.lien, b.idpolice, b.police,
+                                         b.code_college, b.college, b.date_effet, b.date_entree
+                                  FROM lephare_rafas_beneficiaire b JOIN lephare_rafas_import i ON i.idimport = b.idimport
+                                  WHERE i.idconvention = %s AND COALESCE(i.details->>'Source', '') <> %s AND b.matricule > 0
+                                  ORDER BY i.situation DESC NULLS LAST, i.idimport DESC""", [idconvention, SOURCE_LISTE])
+    sources += _lignes(cursor, """SELECT DISTINCT ON (matricule) matricule, matricule_adherent, assure AS adherent, patient AS nom, date_naissance, sexe,
+                                         statut AS lien, idpolice, police, code_college, college
+                                  FROM lephare_rafas_prestation WHERE idconvention = %s ORDER BY matricule, mois DESC""", [idconvention])
+    return sources
+
+
+def _rapprocher_liste(cursor, idconvention, convention, f, lecture=None):
+    """Liste d'OREOLE rapprochée des personnes du gestionnaire : (bénéficiaires, résumé, nombre de personnes connues du gestionnaire)."""
+    _convention, _exercices_lus, _liens_lus, ctx = _contexte(cursor, idconvention, f["Situation"] or dt.date.today())
+    sources = _sources_gestionnaire(cursor, idconvention, lecture)
+    beneficiaires, resume = rapprocher(f["Lignes"], sources, ctx, liste_entites(ctx.colleges, convention["souscripteur"]), convention["souscripteur"])
+    return beneficiaires, resume, len({s["matricule"] for s in sources if s.get("matricule")})
+
+
+def _resume_liste(f, resume, connues, premiere, migration):
+    """Aperçu d'une liste de l'effectif d'OREOLE : personnes et familles par entreprise et par collège, rapprochement, points à vérifier."""
+    motif = (ORDRE_LISTE if not connues else MIGRATION_LISTE if not migration
+             else "" if premiere else "Autre liste du classeur : une seule liste de l'effectif est importée à la fois.")
+    return {"Feuille": f["Feuille"], "Nature": "LISTE", "Lignes": len(f["Lignes"]), "Situation": f["Situation"], "Proposee": not motif, "Motif": motif,
+            "Bloquee": bool(not connues or not migration), "Connues": connues, "Beneficiaires": resume["Personnes"], "Familles": resume["Familles"],
+            "Repartition": resume["Repartition"], "Rapprochement": resume["Rapprochement"], "Absents": resume["Absents"], "NomSeul": resume["NomSeul"],
+            "Doublons": resume["Doublons"], "NombreDoublons": resume["NombreDoublons"], "SexeInconnu": resume["SexeInconnu"],
+            "Anomalies": f["Anomalies"]}
+
+
 def analyser_import(idconvention, contenu, nom):
     lecture, convention, exercices, liens = _lire(idconvention, contenu, nom)
     code, garants = _garant(convention, lecture)
@@ -1518,6 +1578,11 @@ def analyser_import(idconvention, contenu, nom):
             mois_existants = [l["mois"] for l in _lignes(cursor, "SELECT DISTINCT mois FROM lephare_rafas_prestation WHERE idconvention = %s AND mois = ANY(%s) ORDER BY mois",
                                                          [idconvention, mois_fichier])]
         situations = {l["situation"] for l in _lignes(cursor, "SELECT situation FROM lephare_rafas_import WHERE idconvention = %s AND nature = 'EFFECTIF'", [idconvention])}
+        if lecture["Listes"]:
+            migration = colonnes_liste(cursor)
+            for k, f in enumerate(lecture["Listes"]):
+                _beneficiaires_lus, resume, connues = _rapprocher_liste(cursor, idconvention, convention, f, lecture)
+                feuilles.append(_resume_liste(f, resume, connues, k == 0, migration))
     return _json({"Fichier": nom, "Feuilles": feuilles, "Ignorees": lecture["Ignorees"], "CodeGarant": code, "Garants": dict(garants),
                   "GarantPropose": garants.most_common(1)[0][0] if not code and garants else None,
                   "NouveauxColleges": _propositions_liens(_colleges_convention(exercices), liens, toutes),
@@ -1536,14 +1601,18 @@ def importer(idconvention, contenu, nom, choix, user):
     situations = choix.get("situations") or {}
     sinistres = [f for f in lecture["Sinistres"] if f["Feuille"] in choisies]
     effectifs = [f for f in lecture["Effectifs"] if f["Feuille"] in choisies]
-    if not sinistres and not effectifs:
+    # Liste de l'effectif d'OREOLE : la première du classeur, d'office ; une seule à la fois
+    listes = [f for f in lecture["Listes"] if f["Feuille"] in choisies] if choix.get("feuilles") else lecture["Listes"][:1]
+    if len(listes) > 1:
+        raise ErreurRafas("Une seule liste de l'effectif d'OREOLE à la fois : décochez les autres feuilles de liste.")
+    if not sinistres and not effectifs and not listes:
         raise ErreurRafas("Aucune feuille à importer : choisissez au moins un relevé ou un effectif.")
     if not code and len(garants) == 1:
         code = next(iter(garants))
     garde = (lambda x: not code or not x.get("code_garant") or x["code_garant"].upper() == code)
     retenus = repartir_sinistres(sinistres)
     operateur = _operateur(user)
-    compte = {"Prestations": 0, "Remplacees": 0, "Rembourse": 0, "Beneficiaires": 0, "Effectifs": [], "Ecartees": 0}
+    compte = {"Prestations": 0, "Remplacees": 0, "Rembourse": 0, "Beneficiaires": 0, "Effectifs": [], "Ecartees": 0, "Listes": []}
     toutes = [x for f in sinistres + effectifs for x in f["Lignes"]]
     mois_importes = sorted({p["mois"] for f in sinistres for p in f["Lignes"] if p.get("mois")})
     with transaction.atomic(), connection.cursor() as cursor:
@@ -1597,7 +1666,9 @@ def importer(idconvention, contenu, nom, choix, user):
                         par_matricule[b["matricule"]] = b
                     else:
                         compte["Ecartees"] += 1
-            cursor.execute("DELETE FROM lephare_rafas_import WHERE idconvention = %s AND nature = 'EFFECTIF' AND situation = %s", [idconvention, situation])
+            # l'effectif du gestionnaire remplace celui de même date, jamais la liste d'OREOLE de cette date
+            cursor.execute("""DELETE FROM lephare_rafas_import WHERE idconvention = %s AND nature = 'EFFECTIF' AND situation = %s
+                              AND COALESCE(details->>'Source', '') <> %s""", [idconvention, situation, SOURCE_LISTE])
             cursor.execute("""INSERT INTO lephare_rafas_import (idconvention, nature, fichier, feuille, lignes, situation, details, idoperateur, operateur)
                               VALUES (%s, 'EFFECTIF', %s, %s, %s, %s, %s::jsonb, %s, %s) RETURNING idimport""",
                            [idconvention, nom[:255], ", ".join(f["Feuille"] for f in groupe)[:120], len(par_matricule), situation,
@@ -1611,6 +1682,41 @@ def importer(idconvention, contenu, nom, choix, user):
                                [[idimport] + [b[c] for c in champs] for b in par_matricule.values()])
             compte["Beneficiaires"] += len(par_matricule)
             compte["Effectifs"].append({"Feuilles": [f["Feuille"] for f in groupe], "Situation": situation, "Beneficiaires": len(par_matricule)})
+        # Liste de l'effectif d'OREOLE, après le relevé et l'effectif du gestionnaire du même envoi : rapprochée de tout ce que le gestionnaire a
+        # transmis pour la convention, elle remplace la liste de même date
+        for f in listes:
+            if not colonnes_liste(cursor):
+                raise ErreurRafas(MIGRATION_LISTE)
+            situation = _date(situations.get(f["Feuille"])) or f["Situation"]
+            if not situation:
+                raise ErreurRafas(f"Feuille « {f['Feuille']} » : indiquez la date de situation de la liste (effectif à jour au).")
+            f = {**f, "Situation": situation}
+            beneficiaires, resume, connues = _rapprocher_liste(cursor, idconvention, convention, f)
+            if not connues:
+                raise ErreurRafas(ORDRE_LISTE)
+            cursor.execute("""DELETE FROM lephare_rafas_import WHERE idconvention = %s AND nature = 'EFFECTIF' AND situation = %s
+                              AND COALESCE(details->>'Source', '') = %s""", [idconvention, situation, SOURCE_LISTE])
+            details = {"Source": SOURCE_LISTE, "Familles": resume["Familles"], "Rapprochement": resume["Rapprochement"],
+                       "Doublons": resume["Doublons"], "NombreDoublons": resume["NombreDoublons"], "SexeInconnu": resume["SexeInconnu"],
+                       "Anomalies": f["Anomalies"][:500], "Repartition": resume["Repartition"]}
+            cursor.execute("""INSERT INTO lephare_rafas_import (idconvention, nature, fichier, feuille, lignes, situation, details, idoperateur, operateur)
+                              VALUES (%s, 'EFFECTIF', %s, %s, %s, %s, %s::jsonb, %s, %s) RETURNING idimport""",
+                           [idconvention, nom[:255], f["Feuille"][:120], len(beneficiaires), situation, json.dumps(details, ensure_ascii=False, default=str),
+                            getattr(user, "id", None), operateur])
+            idimport = cursor.fetchone()[0]
+            champs = ["matricule", "matricule_adherent", "adherent", "nom", "date_naissance", "sexe", "lien", "idpolice", "police", "code_college", "college",
+                      "date_effet", "date_entree", "date_sortie", "motif_sortie", "etat", *COLONNES_LISTE]
+            cursor.executemany(f"INSERT INTO lephare_rafas_beneficiaire (idimport, {', '.join(champs)}) VALUES (%s, {', '.join(['%s'] * len(champs))})",
+                               [[idimport] + [b[c] for c in champs] for b in beneficiaires])
+            compte["Beneficiaires"] += len(beneficiaires)
+            compte["Listes"].append({"Feuille": f["Feuille"], "Situation": situation, "Beneficiaires": len(beneficiaires), "Familles": resume["Familles"],
+                                     "Absents": sum(x["Personnes"] for x in resume["Rapprochement"] if x["Mode"] == "ABSENT"),
+                                     "Repartition": resume["Repartition"]})
+        # Liste d'OREOLE déjà importée avant ces nouvelles données du gestionnaire : à réimporter pour en profiter
+        if (sinistres or effectifs) and not listes:
+            derniere = _une(cursor, """SELECT MAX(situation) AS situation FROM lephare_rafas_import WHERE idconvention = %s AND nature = 'EFFECTIF'
+                                       AND COALESCE(details->>'Source', '') = %s""", [idconvention, SOURCE_LISTE])
+            compte["ListeAReimporter"] = (derniere or {}).get("situation")
         # imports de relevé dont toutes les lignes ont été remplacées : retirés de l'historique
         cursor.execute("""DELETE FROM lephare_rafas_import i WHERE i.idconvention = %s AND i.nature = 'SINISTRES'
                           AND NOT EXISTS (SELECT 1 FROM lephare_rafas_prestation p WHERE p.idimport = i.idimport)""", [idconvention])
@@ -1799,6 +1905,9 @@ def proposer_convention(contenu, nom):
     sinistres = [f for f in lecture["Sinistres"] if f["Lignes"]]
     # La convention commence par l'effectif assuré (demande du 2026-12-10 : « pour commencer la convention on doit d'abord importer la liste
     # de l'effectif ») : un relevé de prestations seul ne suffit plus
+    if not effectifs and lecture["Listes"]:
+        raise ErreurRafas("Ce classeur est la liste de l'effectif d'OREOLE. La convention commence par le fichier des sinistres du gestionnaire "
+                          "(feuille EFFECTIF du mois) ; la liste s'importe ensuite dans « Fichiers du gestionnaire ».")
     if not effectifs:
         raise ErreurRafas(("Ce classeur ne contient qu'un relevé de prestations. " if sinistres else "Ce classeur ne contient pas l'effectif assuré. ")
                           + "La convention commence par l'effectif : choisissez la liste de l'effectif du gestionnaire (numéro de bénéficiaire, "
@@ -2009,10 +2118,13 @@ def liste_effectif(idconvention, params):
     return _json({"Total": len(lignes), "Page": page, "Taille": taille, "Situation": situation["situation"],
                   "Situations": [{"IdImport": i["idimport"], "Date": i["situation"]} for i in imports],
                   "Zones": zones, "Entreprises": entreprises, "Categories": categories,
-                  "Lignes": [{"Matricule": b["matricule"], "MatriculeAdherent": b["matricule_adherent"], "Adherent": b["adherent"], "Nom": b["nom"],
+                  # matricule provisoire (négatif) d'une personne ou d'une famille de la liste d'OREOLE absente des fichiers du gestionnaire : non affiché
+                  "Lignes": [{"Matricule": b["matricule"] if b["matricule"] > 0 else None,
+                              "MatriculeAdherent": b["matricule_adherent"] if (b["matricule_adherent"] or 0) > 0 else None, "Adherent": b["adherent"], "Nom": b["nom"],
                               "Statut": b["_statut"], "Sexe": b["sexe"], "Naissance": b["date_naissance"], "Age": b["_age"],
                               "Entreprise": b["_entite"], "Categorie": b["_categorie"], "College": ctx.libelle(b["_college"]),
-                              "Zone": b["_zone"], "Entree": b["date_entree"], "Sortie": b["date_sortie"], "Motif": b["motif_sortie"]} for b in extrait]})
+                              "Zone": b["_zone"], "Entree": b["date_entree"], "Sortie": b["date_sortie"], "Motif": b["motif_sortie"],
+                              "Absent": b.get("rapprochement") == "ABSENT"} for b in extrait]})
 
 
 def fiche_famille(idconvention, matricule_adherent):
@@ -2050,6 +2162,66 @@ def fiche_famille(idconvention, matricule_adherent):
         "Prestations": [{"Date": p["date_soins"], "Patient": p["patient"], "Famille": p["famille"], "Acte": p["acte"], "Centre": p["centre_executant"],
                          "Medecin": p["medecin"], "Reclame": int(p["reclame"]), "Rembourse": int(p["rembourse"])} for p in prestations[:200]],
     })
+
+
+# ------------------------------------------------------------------ statistiques de l'effectif par entreprise (sante/rafas_effectif.py)
+def _source(i):
+    return "Liste d'OREOLE" if i.get("source") == SOURCE_LISTE else "Gestionnaire"
+
+
+def _charger_statistiques(idconvention, params):
+    """Effectif retenu (le plus récent, ou celui choisi), effectif comparé (celui choisi ; d'office le précédent de même source, sinon le
+    précédent), incorporations et retraits de l'exercice de la date de situation."""
+    with connection.cursor() as cursor:
+        convention, exercices, _liens_lus, ctx = _contexte(cursor, idconvention, dt.date.today())
+        situation, imports = _situation(cursor, idconvention)
+        if params.get("situation"):
+            situation = next((i for i in imports if str(i["idimport"]) == str(params["situation"])), situation)
+        if not situation:
+            return convention, ctx, None, None, imports, None, {"Entreprises": [], "Total": 0}
+        anterieurs = [i for i in imports if i["situation"] < situation["situation"]]
+        choix = str(params.get("reference") or "")
+        if choix == "aucun":
+            reference_info = None
+        elif choix:
+            reference_info = next((i for i in imports if str(i["idimport"]) == choix and i["idimport"] != situation["idimport"]), None)
+        else:
+            memes = [i for i in anterieurs if i["source"] == situation["source"]]
+            reference_info = (memes or anterieurs or [None])[-1]
+        ctx.annee = situation["situation"].year
+        effectif = [ctx.enrichir(b) for b in _beneficiaires(cursor, situation["idimport"])]
+        reference = [ctx.enrichir(b) for b in _beneficiaires(cursor, reference_info["idimport"])] if reference_info else None
+        details = (_une(cursor, "SELECT details FROM lephare_rafas_import WHERE idimport = %s", [situation["idimport"]]) or {}).get("details") or {}
+        details = details if isinstance(details, dict) else json.loads(details or "{}")
+        exercice = exercice_du_jour(exercices, situation["situation"])
+        mouvements = _mouvements(cursor, exercice["idexercice"]) if exercice else []
+    stats = statistiques(ctx, effectif, situation["situation"], reference=reference,
+                         reference_info={"Date": reference_info["situation"]} if reference_info else None, mouvements=mouvements, details=details)
+    stats["Exercice"] = {k: exercice[k] for k in ("idexercice", "rang", "date_effet", "date_echeance")} if exercice else None
+    return convention, ctx, situation, reference_info, imports, exercice, stats
+
+
+def statistiques_effectif(idconvention, params):
+    convention, _ctx, situation, reference_info, imports, _exercice, stats = _charger_statistiques(idconvention, params)
+    return _json({
+        **stats, "Convention": {"idconvention": convention["idconvention"], "souscripteur": convention["souscripteur"]},
+        "Situation": {"IdImport": situation["idimport"], "Date": situation["situation"], "Source": _source(situation), "Fichier": situation["fichier"]} if situation else None,
+        "Reference": {"IdImport": reference_info["idimport"], "Date": reference_info["situation"], "Source": _source(reference_info)} if reference_info else None,
+        "Situations": [{"IdImport": i["idimport"], "Date": i["situation"], "Source": _source(i), "Lignes": i["lignes"]} for i in reversed(imports)],
+        "AgeAu": f"31/12/{situation['situation'].year}" if situation else None,
+    })
+
+
+def export_statistiques(idconvention, params):
+    """Classeur Excel des statistiques d'une entreprise (« entreprise », d'office la plus nombreuse) : (contenu, nom du fichier, entreprise)."""
+    convention, _ctx, situation, reference_info, _imports, _exercice, stats = _charger_statistiques(idconvention, params)
+    if not situation or not stats["Entreprises"]:
+        raise ErreurRafas("Aucun effectif importé : importez le fichier des sinistres, puis la liste de l'effectif.")
+    voulue = normaliser(params.get("entreprise"))
+    e = next((x for x in stats["Entreprises"] if normaliser(x["Entreprise"]) == voulue), stats["Entreprises"][0])
+    contenu = classeur_statistiques(convention, situation["situation"], e, {"Date": reference_info["situation"]} if reference_info else None)
+    nom = re.sub(r"[^A-Za-z0-9 ._-]+", "", f"Statistiques effectif {e['Entreprise']} au {situation['situation']:%d-%m-%Y}.xlsx")
+    return contenu, nom, e
 
 
 # ------------------------------------------------------------------ fonds : appels, versements, honoraires
@@ -2643,6 +2815,25 @@ def vue_effectif(request, idconvention):
 @permission_classes([permissions.IsAuthenticated])
 def vue_famille(request, idconvention, matricule):
     return _reponse(fiche_famille, idconvention, matricule)
+
+
+@api_view(["GET"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_statistiques(request, idconvention):
+    """GET /api/rafas/conventions/<id>/statistiques/?situation=&reference= : statistiques de l'effectif par entreprise ; &format=xlsx&entreprise= :
+    classeur Excel d'une entreprise (droit rafas.view par la garde)."""
+    if request.query_params.get("format") != "xlsx":
+        return _reponse(statistiques_effectif, idconvention, request.query_params)
+    try:
+        contenu, nom, e = export_statistiques(idconvention, request.query_params)
+    except (ErreurRafas, DatabaseError):
+        return _reponse(export_statistiques, idconvention, request.query_params)
+    journaliser(request=request, module="rafas", action="rafas.statistiques", objet_type="effectif_rafas", objet_id=str(idconvention),
+                description=f"Export des statistiques de l'effectif RAFAS de {e['Entreprise']} ({e['Synthese']['Personnes']} personnes).")
+    reponse = HttpResponse(contenu, content_type="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet")
+    reponse["Content-Disposition"] = f'attachment; filename="{nom}"'
+    return reponse
 
 
 @api_view(["GET"])

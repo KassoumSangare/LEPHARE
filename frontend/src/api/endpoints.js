@@ -1452,6 +1452,9 @@ export const rafasApi = {
   analyse: async (id, params) => (await apiClient.get(`/rafas/conventions/${id}/analyse/`, { params: sansVide(params), timeout: 180000 })).data,
   effectif: async (id, params) => (await apiClient.get(`/rafas/conventions/${id}/effectif/`, { params: sansVide(params), timeout: 120000 })).data,
   famille: async (id, matricule) => (await apiClient.get(`/rafas/conventions/${id}/famille/${matricule}/`)).data,
+  // Statistiques de l'effectif par entreprise (zones, sexe, statut, collèges, âges, organisation, mouvements) et classeur Excel d'une entreprise
+  statistiques: async (id, params) => (await apiClient.get(`/rafas/conventions/${id}/statistiques/`, { params: sansVide(params), timeout: 180000 })).data,
+  statistiquesExcel: async (id, params) => apiClient.get(`/rafas/conventions/${id}/statistiques/`, { params: sansVide({ ...params, format: 'xlsx' }), responseType: 'blob', timeout: 300000 }),
   fonds: async (id, exercice, entite) => (await apiClient.get(`/rafas/conventions/${id}/fonds/`, { params: sansVide({ exercice, entite }), timeout: 120000 })).data,
   // Entité d'un appel de fonds, d'un versement ou d'une facture enregistré avant la séparation des entités (nature : appels, versements, honoraires)
   affecterEntite: async (nature, ident, entite) => (await apiClient.post(`/rafas/${nature}/${ident}/entite/`, { entite })).data,

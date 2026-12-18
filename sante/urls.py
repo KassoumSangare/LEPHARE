@@ -216,6 +216,8 @@ urlpatterns = [
     path(r"rafas/conventions/<int:idconvention>/analyse/", rafas.vue_analyse, name="rafas-analyse"),
     path(r"rafas/conventions/<int:idconvention>/effectif/", rafas.vue_effectif, name="rafas-effectif"),
     path(r"rafas/conventions/<int:idconvention>/famille/<int:matricule>/", rafas.vue_famille, name="rafas-famille"),
+    # Statistiques de l'effectif par entreprise et export Excel (liste de l'effectif d'OREOLE, demande du 2026-12-18)
+    path(r"rafas/conventions/<int:idconvention>/statistiques/", rafas.vue_statistiques, name="rafas-statistiques"),
     path(r"rafas/conventions/<int:idconvention>/fonds/", rafas.vue_fonds, name="rafas-fonds"),
     path(r"rafas/conventions/<int:idconvention>/rapport/", rafas_rapport.vue_rapport, name="rafas-rapport"),
     path(r"rafas/exercices/<int:idexercice>/appels/", rafas.vue_appels, name="rafas-appels"),

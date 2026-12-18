@@ -73,7 +73,7 @@ const FICHE_VIDE = {
 export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursInitiales = null }) => {
   const { success, error: toastError, warning, info } = useToast();
   const [isSubmitting, setIsSubmitting] = useState(false);
-  // Carte d'identité exigée pour une personne physique (demande du 2026-12-17), envoyée dès la fiche créée
+  // Carte d'identité facultative (demande du 2026-12-18 : « ne doit pas être bloquant »), envoyée dès la fiche créée
   const [cartesEnAttente, setCartesEnAttente] = useState([]);
   const [lectureCarte, setLectureCarte] = useState(false);
 
@@ -132,10 +132,6 @@ export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursI
     e.preventDefault();
     // Validation étape 1
     if (step === 1) {
-      if (!isEntreprise && !cartesEnAttente.length && !lectureCarte) {
-        toastError('Téléversez la carte d’identité du client.');
-        return;
-      }
       if (!formData.nom.trim()) {
         toastError(isEntreprise ? "La raison sociale est requise." : "Le nom de famille est requis.");
         return;
@@ -159,11 +155,6 @@ export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursI
     e.preventDefault();
     if (!isEntreprise && lectureCarte) {
       info('Lecture de la carte d’identité en cours : patientez quelques secondes.');
-      setStep(1);
-      return;
-    }
-    if (!isEntreprise && !cartesEnAttente.length) {
-      toastError('Téléversez la carte d’identité du client.');
       setStep(1);
       return;
     }
@@ -343,7 +334,6 @@ export const QuickAddClientModal = ({ isOpen, onClose, onClientCreated, valeursI
                 enAttente={cartesEnAttente}
                 setEnAttente={setCartesEnAttente}
                 peutAjouter
-                obligatoire
                 onOccupe={setLectureCarte}
                 onLecture={(lecture) => lectureVersFiche({ lecture, fiche: formData, setFiche: setFormData,
                   qualites: refData.qualites, professions: refData.professions, nouveau: true })}

@@ -13,7 +13,8 @@ import { allegerPhoto } from '../quotes/PiecesVehiculeAuto';
 /* =========================================================================
    CARTE D'IDENTITÉ DU CLIENT (demandes du 2026-12-17)
    « Permettre le chargement de sa carte d'identité pour remplir les champs concernés [...] la carte téléversée doit être visible
-   après enregistrement » ; « à la création du client on doit téléverser la carte d'identité ».
+   après enregistrement » ; « à la création du client on doit téléverser la carte d'identité ». Le 2026-12-18 : « la carte d'identité
+   pour la création du client ne doit pas être bloquant » : carte facultative.
    Chaque fichier (recto, verso) est lu dans le navigateur (utils/ocrDocuments.js, utils/lectureCarteIdentite.js) : les champs lus
    remplissent la fiche (onLecture, voir lectureVersFiche) et la carte s'affiche en vignette.
    idClient : fiche enregistrée, fichiers envoyés aussitôt ; sans idClient (création), ils attendent l'enregistrement de la fiche
@@ -254,22 +255,25 @@ export const PiecesIdentiteClient = ({
         console.warn(`Lecture de la carte « ${fichier.name} » impossible`, e);
         setBilan((b) => fusionnerBilans(b, { appliques: [], differents: [], alertes: [], rien: true, echec: true }));
       }
-      const donnees = donneesCarte(lecture);
-      const aEnvoyer = await allegerPhoto(fichier);
-      const id = idClientRef.current;
-      if (id) {
-        setTravail((t) => ({ ...t, etape: 'envoi' }));
-        try {
-          await piecesIdentiteApi.ajouter(id, aEnvoyer, donnees);
-          await recharger();
-        } catch (e) {
-          toastError(`Carte « ${fichier.name} » non enregistrée : ${messageErreur(e)}.`);
+      try {
+        const donnees = donneesCarte(lecture);
+        const aEnvoyer = await allegerPhoto(fichier).catch(() => fichier);
+        const id = idClientRef.current;
+        if (id) {
+          setTravail((t) => ({ ...t, etape: 'envoi' }));
+          try {
+            await piecesIdentiteApi.ajouter(id, aEnvoyer, donnees);
+            await recharger();
+          } catch (e) {
+            toastError(`Carte « ${fichier.name} » non enregistrée : ${messageErreur(e)}.`);
+          }
+        } else {
+          setEnAttente?.((liste) => [...liste, { cle: `${Date.now()}-${liste.length}`, fichier: aEnvoyer, donnees, nom: fichier.name }]);
         }
-      } else {
-        setEnAttente?.((liste) => [...liste, { cle: `${Date.now()}-${liste.length}`, fichier: aEnvoyer, donnees, nom: fichier.name }]);
+      } finally {
+        setTravail(null);
+        occuper(-1);
       }
-      setTravail(null);
-      occuper(-1);
     });
   };
 

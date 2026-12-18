@@ -611,3 +611,147 @@ class RapportWordAuModele(SimpleTestCase):
         self.assertIsNone(groupees([], [("2025", [])]))
         self.assertIsNone(groupees(["Assuré"], [("2025", [0])]))
 
+
+
+class ListeEffectifOreole(SimpleTestCase):
+    """Liste de l'effectif tenue par OREOLE (modèle « EFFECTIF AU 31-10-2026.xlsx », feuille TABLEAU, retenu le 2026-12-18) : importée après
+    le fichier des sinistres, rapprochée des personnes du gestionnaire, statistiques par entreprise (EXAT AGRICULTURE et CLUB SAINT MICHEL
+    sont deux entreprises distinctes)."""
+
+    ENTETE = ["Zone de concentration", "Nom Adherent", "Noms et prenoms béneficiaires", "date Naissance", "Statut", "date Entree", "Collège (aide)", "libelleCollege"]
+
+    def liste(self):
+        c = Workbook()
+        f = c.active
+        f.title = "TABLEAU"
+        f.append(self.ENTETE)
+        entree = dt.datetime(2024, 2, 1)
+        lignes = [
+            # premier bloc sans zone : CLUB SAINT MICHEL
+            [None, "KOUAME JEAN", "KOUAME JEAN", dt.datetime(1980, 1, 1), "A", entree, "ABSENT", "ABSENT"],
+            [None, None, "KOUAME AYA", dt.datetime(2010, 3, 4), "E", entree, "ABSENT", "ABSENT"],
+            [None] * 8,
+            ["ABIDJAN", "YAO PAUL", "YAO PAUL", dt.datetime(1975, 6, 7), "A", entree, "ABSENT", "ABSENT"],
+            [None, None, "YAO MARIE", dt.datetime(1979, 8, 9), "C", entree, "ABSENT", "ABSENT"],
+            [None, None, None, None, None, dt.datetime(2025, 1, 1), None, None],
+            [None, None, "YAO ADJOUA", dt.datetime(2012, 2, 2), "D", entree, "ABSENT", "ABSENT"],
+            [None, "BAMBA ALI", "BAMBA ALI", dt.datetime(1990, 1, 1), "A", dt.datetime(2025, 8, 8), "ABSENT", "ABSENT"],
+            [None] * 8,
+            ["SAN PEDRO", "KONE ISSA", "KONE ISSA", dt.datetime(1985, 5, 5), "A", entree, "AM/O", "ABSENT"],
+            [None, None, "KONE ISSA", dt.datetime(1985, 5, 5), "A", entree, "AM/O", "ABSENT"],
+        ]
+        for l in lignes:
+            f.append(l)
+        sortie = io.BytesIO()
+        c.save(sortie)
+        return lire_classeur(sortie.getvalue(), "EFFECTIF AU 31-10-2026.xlsx")
+
+    def contexte(self):
+        colleges = [dict(c) for c in COLLEGES]
+        for c in colleges:
+            c["entite"] = entite_de(c, "EXAT AGRICULTURE")
+        liens = {1436: {"college": "EXAT-AMO", "categorie": "AM/O", "zone": "SAN PEDRO", "police": "SOCIETE EXAT AGRICULTURE AM/O"},
+                 1459: {"college": "CSM-AMO", "categorie": "AM/O", "zone": "CLUB SAINT MICHEL", "police": "CLUB SAINT MICHEL S/C EXAT AGRICULTURE"}}
+        return Contexte(colleges, liens, 2026)
+
+    def sources(self):
+        def p(matricule, nom, naissance, sexe, lien, police, college, adherent):
+            return {"matricule": matricule, "matricule_adherent": matricule // 100, "adherent": adherent, "nom": nom, "date_naissance": naissance,
+                    "sexe": sexe, "lien": lien, "idpolice": 1, "police": police, "code_college": college, "college": ""}
+        exat, csm = "SOCIETE EXAT AGRICULTURE AM/O", "CLUB SAINT MICHEL S/C EXAT AGRICULTURE"
+        return [p(15900101, "KOUAME JEAN", dt.date(1980, 1, 1), "M", "A", csm, 1459, "KOUAME JEAN"),
+                p(15900102, "KOUAME AYA", dt.date(2010, 3, 4), "F", "E", csm, 1459, "KOUAME JEAN"),
+                p(72700101, "YAO PAUL", dt.date(1975, 6, 7), "M", "A", exat, 1436, "YAO PAUL"),
+                p(72700102, "YAO MARIE", dt.date(1978, 8, 9), "F", "C", exat, 1436, "YAO PAUL"),  # autre date de naissance : nom seul
+                p(72700201, "KONE ISSA", dt.date(1985, 5, 5), "M", "A", exat, 1436, "KONE ISSA")]
+
+    def test_lecture_du_modele(self):
+        lu = self.liste()
+        self.assertEqual((lu["Sinistres"], lu["Effectifs"]), ([], []))
+        f = lu["Listes"][0]
+        self.assertEqual(f["Situation"], dt.date(2026, 10, 31))
+        p = {x["nom"]: x for x in f["Lignes"]}
+        self.assertEqual(len(f["Lignes"]), 8)  # la ligne sans nom est écartée
+        self.assertEqual(p["KOUAME AYA"]["zone"], "")  # bloc sans zone
+        self.assertEqual(p["YAO MARIE"]["zone"], "ABIDJAN")  # zone reportée dans le bloc
+        self.assertEqual(p["YAO MARIE"]["adherent"], "YAO PAUL")  # adhérent reporté dans la famille
+        self.assertEqual(p["BAMBA ALI"]["famille"], p["BAMBA ALI"]["famille"])
+        self.assertNotEqual(p["BAMBA ALI"]["famille"], p["YAO PAUL"]["famille"])
+        self.assertEqual(p["KOUAME JEAN"]["categorie_fichier"], "")  # « ABSENT » : formule sans source
+        self.assertEqual(p["KONE ISSA"]["categorie_fichier"], "AM/O")
+        motifs = [a["Motif"] for a in f["Anomalies"]]
+        self.assertEqual(len(motifs), 2)
+        self.assertIn("sans nom", motifs[0])
+        self.assertIn("« D »", motifs[1])
+        self.assertEqual(f["Anomalies"][0]["Ligne"], 7)
+
+    def test_effectif_du_gestionnaire_reste_un_effectif(self):
+        c = Workbook()
+        f = c.active
+        f.title = "EFFECTIF AOUT 2026"
+        f.append(["numeroBeneficiaire", "nomBeneficiaire", "prenomsBeneficiaire", "codeLienParente", "Nom Adherent", "Zone de concentration", "dateNaissance"])
+        f.append([72700101, "YAO", "PAUL", "A", "YAO PAUL", "ABIDJAN", dt.datetime(1975, 6, 7)])
+        sortie = io.BytesIO()
+        c.save(sortie)
+        lu = lire_classeur(sortie.getvalue(), "x.xlsx")
+        self.assertEqual((len(lu["Effectifs"]), lu["Listes"]), (1, []))
+
+    def test_rapprochement(self):
+        from .rafas_effectif import rapprocher
+        ctx = self.contexte()
+        personnes = self.liste()["Listes"][0]["Lignes"]
+        b, r = rapprocher(personnes, self.sources(), ctx, ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"], "EXAT AGRICULTURE")
+        p = {x["nom"]: x for x in b}
+        self.assertEqual(len(b), 7)  # KONE ISSA écrit deux fois : compté une fois
+        self.assertEqual(r["NombreDoublons"], 1)
+        self.assertEqual((p["KOUAME AYA"]["matricule"], p["KOUAME AYA"]["sexe"], p["KOUAME AYA"]["entreprise"]), (15900102, "F", "CLUB SAINT MICHEL"))
+        self.assertEqual(p["KOUAME AYA"]["zone"], "")
+        self.assertEqual(p["YAO MARIE"]["rapprochement"], "NOM")
+        self.assertEqual(p["YAO PAUL"]["rapprochement"], "NOM_NAISSANCE")
+        self.assertEqual(p["YAO PAUL"]["matricule_adherent"], 727001)
+        # absent du gestionnaire : matricule provisoire négatif et stable, sexe non renseigné, entreprise et collège de son bloc
+        absent = p["BAMBA ALI"]
+        self.assertLess(absent["matricule"], 0)
+        self.assertEqual((absent["rapprochement"], absent["sexe"], absent["entreprise"], absent["categorie"], absent["code_college"]),
+                         ("ABSENT", "", "EXAT AGRICULTURE", "AM/O", 1436))
+        b2, _r2 = rapprocher(personnes, self.sources(), ctx, ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"], "EXAT AGRICULTURE")
+        self.assertEqual({x["nom"]: x["matricule"] for x in b2}["BAMBA ALI"], absent["matricule"])
+        self.assertEqual({x["Mode"]: x["Personnes"] for x in r["Rapprochement"]}, {"NOM_NAISSANCE": 4, "NOM": 1, "ABSENT": 2})
+        self.assertEqual([(x["Entreprise"], x["Personnes"]) for x in r["Repartition"]], [("EXAT AGRICULTURE", 5), ("CLUB SAINT MICHEL", 2)])
+
+    def test_zone_au_nom_d_une_entreprise(self):
+        from .rafas_effectif import rapprocher
+        personnes = [{"ligne": 2, "bloc": 0, "famille": 1, "zone": "CLUB SAINT MICHEL", "adherent": "KOUAME JEAN", "nom": "KOUAME JEAN",
+                      "date_naissance": dt.date(1980, 1, 1), "lien": "A", "sexe": "", "date_entree": None, "date_sortie": None, "categorie_fichier": "",
+                      "college": "", "matricule": None}]
+        b, _r = rapprocher(personnes, [], self.contexte(), ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"], "EXAT AGRICULTURE")
+        self.assertEqual((b[0]["zone"], b[0]["entreprise"]), ("", "CLUB SAINT MICHEL"))
+
+    def test_statistiques_par_entreprise(self):
+        from .rafas_effectif import classeur_statistiques, rapprocher, statistiques
+        ctx = self.contexte()
+        b, _r = rapprocher(self.liste()["Listes"][0]["Lignes"], self.sources(), ctx, ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"], "EXAT AGRICULTURE")
+        enrichis = [ctx.enrichir(x) for x in b]
+        self.assertEqual({x["nom"]: x["_college"] for x in enrichis}["KOUAME AYA"], "CSM-AMO")
+        self.assertEqual({x["nom"]: x["_zone"] for x in enrichis}["KOUAME AYA"], "Sans zone")
+        reference = [ctx.enrichir(x) for x in self.sources()]
+        s = statistiques(ctx, enrichis, dt.date(2026, 10, 31), reference=reference, reference_info={"Date": dt.date(2026, 9, 30)})
+        e = {x["Entreprise"]: x for x in s["Entreprises"]}
+        self.assertEqual(list(e), ["EXAT AGRICULTURE", "CLUB SAINT MICHEL"])
+        exat, csm = e["EXAT AGRICULTURE"], e["CLUB SAINT MICHEL"]
+        self.assertEqual((csm["Zones"], csm["Synthese"]["Personnes"], csm["Synthese"]["Familles"]), ([], 2, 1))
+        self.assertEqual(exat["Zones"], ["ABIDJAN", "SAN PEDRO"])
+        abidjan = exat["ZonesSexe"][0]
+        self.assertEqual((abidjan["Zone"], abidjan["F"], abidjan["M"], abidjan["NR"], abidjan["Total"]), ("ABIDJAN", 1, 1, 2, 4))
+        self.assertEqual(exat["ZonesSexe"][-1]["Niveau"], "total")
+        self.assertEqual(exat["ZonesStatut"][0]["ParCategorie"]["AM/O"]["A"], 2)
+        self.assertEqual(exat["Synthese"]["Absents"], 2)
+        # comparaison avec l'effectif du gestionnaire : YAO ADJOUA et BAMBA ALI nouveaux, YAO MARIE retrouvée par son matricule, aucun sorti
+        comparaison = exat["Comparaison"]["Total"]
+        self.assertEqual((comparaison["Avant"], comparaison["Nouveaux"], comparaison["Sortis"], comparaison["Apres"]), (3, 2, 0, 5))
+        organisation = exat["Organisation"][0]
+        self.assertEqual((organisation["College"], [z["Zone"] for z in organisation["Zones"]]), ("AM/O", ["ABIDJAN", "SAN PEDRO"]))
+        contenu = classeur_statistiques({"souscripteur": "EXAT AGRICULTURE"}, dt.date(2026, 10, 31), exat, {"Date": dt.date(2026, 9, 30)})
+        self.assertEqual(contenu[:2], b"PK")
+        contenu = classeur_statistiques({"souscripteur": "EXAT AGRICULTURE"}, dt.date(2026, 10, 31), csm)
+        self.assertEqual(contenu[:2], b"PK")

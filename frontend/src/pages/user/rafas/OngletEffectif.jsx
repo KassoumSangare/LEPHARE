@@ -6,7 +6,8 @@ import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { BarresClassees, Jauge, Pyramide } from '../sante/consommations/graphiques';
-import { Carte, Tableau, Tiroir, Tuile, dateFr, entier, francs, francsCourts, pct } from './rafasCommun';
+import { Badge, Carte, Tableau, Tiroir, Tuile, dateFr, entier, francs, francsCourts, pct } from './rafasCommun';
+import StatistiquesEffectif from './StatistiquesEffectif';
 
 /* Effectif de la période (effectif du gestionnaire retenu pour la fin de période) : mouvements sur un an, personnes par collège et
    catégorie, âges, statuts, zones de concentration ; liste des bénéficiaires et fiche de chaque famille (consommation de l'exercice face au
@@ -202,12 +203,12 @@ const ListeBeneficiaires = ({ id, donnees, onFamille }) => {
       </div>
       {!liste ? <div className="rafas-chargement"><Loader2 size={20} className="spin" /></div> : (
         <>
-          <Tableau compact cle={(b) => b.Matricule} onLigne={(b) => onFamille(b.MatriculeAdherent || Math.floor(b.Matricule / 100))} vide="Aucun bénéficiaire ne correspond." colonnes={[
-            { cle: 'Matricule', libelle: 'Matricule', rendu: (b) => String(b.Matricule) }, { cle: 'Nom', libelle: 'Bénéficiaire' }, { cle: 'Statut', libelle: 'Statut' },
+          <Tableau compact cle={(b, i) => b.Matricule ?? `${b.Nom}-${b.Naissance}-${i}`} vide="Aucun bénéficiaire ne correspond." colonnes={[
+            { cle: 'Matricule', libelle: 'Matricule', rendu: (b) => (b.Matricule ? String(b.Matricule) : <Badge ton="attention" titre="Personne de la liste d'OREOLE introuvable dans les fichiers du gestionnaire">Non retrouvé</Badge>) }, { cle: 'Nom', libelle: 'Bénéficiaire' }, { cle: 'Statut', libelle: 'Statut' },
             { cle: 'Sexe', libelle: 'Sexe' }, { cle: 'Age', libelle: 'Âge', nombre: true }, { cle: 'Entreprise', libelle: 'Entreprise' }, { cle: 'Categorie', libelle: 'Collège' },
             { cle: 'Zone', libelle: 'Zone' },
             { cle: 'Entree', libelle: 'Entrée', rendu: (b) => dateFr(b.Entree) }, { cle: 'Sortie', libelle: 'Sortie', rendu: (b) => (b.Sortie ? dateFr(b.Sortie) : '') },
-          ]} lignes={liste.Lignes} />
+          ]} lignes={liste.Lignes} onLigne={(b) => { const m = b.MatriculeAdherent || (b.Matricule ? Math.floor(b.Matricule / 100) : null); if (m) onFamille(m); }} />
           <div className="rafas-pagination">
             <button type="button" className="rafas-icone-bouton" disabled={filtres.page <= 1} onClick={() => setFiltres((f) => ({ ...f, page: f.page - 1 }))} aria-label="Page précédente"><ChevronLeft size={16} /></button>
             <span>{`Page ${filtres.page} sur ${pages}`}</span>
@@ -224,6 +225,8 @@ const OngletEffectif = ({ id, donnees: a }) => {
   const [famille, setFamille] = useState(null);
   const total = e.Mouvements.length ? e.Mouvements[e.Mouvements.length - 1] : null;
   const categories = e.Categories;
+  // Entreprise choisie dans la barre de filtres (collèges d'une seule entreprise) : affichée d'office dans les statistiques
+  const entites = [...new Set((a.Colleges || []).filter((c) => (a.Selection || []).includes(c.Code)).map((c) => c.Entite))];
   return (
     <div className="cs-pile">
       <div className="cs-tuiles larges">
@@ -234,6 +237,7 @@ const OngletEffectif = ({ id, donnees: a }) => {
         {total && <Tuile libelle="Présents les deux années" icone={UserCheck} valeur={entier(total.Presents)} detail={`Taux de maintien ${pct(total.TauxMaintien)}`} />}
       </div>
       <MiseAJourEffectif />
+      {a.Situation && <StatistiquesEffectif id={id} situation={a.Situation.IdImport} entrepriseFiltre={entites.length === 1 ? entites[0] : ''} />}
       {total ? (
         <Carte titre="Effectif consolidé par collège" sousTitre={`Comparé à l'effectif du ${dateFr(a.Reference?.Date)} : présents les deux années, nouveaux et sortis.`}>
           <Tableau colonnes={[

@@ -5,7 +5,10 @@ Deux sortes de feuilles sont reconnues par leurs en-têtes (le nom des feuilles 
 - relevé de prestations (« DETAIL DES SINISTRES TP RD », « ETATS PERSONNALISES ») : une ligne par acte, colonnes DateCloture, MatriculeP,
   Remboursé... ; DateCloture = mois de clôture, c'est-à-dire la période comptable du récapitulatif des dépenses par contrat ;
 - effectif (« EFFECTIF SEPTEMBRE 2026 », « EFF JAN-AOUT 2025 ») : une ligne par bénéficiaire, colonnes numeroBeneficiaire, codeLienParente...
-Les autres feuilles (tableaux croisés, feuilles de travail sans matricule) sont signalées et ignorées.
+Une troisième sorte vient d'OREOLE : la liste de l'effectif (« EFFECTIF AU 31-10-2026.xlsx », feuille TABLEAU, modèle retenu le 2026-12-18),
+par zone de concentration, sans matricule ni sexe ; elle s'importe après le fichier des sinistres, qui donne le matricule, le sexe, la police et
+le collège de chaque personne (sante/rafas_effectif.py).
+Les autres feuilles (tableaux croisés, feuilles de travail) sont signalées et ignorées.
 
 Constats sur les fichiers d'EXAT AGRICULTURE (2026-11-10) :
 - la colonne NPrestations porte parfois le format date dans Excel : le numéro devient une date, voire « #VALUE! » au-delà de l'an 9999. Le
@@ -67,6 +70,21 @@ COLONNES_EFFECTIF = {
     "NUMEROPOLICE": "numero_police", "DATEEFFETPOLICE": "date_effet_police", "DATEECHEANCE": "date_echeance", "DATEECHEANCEPOLICE": "date_echeance",
 }
 OBLIGATOIRES_EFFECTIF = ("matricule", "lien")
+# Liste de l'effectif tenue par OREOLE (modèle retenu le 2026-12-18 : « EFFECTIF AU 31-10-2026.xlsx », feuille TABLEAU ; le fichier reste le
+# même, seul son contenu change). Sans matricule ni sexe : la zone de concentration n'est écrite que sur la première ligne de son bloc (blocs
+# séparés par une ligne vide), l'adhérent que sur la première ligne de sa famille. Le premier bloc, sans zone, est celui de CLUB SAINT MICHEL.
+# Les colonnes « Collège (aide) » et « libelleCollege » sont des formules qui renvoient « ABSENT » quand leur source manque.
+COLONNES_LISTE = {
+    "ZONEDECONCENTRATION": "zone", "ZONECONCENTRATION": "zone", "ZONE": "zone", "NOMADHERENT": "adherent", "ADHERENT": "adherent",
+    "NOMSETPRENOMSBENEFICIAIRES": "nom", "NOMSETPRENOMSBENEFICIAIRE": "nom", "NOMETPRENOMSBENEFICIAIRES": "nom", "NOMETPRENOMSBENEFICIAIRE": "nom",
+    "BENEFICIAIRE": "nom", "BENEFICIAIRES": "nom", "NOMETPRENOMS": "nom", "NOMSETPRENOMS": "nom", "DATENAISSANCE": "date_naissance",
+    "DATEDENAISSANCE": "date_naissance", "STATUT": "lien", "CODELIENPARENTE": "lien", "LIENDEPARENTE": "lien", "DATEENTREE": "date_entree",
+    "DATEDENTREE": "date_entree", "DATESORTIE": "date_sortie", "DATEDESORTIE": "date_sortie", "SEXE": "sexe", "GENRE": "sexe",
+    "COLLEGEAIDE": "categorie_fichier", "COLLEGEPLEIN": "categorie_fichier", "COLLEGE": "categorie_fichier", "LIBELLECOLLEGE": "college",
+    "MATRICULE": "matricule",
+}
+OBLIGATOIRES_LISTE = ("adherent", "nom", "lien")
+STATUTS_LISTE = ("A", "C", "E")
 DATES = {"date_naissance", "date_soins", "date_effet", "date_entree", "date_sortie", "date_effet_police", "date_echeance"}
 MONTANTS = {"reclame", "exclus", "depassement", "rembourse", "part_patient"}
 ENTIERS = {"idpolice", "code_college", "matricule", "matricule_adherent", "code_affection", "numero_police", "numero_client"}
@@ -296,17 +314,25 @@ def _lignes(feuille):
             yield ligne
 
 
+NATURES = {"SINISTRES": (COLONNES_SINISTRES, OBLIGATOIRES_SINISTRES), "EFFECTIF": (COLONNES_EFFECTIF, OBLIGATOIRES_EFFECTIF),
+           "LISTE": (COLONNES_LISTE, OBLIGATOIRES_LISTE)}
+
+
 def _entete(premieres):
-    """Ligne d'en-tête : la première des 15 premières lignes qui reconnaît le plus de colonnes d'une des deux sortes."""
-    meilleur = (0, None, None)
-    for i, ligne in enumerate(premieres):
-        cles = [cle_entete(v) for v in ligne]
-        for nature, colonnes in (("SINISTRES", COLONNES_SINISTRES), ("EFFECTIF", COLONNES_EFFECTIF)):
-            champs = {colonnes[c] for c in cles if c in colonnes}
-            obligatoires = OBLIGATOIRES_SINISTRES if nature == "SINISTRES" else OBLIGATOIRES_EFFECTIF
-            if all(o in champs for o in obligatoires) and len(champs) > meilleur[0]:
-                meilleur = (len(champs), i, nature)
-    return meilleur[1], meilleur[2]
+    """Ligne d'en-tête : la première des 15 premières lignes qui reconnaît le plus de colonnes d'un relevé ou d'un effectif du gestionnaire ;
+    à défaut, celle de la liste de l'effectif d'OREOLE (adhérent, bénéficiaire, statut, sans matricule du gestionnaire)."""
+    for natures in (("SINISTRES", "EFFECTIF"), ("LISTE",)):
+        meilleur = (0, None, None)
+        for i, ligne in enumerate(premieres):
+            cles = [cle_entete(v) for v in ligne]
+            for nature in natures:
+                colonnes, obligatoires = NATURES[nature]
+                champs = {colonnes[c] for c in cles if c in colonnes}
+                if all(o in champs for o in obligatoires) and len(champs) > meilleur[0]:
+                    meilleur = (len(champs), i, nature)
+        if meilleur[1] is not None:
+            return meilleur[1], meilleur[2]
+    return None, None
 
 
 def _convertir(valeur, champ):
@@ -343,7 +369,7 @@ def _lire_feuille(feuille):
     rang, nature = _entete(premieres)
     if rang is None:
         return None, None, []
-    colonnes = COLONNES_SINISTRES if nature == "SINISTRES" else COLONNES_EFFECTIF
+    colonnes = NATURES[nature][0]
     entete = [colonnes.get(cle_entete(v)) for v in premieres[rang]]
     # premier titre reconnu pour un champ (une feuille peut avoir « College » et « libelleCollege »)
     vus = set()
@@ -365,7 +391,59 @@ def _lire_feuille(feuille):
         resultat.append(convertir(ligne))
     for ligne in lignes:
         resultat.append(convertir(ligne))
+    if nature == "LISTE":  # numéro de la ligne dans Excel, pour les points à vérifier
+        for k, d in enumerate(resultat):
+            d["_ligne"] = rang + 2 + k
     return nature, entete, resultat
+
+
+def _absent(valeur):
+    """Formule de la liste d'OREOLE dont la source manque (« ABSENT », « #REF! ») : valeur vide."""
+    t = texte(valeur)
+    return "" if normaliser(t) in ("ABSENT", "#REF!", "0") else t
+
+
+def lire_liste(lignes):
+    """Personnes de la liste de l'effectif d'OREOLE, dans l'ordre du fichier : la zone est reportée sur les lignes de son bloc (jusqu'à la
+    ligne vide suivante), l'adhérent sur les lignes de sa famille (jusqu'à l'adhérent suivant). Chaque personne reçoit le numéro de son
+    bloc et de sa famille ; une ligne sans nom est écartée et signalée, comme un statut autre que A, C ou E.
+    Renvoie (personnes, points à vérifier)."""
+    personnes, anomalies = [], []
+    bloc, famille, zone, adherent, ouvert = 0, 0, "", "", False
+    for d in lignes:
+        numero = d.get("_ligne")
+        utiles = [v for c, v in d.items() if c not in ("_ligne", "categorie_fichier", "college") and v not in (None, "")]
+        if not utiles:
+            if ouvert:
+                bloc, zone, adherent, ouvert = bloc + 1, "", "", False
+            continue
+        if d.get("zone"):
+            if ouvert and normaliser(d["zone"]) != normaliser(zone):
+                bloc, adherent = bloc + 1, ""
+            zone = texte(d["zone"])
+        ouvert = True
+        if d.get("adherent"):
+            adherent = texte(d["adherent"])
+            famille += 1
+        nom = texte(d.get("nom"))
+        if not nom:
+            anomalies.append({"Ligne": numero, "Nom": "", "Adherent": adherent, "Motif": "Ligne sans nom de bénéficiaire : écartée."})
+            continue
+        if not adherent:
+            adherent = nom
+            famille += 1
+            anomalies.append({"Ligne": numero, "Nom": nom, "Adherent": "", "Motif": "Adhérent non indiqué : la personne forme sa propre famille."})
+        lien = (d.get("lien") or "").upper()
+        if lien not in STATUTS_LISTE:
+            anomalies.append({"Ligne": numero, "Nom": nom, "Adherent": adherent,
+                              "Motif": f"Statut « {lien} » inconnu : A, C ou E attendu." if lien else "Statut non indiqué : A, C ou E attendu."})
+        personnes.append({
+            "ligne": numero, "bloc": bloc, "famille": famille, "zone": zone[:80], "adherent": adherent[:150], "nom": nom[:200],
+            "date_naissance": d.get("date_naissance"), "lien": lien, "sexe": d.get("sexe") or "", "date_entree": d.get("date_entree"),
+            "date_sortie": d.get("date_sortie"), "categorie_fichier": categorie_lue(_absent(d.get("categorie_fichier"))) or "",
+            "college": _absent(d.get("college"))[:150], "matricule": d.get("matricule"),
+        })
+    return personnes, anomalies
 
 
 def _effectif_propre(d):
@@ -419,12 +497,20 @@ def lire_classeur(contenu, nom_fichier=""):
     if len(contenu) > TAILLE_MAX:
         raise ErreurRafas("Fichier trop volumineux : 30 Mo au plus.")
     classeur = _ouvrir(contenu)
-    sinistres, effectifs, ignorees = [], [], []
+    sinistres, effectifs, listes, ignorees = [], [], [], []
     try:
         for rang, feuille in enumerate(classeur.worksheets):
             nature, _entete_lu, lignes = _lire_feuille(feuille)
             if nature is None:
-                ignorees.append({"Feuille": feuille.title, "Motif": "Ni relevé de prestations ni effectif du gestionnaire (tableau de travail ou sans matricule)."})
+                ignorees.append({"Feuille": feuille.title, "Motif": "Ni relevé de prestations ni effectif (tableau de travail ou sans bénéficiaires)."})
+                continue
+            if nature == "LISTE":
+                personnes, anomalies = lire_liste(lignes)
+                if not personnes:
+                    ignorees.append({"Feuille": feuille.title, "Motif": "Liste de l'effectif sans bénéficiaire."})
+                    continue
+                listes.append({"Feuille": feuille.title, "Rang": rang, "Lignes": personnes, "Anomalies": anomalies,
+                               "Situation": situation_depuis_nom(feuille.title, nom_fichier)})
                 continue
             if nature == "SINISTRES":
                 retenues, totaux, sans_matricule = [], 0, 0
@@ -452,7 +538,7 @@ def lire_classeur(contenu, nom_fichier=""):
                                   "Situation": situation_depuis_nom(feuille.title, nom_fichier)})
     finally:
         classeur.close()
-    return {"Sinistres": sinistres, "Effectifs": effectifs, "Ignorees": ignorees}
+    return {"Sinistres": sinistres, "Effectifs": effectifs, "Listes": listes, "Ignorees": ignorees}
 
 
 def repartir_sinistres(feuilles):

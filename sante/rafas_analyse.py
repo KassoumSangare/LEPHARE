@@ -100,13 +100,19 @@ class Contexte:
     def enrichir(self, x):
         lien = self.liens.get(x.get("code_college")) or {}
         code = lien.get("college") if lien.get("college") in self.par_code else ""
+        # Personne de la liste d'OREOLE (sante/rafas_effectif.py) : entreprise, collège AM/O ou CADRES et zone enregistrés à l'import ; le collège
+        # de la convention est celui de cette entreprise et de ce collège quand celui du gestionnaire n'y correspond pas
+        entreprise, categorie, liste = x.get("entreprise") or "", x.get("categorie") or "", bool(x.get("rapprochement"))
+        if entreprise and categorie and (not code or normaliser(self.par_code[code].get("entite")) != normaliser(entreprise)
+                                         or self.par_code[code]["categorie"] != categorie):
+            code = next((c["code"] for c in self.colleges if normaliser(c.get("entite")) == normaliser(entreprise) and c["categorie"] == categorie), code)
         y = dict(x)
         y["_college"] = code
-        y["_categorie"] = self.par_code[code]["categorie"] if code else (lien.get("categorie") or categorie_depuis_college(x.get("college"), x.get("police")))
+        y["_categorie"] = categorie or (self.par_code[code]["categorie"] if code else (lien.get("categorie") or categorie_depuis_college(x.get("college"), x.get("police"))))
         # Entreprise (EXAT AGRICULTURE, CLUB SAINT MICHEL...) : celle du collège de la convention, sinon la société de la police
         police = x.get("police") or lien.get("police")
-        y["_entite"] = (self.par_code[code].get("entite") if code else None) or (nom_police(police) if str(police or "").strip() else "Non renseignée")
-        y["_zone"] = (lien.get("zone") or zone_depuis_college(x.get("college")) or "Non renseignée").strip()
+        y["_entite"] = entreprise or (self.par_code[code].get("entite") if code else None) or (nom_police(police) if str(police or "").strip() else "Non renseignée")
+        y["_zone"] = ((x.get("zone") or "Sans zone") if liste else (lien.get("zone") or zone_depuis_college(x.get("college")) or "Non renseignée")).strip()
         y["_age"] = age(x.get("date_naissance"), self.annee)
         y["_tranche"] = tranche(y["_age"])
         y["_large"] = tranche(y["_age"], TRANCHES_LARGES)

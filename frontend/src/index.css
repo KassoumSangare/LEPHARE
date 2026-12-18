@@ -5416,6 +5416,39 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 .rafas-maj-effectif { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.8rem; }
 /* effectif lu d'un fichier, par entreprise et collège (onglet Imports, assistant de convention) */
 .rafas-repartition-effectif { display: flex; flex-direction: column; gap: 0.6rem; margin-top: 0.75rem; }
+/* ordre des fichiers : sinistres du gestionnaire, puis liste de l'effectif d'OREOLE (onglet Imports) */
+.rafas-ordre-fichiers { list-style: none; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; margin: 0 0 0.85rem; padding: 0; }
+.rafas-ordre-fichiers li { display: flex; align-items: center; gap: 0.65rem; padding: 0.6rem 0.8rem; border-radius: var(--radius-md); border: 1px dashed var(--border-medium); background: var(--bg-surface); transition: border-color 0.25s ease, background 0.25s ease; }
+.rafas-ordre-fichiers li.fait { border-style: solid; border-color: color-mix(in srgb, var(--cs-statut-bon) 40%, var(--border-subtle)); background: color-mix(in srgb, var(--cs-statut-bon) 7%, var(--bg-surface)); }
+.rafas-ordre-fichiers li > div { display: flex; flex-direction: column; gap: 0.1rem; min-width: 0; }
+.rafas-ordre-fichiers strong { font-size: 0.84rem; color: var(--text-primary); }
+.rafas-ordre-fichiers li > div > span { font-size: 0.76rem; color: var(--text-secondary); }
+.rafas-ordre-numero { flex: none; display: inline-grid; place-items: center; width: 1.7rem; height: 1.7rem; border-radius: 50%; font-weight: 800; font-size: 0.82rem; color: var(--primary-500); background: color-mix(in srgb, var(--primary-500) 12%, transparent); }
+.rafas-ordre-fichiers li.fait .rafas-ordre-numero { color: var(--cs-statut-bon); background: color-mix(in srgb, var(--cs-statut-bon) 14%, transparent); }
+@media (max-width: 760px) { .rafas-ordre-fichiers { grid-template-columns: minmax(0, 1fr); } }
+/* statistiques de l'effectif par entreprise (onglet Effectif) */
+.rafas-stats .rafas-stats-bascule { flex-wrap: wrap; margin-bottom: 0.75rem; }
+.rafas-stats-bascule button { display: inline-flex; align-items: center; gap: 0.35rem; transition: background 0.2s ease, color 0.2s ease, box-shadow 0.2s ease; }
+.rafas-stats-compte { display: inline-grid; place-items: center; min-width: 1.35rem; padding: 0 0.35rem; border-radius: 999px; font-size: 0.7rem; font-weight: 800; color: var(--text-primary); background: color-mix(in srgb, var(--cs-statut-attention) 30%, transparent); }
+.rafas-stats-tuiles { margin-bottom: 0.85rem; }
+.rafas-stats-reference { width: auto; max-width: 340px; padding: 0.35rem 0.55rem; font-size: 0.82rem; }
+.rafas-stats-vue { animation: mouvement-apparait 0.28s ease both; }
+.rafas-stats-bloc { display: flex; flex-direction: column; gap: 0.6rem; }
+.rafas-stats-bloc h3, .rafas-organisation h3 { margin: 0; font-size: 0.95rem; color: var(--text-primary); }
+.rafas-organisation { display: flex; flex-direction: column; gap: 1rem; }
+.rafas-organisation section { display: flex; flex-direction: column; gap: 0.4rem; }
+.rafas-organisation h3 { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; }
+.rafas-organisation h3 span { font-size: 0.8rem; font-weight: 500; color: var(--text-secondary); }
+.rafas-org-zone { border-radius: var(--radius-md); border: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.rafas-org-zone > summary { display: flex; align-items: baseline; gap: 0.6rem; flex-wrap: wrap; padding: 0.5rem 0.75rem; cursor: pointer; font-size: 0.84rem; list-style-position: inside; }
+.rafas-org-zone > summary span { font-size: 0.78rem; color: var(--text-secondary); }
+.rafas-org-zone[open] > summary { border-bottom: 1px solid var(--border-subtle); }
+.rafas-org-zone[open] > :not(summary) { animation: mouvement-apparait 0.22s ease both; }
+.rafas-org-zone > .table-wrapper, .rafas-org-zone > .cs-plus { margin: 0.5rem 0.75rem; }
+@media (prefers-reduced-motion: reduce) {
+  .rafas-stats-vue, .rafas-org-zone[open] > :not(summary) { animation: none; }
+  .rafas-ordre-fichiers li, .rafas-stats-bascule button { transition: none; }
+}
 /* barre de filtres de l'analyse : collée sous la barre du haut */
 .rafas-page .cs-filtres:not(.rafas-filtres-statiques) { top: calc(var(--navbar-height) + 0.4rem); z-index: 9; }
 .rafas-page .cs-filtres.rafas-filtres-statiques { z-index: auto; }
