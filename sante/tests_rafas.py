@@ -719,6 +719,25 @@ class ListeEffectifOreole(SimpleTestCase):
         self.assertEqual({x["Mode"]: x["Personnes"] for x in r["Rapprochement"]}, {"NOM_NAISSANCE": 4, "NOM": 1, "ABSENT": 2})
         self.assertEqual([(x["Entreprise"], x["Personnes"]) for x in r["Repartition"]], [("EXAT AGRICULTURE", 5), ("CLUB SAINT MICHEL", 2)])
 
+    def test_famille_inscrite_deux_fois_par_le_gestionnaire(self):
+        """Famille réinscrite par le gestionnaire sous un autre numéro (même nom, même date de naissance, même adhérent) : retrouvée, pas
+        absente ; l'inscription sans sortie d'abord."""
+        from .rafas_effectif import rapprocher
+        personnes = [{"ligne": 2, "bloc": 0, "famille": 1, "zone": "SAN PEDRO", "adherent": "KONE ISSA", "nom": "KONE AWA",
+                      "date_naissance": dt.date(1988, 4, 4), "lien": "C", "sexe": "", "date_entree": None, "date_sortie": None, "categorie_fichier": "",
+                      "college": "", "matricule": None}]
+        exat = "SOCIETE EXAT AGRICULTURE AM/O"
+        def p(matricule, sortie):
+            return {"matricule": matricule, "matricule_adherent": matricule // 100, "adherent": "KONE ISSA", "nom": "KONE AWA",
+                    "date_naissance": dt.date(1988, 4, 4), "sexe": "F", "lien": "C", "idpolice": 1, "police": exat, "code_college": 1436, "college": "",
+                    "date_sortie": sortie}
+        b, r = rapprocher(personnes, [p(72700202, dt.date(2026, 3, 31)), p(72705502, None)], self.contexte(), ["EXAT AGRICULTURE"], "EXAT AGRICULTURE")
+        self.assertEqual((b[0]["matricule"], b[0]["rapprochement"], b[0]["sexe"]), (72705502, "NOM_NAISSANCE", "F"))
+        # deux homonymes de familles différentes, aucun au nom de l'adhérent de la liste : personne n'est choisi au hasard
+        autres = [{**p(72700202, None), "adherent": "BAMBA ALI"}, {**p(72705502, None), "adherent": "YAO PAUL"}]
+        b, _r = rapprocher(personnes, autres, self.contexte(), ["EXAT AGRICULTURE"], "EXAT AGRICULTURE")
+        self.assertEqual(b[0]["rapprochement"], "ABSENT")
+
     def test_zone_au_nom_d_une_entreprise(self):
         from .rafas_effectif import rapprocher
         personnes = [{"ligne": 2, "bloc": 0, "famille": 1, "zone": "CLUB SAINT MICHEL", "adherent": "KOUAME JEAN", "nom": "KOUAME JEAN",

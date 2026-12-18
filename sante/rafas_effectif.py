@@ -82,11 +82,15 @@ class IndexGestionnaire:
         return len(self.par_matricule)
 
     def _choisir(self, candidats, adherent):
-        """Un seul candidat : le sien ; des homonymes : celui dont l'adhérent porte le même nom, sinon aucun."""
+        """Un seul candidat : le sien ; des homonymes : celui dont l'adhérent porte le même nom, sinon aucun. Plusieurs au même adhérent : la
+        même personne inscrite deux fois par le gestionnaire (famille réinscrite sous un autre numéro) ; l'inscription sans sortie d'abord,
+        à égalité la source la plus sûre (la première lue)."""
         if len(candidats) == 1:
             return candidats[0]
         memes = [m for m in candidats if cle_nom(self.par_matricule[m].get("adherent")) == adherent]
-        return memes[0] if len(memes) == 1 else None
+        if not memes:
+            return None
+        return min(memes, key=lambda m: (self.par_matricule[m].get("date_sortie") is not None, candidats.index(m)))
 
     def trouver(self, p):
         """(matricule, mode de rapprochement) d'une personne de la liste ; (None, "ABSENT") si le gestionnaire ne la connaît pas."""
