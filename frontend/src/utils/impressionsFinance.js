@@ -11,6 +11,7 @@ import { imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, 
      production/views_bordereaux.py).
    - Courrier de réclamation de commission et son bordereau récapitulatif (réclamation de l'écran Commissions).
    - État récapitulatif des commissions payées et en attente de paiement (écran Commissions, 2026-10-20).
+   - État du portefeuille des contrats (écran Portefeuille des contrats, 2026-12-21) : même présentation que ces états.
    ========================================================================= */
 
 const e = (v) => String(v ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -546,4 +547,54 @@ export const imprimerRecapitulatifEncaissements = (etat, { compagnie = '', filtr
     <div class="brd-signatures"><span>LE CAISSIER</span><span>VISA DE LA DIRECTION</span></div>
   </div>`;
   ecrire('Bordereau recapitulatif des encaissements', STYLES_RECAP_ENCAISSEMENTS, corps, true);
+};
+
+/* ------------------------------------------------------------------ état du portefeuille des contrats */
+// Plusieurs pages (jusqu'à 1 000 contrats) : marges sur chaque page, en-tête du tableau répété, lignes jamais coupées, pages numérotées
+const STYLES_PORTEFEUILLE = `${STYLES_ETAT_COMMISSIONS}
+  @page { margin: 8mm 7mm 11mm; @bottom-right { content: "Page " counter(page) " / " counter(pages); font: 7.6pt Arial, Helvetica, sans-serif; } }
+  .brd { padding: 0; }
+  .brd-table thead { display: table-header-group; }
+  .brd-table tr { break-inside: avoid; page-break-inside: avoid; }
+  .brd-table th { padding: 1.9mm 0.8mm; }
+  .brd-table td { padding: 1.5mm 0.8mm; font-size: 7.9pt; overflow-wrap: anywhere; }
+  .brd-table td.g { text-align: left; padding-left: 1.5mm; }
+  .brd-table td.m { text-align: right; padding-right: 1.5mm; white-space: nowrap; }
+  .brd-table tr.total td { padding: 2.2mm 0.8mm; }
+  .brd-table tr.total td.m { padding-right: 1.5mm; }
+`;
+const COLONNES_PORTEFEUILLE = [['N° Police', 11], ['Mouvement', 11], ['Souscripteur', 19], ['Produit', 14], ['Compagnie', 10], ['Effet', 6.5],
+  ['Échéance', 6.5], ['Prime nette', 7.5], ['Prime TTC', 7.5], ['Statut', 7]];
+const primeEtat = (v) => (v === null || v === undefined || v === '' ? '-' : f(v));
+
+/**
+ * État du portefeuille des contrats (demande du 2026-12-21 : « comme les autres impressions d'Oreole ») : contrats de la sélection de
+ * l'écran, une ligne par contrat, total des primes. total : contrats de la sélection ; lignes : ceux qui sont imprimés.
+ */
+export const imprimerEtatPortefeuille = ({ branche, selection = [], lignes = [], total = lignes.length, editePar = '' }) => {
+  const somme = (cle) => lignes.reduce((s, l) => s + (Number(l[cle]) || 0), 0);
+  const partiel = total > lignes.length;
+  const edition = new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' });
+  const corps = `<div class="brd">
+    <div class="brd-haut">
+      <img class="brd-logo" src="${e(logoCabinetEntete())}" alt="${e(nomCabinet())}" />
+      <div class="brd-titre">ETAT DU PORTEFEUILLE DES CONTRATS</div><div></div>
+    </div>
+    <div class="brd-cie">${e(String(branche || 'Toutes les branches').toUpperCase())}</div>
+    <div class="rcm-infos">${[...selection.map(e), partiel ? `<b>${f(lignes.length)}</b> premiers contrats sur <b>${f(total)}</b>`
+    : `<b>${f(total)}</b> contrat${total > 1 ? 's' : ''}`].join(' - ')}</div>
+    <table class="brd-table">
+      <colgroup>${COLONNES_PORTEFEUILLE.map(([, l]) => `<col style="width:${l}%" />`).join('')}</colgroup>
+      <thead><tr>${COLONNES_PORTEFEUILLE.map(([t]) => `<th>${e(t)}</th>`).join('')}</tr></thead>
+      <tbody>
+      ${lignes.map((l) => `<tr><td>${e(l.police)}</td><td>${e(l.mouvement)}</td><td class="g">${e(l.client)}</td><td class="g">${e(l.produit)}</td>
+        <td>${e(l.compagnie)}</td><td>${jma(l.effet)}</td><td>${jma(l.echeance)}</td><td class="m">${primeEtat(l.primeNette)}</td>
+        <td class="m"><b>${primeEtat(l.primeTtc)}</b></td><td>${e(l.statut)}</td></tr>`).join('')}
+      <tr class="total"><td colspan="7">TOTAL${partiel ? ` DES ${f(lignes.length)} CONTRATS IMPRIMÉS` : ''}</td><td class="m">${f(somme('primeNette'))}</td>
+        <td class="m">${f(somme('primeTtc'))}</td><td></td></tr>
+      </tbody>
+    </table>
+    <div class="rcm-pied"><span>${editePar ? `Édité par ${e(editePar)}` : ''}</span><span>${e(nomCabinet())} - édité le ${e(edition)}</span></div>
+  </div>`;
+  ecrire('Etat du portefeuille des contrats', STYLES_PORTEFEUILLE, corps, true);
 };

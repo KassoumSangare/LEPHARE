@@ -10,7 +10,7 @@ import { pucesBranches } from '../../../components/common/BranchesDevis';
 import { contractApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { useAuth } from '../../../context/AuthContext';
-import { exportToPdf } from '../../../utils/exportUtils';
+import { imprimerEtatPortefeuille } from '../../../utils/impressionsFinance';
 import { avecAccesCorrections } from '../../../utils/corrections';
 import { useNombreAnime } from '../../../utils/useNombreAnime';
 import {
@@ -314,25 +314,15 @@ export const ContractListPage = () => {
         toastError('Aucun contrat à imprimer pour cette sélection.');
         return;
       }
-      const lignes = contrats.map(valeurs);
-      const libelleStatut = statut === 'tous' ? 'Tous les contrats (hors annulés)' : STATUTS[statut].libelle;
-      exportToPdf({
-        filename: `Portefeuille_contrats_${new Date().toISOString().slice(0, 10)}.pdf`,
-        title: 'Portefeuille des contrats',
-        metadata: {
-          "Date d'édition": new Date().toLocaleString('fr-FR', { dateStyle: 'short', timeStyle: 'short' }),
-          'Édité par': user?.nom || user?.email || '',
-          Sélection: [brancheCourante.libelle, libelleType, libelleStatut, ...filtresActifs.filter((f) => f.cle === 'q' || f.cle === 'periode').map((f) => f.libelle)].filter(Boolean).join(' - '),
-          Volume: total > contrats.length ? `${nombre(contrats.length)} premières lignes sur ${pluriel(total, 'contrat')}` : pluriel(total, 'contrat'),
-          'Total primes TTC': montant(lignes.reduce((s, l) => s + Number(l.primeTtc || 0), 0)),
-        },
-        headers: ['N° Police', 'Mouvement', 'Souscripteur', 'Produit', 'Compagnie', 'Date effet', 'Échéance', 'Prime nette', 'Prime TTC', 'Statut'],
-        rows: lignes.map((l) => [
-          l.police, l.mouvement, l.client, l.type ? `${l.produit} · ${l.type}` : l.produit, l.compagnie, dateFr(l.effet), dateFr(l.echeance),
-          montant(l.primeNette), montant(l.primeTtc), STATUTS[l.statut]?.libelle || '',
-        ]),
-        enTete: false,
-        piedDePage: false,
+      imprimerEtatPortefeuille({
+        branche: brancheCourante.libelle,
+        selection: [libelleType, statut === 'tous' ? 'Tous les contrats (hors annulés)' : STATUTS[statut].libelle,
+          ...filtresActifs.filter((f) => f.cle === 'q' || f.cle === 'periode').map((f) => f.libelle)].filter(Boolean),
+        lignes: contrats.map(valeurs).map((l) => ({
+          ...l, produit: [l.produit, l.type].filter(Boolean).join(' - '), statut: STATUTS[l.statut]?.libelle || '',
+        })),
+        total,
+        editePar: user?.name || user?.email || '',
       });
     } catch {
       toastError("L'état du portefeuille n'a pas pu être préparé. Veuillez réessayer.");
