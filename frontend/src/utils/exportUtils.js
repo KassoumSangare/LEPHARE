@@ -1513,9 +1513,14 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
   };
   const energie = (libelle) => String(libelle || '').trim().slice(0, 2);
 
+  // Formule de sécurité routière portée par la garantie 163 (AMSA, SUNU) : comptée avec ses sommes en Protection Cond., pas en RC
+  const idsColonne = (v, col) => {
+    if (!(v.garanties || []).some((g) => g.id_garantie === 163 && g.acquise && Number(g.deces) > 0)) return col.ids;
+    return col.deces ? [163, ...col.ids] : col.ids.filter((id) => id !== 163);
+  };
   // Une colonne d'un véhicule : prime cumulée, état et capital de ses sous-garanties
   const colonne = (v, col) => {
-    const garanties = col.ids
+    const garanties = idsColonne(v, col)
       .map((id) => (v.garanties || []).find((g) => g.id_garantie === id && g.acquise))
       .filter(Boolean);
     const principale = garanties[0];

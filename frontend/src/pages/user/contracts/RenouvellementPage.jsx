@@ -56,7 +56,8 @@ export const RenouvellementPage = () => {
       const d = await contractApi.preparerRenouvellement(id, dates);
       if (numero !== dernierChargementRef.current) return;
       setDonnees(d);
-      setPeriode(d.Periode);
+      // Relecture à une date d'effet choisie : la période à l'écran est gardée, échéance modifiée entre-temps comprise
+      if (!dates.dateEffet) setPeriode(d.Periode);
       // Personne inscrite deux fois sur la police : la seconde n'est pas reconduite, sauf si on la recoche
       const doubles = (d.Objets || []).filter((o) => o.EnDouble).map((o) => o.Matricule);
       if (doubles.length) setExclus(new Set(doubles));
