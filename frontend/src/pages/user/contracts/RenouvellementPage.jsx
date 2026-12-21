@@ -48,6 +48,7 @@ export const RenouvellementPage = () => {
   const [analyseEnCours, setAnalyseEnCours] = useState('');
 
   const dernierChargementRef = useRef(0);
+  const echeanceSaisieRef = useRef(false);
   const charger = async (dates = {}) => {
     const numero = ++dernierChargementRef.current;
     setChargement(true);
@@ -56,11 +57,12 @@ export const RenouvellementPage = () => {
       const d = await contractApi.preparerRenouvellement(id, dates);
       if (numero !== dernierChargementRef.current) return;
       setDonnees(d);
-      // Relecture à une date d'effet choisie : la période à l'écran est gardée, échéance modifiée entre-temps comprise
+      // Relecture à une date d'effet choisie : l'échéance suit, à la même durée que le contrat, sauf si elle a été saisie
       if (!dates.dateEffet) setPeriode(d.Periode);
+      else if (!echeanceSaisieRef.current) setPeriode((p) => ({ ...p, DateExpiration: d.Periode.DateExpiration }));
       // Personne inscrite deux fois sur la police : la seconde n'est pas reconduite, sauf si on la recoche
       const doubles = (d.Objets || []).filter((o) => o.EnDouble).map((o) => o.Matricule);
-      if (doubles.length) setExclus(new Set(doubles));
+      if (doubles.length && !dates.dateEffet) setExclus(new Set(doubles));
       setIdCompagnie((c) => c || String(d.Contrat?.IdCompagnie || ''));
       // Valeur vénale : celle du tableau de dépréciation à la nouvelle date d'effet, appliquée d'office par le serveur ; à saisir pour
       // un véhicule que le tableau ne couvre pas (celle du contrat proposée)
@@ -85,12 +87,13 @@ export const RenouvellementPage = () => {
   // Retraite complémentaire (Vie) : chaque mois se renouvelle avec l'état des cotisations du souscripteur, importé dans l'écran Vie
   const etatMensuel = donnees?.EtatMensuel || null;
   const auto = contrat?.IdProduit === 1;
-  // Automobile : date d'effet modifiée, valeurs vénales relues du tableau de dépréciation à cette date
+  // Date d'effet modifiée : échéance à la même durée et, en Automobile, valeurs vénales du tableau de dépréciation à cette date
+  const periodeARelire = Boolean(donnees && !etatMensuel) && periode.DateEffet !== donnees.Periode?.DateEffet;
   useEffect(() => {
-    if (!auto || !(periode.DateEffet >= '2000-01-01') || periode.DateEffet === donnees.Periode?.DateEffet) return undefined;
-    const minuterie = setTimeout(() => charger({ dateEffet: periode.DateEffet, dateExpiration: periode.DateExpiration }), 600);
+    if (!periodeARelire || !(periode.DateEffet >= '2000-01-01')) return undefined;
+    const minuterie = setTimeout(() => charger({ dateEffet: periode.DateEffet }), 600);
     return () => clearTimeout(minuterie);
-  }, [auto, periode.DateEffet]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [periodeARelire, periode.DateEffet]); // eslint-disable-line react-hooks/exhaustive-deps
   const objets = donnees?.Objets || [];
   // Santé : une ligne par famille (adhérent et ayants droit), reconduite avec sa couverture
   const familles = objets.some((o) => o.Famille);
@@ -273,9 +276,10 @@ export const RenouvellementPage = () => {
               </div>
               <div className="form-group" style={{ marginBottom: 0 }}>
                 <label className="form-label">Date d'expiration</label>
-                <input type="date" className="form-control" value={periode.DateExpiration || ''} onChange={(e) => setPeriode((p) => ({ ...p, DateExpiration: e.target.value }))} />
+                <input type="date" className="form-control" value={periode.DateExpiration || ''}
+                  onChange={(e) => { echeanceSaisieRef.current = Boolean(e.target.value); setPeriode((p) => ({ ...p, DateExpiration: e.target.value })); }} />
               </div>
-              {auto && chargement && <Loader2 size={16} className="spin" style={{ marginBottom: '0.7rem' }} />}
+              {chargement && <Loader2 size={16} className="spin" style={{ marginBottom: '0.7rem' }} />}
             </div>
             <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
               Proposée : le lendemain de l'échéance, sur la même durée que la période qui s'achève.
@@ -442,7 +446,7 @@ export const RenouvellementPage = () => {
             <span style={{ fontSize: '0.82rem', color: 'var(--text-muted)', display: 'flex', alignItems: 'center', gap: 6 }}>
               <Info size={14} /> {retenus.length} {libelleObjets}{retenus.length > 1 ? 's' : ''} reconduit{familles ? 'e' : ''}{retenus.length > 1 ? 's' : ''}{exclus.size ? `, ${exclus.size} retiré${familles ? 'e' : ''}${exclus.size > 1 ? 's' : ''}` : ''}{bilan.nouveaux ? `, ${bilan.nouveaux} nouveau${bilan.nouveaux > 1 ? 'x' : ''}` : ''}{modifiees ? `, ${modifiees} valeur${modifiees > 1 ? 's' : ''} vénale${modifiees > 1 ? 's' : ''} mise${modifiees > 1 ? 's' : ''} à jour` : ''}.
             </span>
-            <button type="button" className="btn btn-primary" onClick={creer} disabled={envoi || Boolean(analyseEnCours) || rienARenouveler || Boolean(analyse?.Erreurs?.length)}
+            <button type="button" className="btn btn-primary" onClick={creer} disabled={envoi || chargement || periodeARelire || Boolean(analyseEnCours) || rienARenouveler || Boolean(analyse?.Erreurs?.length)}
               style={{ display: 'flex', alignItems: 'center', gap: '0.4rem', fontWeight: 700, padding: '0.6rem 1.2rem' }}>
               {envoi ? <Loader2 size={16} className="spin" /> : <RefreshCw size={16} />} {envoi && liste ? 'Création et import de la liste…' : 'Créer le devis de renouvellement'}
             </button>

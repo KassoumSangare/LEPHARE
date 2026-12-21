@@ -36,6 +36,8 @@ import { BoutonBrouillon, useBrouillon } from '../../../utils/brouillons';
 import { formulesSante, parametre, reglagesMinene, compagnieParDefaut } from '../../../utils/parametrage';
 import { libelleAjustementPolice } from '../../../utils/impressionsSante';
 import {
+  ID_DUREE_LIBRE,
+  ID_TERME_AUTRE,
   ID_TERME_PAR_DEFAUT,
   dureeSelonTerme,
   estDureeLibre,
@@ -499,7 +501,10 @@ export const NewSanteQuotePage = () => {
           navigate('/user/quotes');
           return;
         }
-        const charge = termeEtDureeEnregistres(devis.idterme, devis.idduree);
+        const enregistre = termeEtDureeEnregistres(devis.idterme, devis.idduree);
+        // Durée autre que l'année (contrat de 6 mois renouvelé) : dates enregistrées gardées, en durée libre
+        const charge = !estDureeLibre(enregistre.dureeId) && expirationAnnuelle(jour(devis.dateeffet)) !== jour(devis.dateexpiration)
+          ? { termeId: ID_TERME_AUTRE, dureeId: ID_DUREE_LIBRE } : enregistre;
         setIdDevis(Number(devis.iddevis));
         setNumeroDevis(devis.numerodevis || '');
         setCompagnieId(Number(devis.idcompagnie) || 1);

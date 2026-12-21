@@ -24,12 +24,15 @@ avenant REN).
   renouvelée chez une autre compagnie ne se renouvelle plus.
 - Individuelle Accidents de groupe avec la liste Excel de la nouvelle période (demande du 2026-12-15) : POST multipart, la préparation
   en JSON dans « Donnees » et la liste dans « FichierExcel » (production/renouvellement_ia.py).
+- Durée (demande du 2026-12-21) : la nouvelle période reconduit celle du contrat, lue sur ses dates (6 mois restent 6 mois), et non sur
+  son code de durée, parfois faux ; elle suit aussi une date d'effet modifiée à la préparation.
 """
 
 import json
 from contextlib import nullcontext
 from datetime import date, datetime, timedelta
 
+from dateutil.relativedelta import relativedelta
 from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 from rest_framework import permissions, status
@@ -51,7 +54,10 @@ MODULES = {1: "auto", 2: "ia", 3: "voyage", 4: "mrh", 5: "sante", 7: "mrp", 8: "
 ID_PRODUIT_SANTE = 5
 ID_PRODUIT_IA = 2
 ID_PRODUIT_RC = 8
+ID_PRODUIT_VIE = 10
 PREFIXE_FAMILLE = "ADH-"
+# Durées standard, en mois : mensuelle, trimestrielle, semestrielle, annuelle
+MOIS_STANDARD = (1, 3, 6, 12)
 
 
 class ErreurRenouvellement(Exception):
@@ -87,7 +93,7 @@ def _iso(valeur):
 SQL_CONTRAT_BASE = """
         SELECT c.idcontrat, c.iddevis, c.numeropolice, c.idproduit, c.idcompagnie, c.idintermediaire, c.idclient, c.idassure, c.flotte,
                c.dateeffet::date AS dateeffet, c.dateexpiration::date AS dateexpiration, c.idduree, c.primettc,
-               a.codeavenant, p.libelleproduit AS produit, co.raisonsociale AS compagnie,
+               COALESCE(TRIM(c.numeropoliceconnexe), '') AS policeconnexe, a.codeavenant, p.libelleproduit AS produit, co.raisonsociale AS compagnie,
                TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')) AS client
         FROM stdcontrat AS c
         JOIN stdavenant AS a ON a.idavenant = c.idavenant
@@ -229,29 +235,37 @@ def _verifier_renouvelable(cursor, base):
         raise ErreurRenouvellement(message_non_renouvelable(base["idproduit"]))
 
 
+def _mois_entiers(effet, expiration):
+    """Nombre de mois d'une période qui tombe juste (01/01 au 30/06 : 6 ; 31/08 au 30/09 : 1), 0 sinon."""
+    lendemain = expiration + timedelta(days=1)
+    ecart = (lendemain.year - effet.year) * 12 + lendemain.month - effet.month
+    for mois in (ecart, ecart - 1):
+        if mois > 0 and (effet + relativedelta(months=mois) == lendemain
+                         or effet - timedelta(days=1) + relativedelta(months=mois) == expiration):
+            return mois
+    return 0
+
+
+def _sur_l_annee_civile(base):
+    """Polices de groupe arrêtées au 31 décembre, à prime entière même la première année, incomplète (IA, Santé, Vie, RC chef de famille
+    liée à une police Santé) : leur renouvellement couvre l'année civile."""
+    return ((base["dateexpiration"].month, base["dateexpiration"].day) == (12, 31)
+            and (base["idproduit"] in (ID_PRODUIT_IA, ID_PRODUIT_SANTE, ID_PRODUIT_VIE)
+                 or (base["idproduit"] == ID_PRODUIT_RC and bool(base["policeconnexe"]))))
+
+
 def _periode(cursor, base, date_effet=None, date_expiration=None):
-    """Nouvelle période : lendemain de l'échéance et même durée (fn_get_nouvelle_periode_couverture)."""
-    if date_effet:
-        effet = _date(date_effet)
-        if date_expiration:
-            return effet, _date(date_expiration)
-        # Même durée que la période qui s'achève
-        return effet, effet + (base["dateexpiration"] - base["dateeffet"])
-    if base["idduree"] == 5:
-        # Durée personnalisée : fn_get_nouvelle_periode_couverture passe les jours à la place des mois (période du 03/02 au 31/12
-        # renouvelée du 01/01/2027 au 26/03/2029). Période arrêtée au 31 décembre : l'année civile suivante ; sinon même durée
-        effet = base["dateexpiration"] + timedelta(days=1)
-        if (base["dateexpiration"].month, base["dateexpiration"].day) == (12, 31):
-            return effet, date(effet.year, 12, 31)
-        return effet, effet + (base["dateexpiration"] - base["dateeffet"])
-    cursor.execute(
-        "SELECT date_effet, date_expiration FROM fn_get_nouvelle_periode_couverture(%s, %s, %s)",
-        [base["idduree"], base["dateeffet"], base["dateexpiration"]],
-    )
-    ligne = cursor.fetchone()
-    if ligne and ligne[0]:
-        return ligne[0], ligne[1]
-    return base["dateexpiration"] + timedelta(days=1), base["dateexpiration"] + (base["dateexpiration"] - base["dateeffet"]) + timedelta(days=1)
+    """Nouvelle période : lendemain de l'échéance, ou date d'effet choisie, et même durée que la période qui s'achève. Le code de durée
+    n'est pas lu (voyage annuel codé « mensuel ») et fn_get_nouvelle_periode_couverture n'est plus appelée : elle rendait un semestre
+    du 01/01 au 30/06 jusqu'au 30/12, un jour trop court."""
+    effet = _date(date_effet) or base["dateexpiration"] + timedelta(days=1)
+    if date_effet and date_expiration:
+        return effet, _date(date_expiration)
+    mois = _mois_entiers(base["dateeffet"], base["dateexpiration"])
+    if mois not in MOIS_STANDARD and _sur_l_annee_civile(base):
+        return effet, date(effet.year, 12, 31)
+    duree = relativedelta(months=mois) if mois else relativedelta(base["dateexpiration"] + timedelta(days=1), base["dateeffet"])
+    return effet, effet + duree - timedelta(days=1)
 
 
 def _devis_familles(cursor, base):

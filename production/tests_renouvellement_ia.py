@@ -40,19 +40,54 @@ def devis_ia(ttc=0, primes_lignes=0, lignes=1, acte="REN", produit=2):
     return (produit, ttc, "118611826D0001A ", 10, 10, False, primes_lignes, lignes, acte)
 
 
-class PeriodePersonnalisee(SimpleTestCase):
-    def test_periode_au_31_decembre_renouvelee_sur_l_annee_civile(self):
-        # Avant : fn_get_nouvelle_periode_couverture proposait du 01/01/2027 au 26/03/2029
-        base = {"idduree": 5, "dateeffet": date(2026, 2, 3), "dateexpiration": date(2026, 12, 31)}
-        self.assertEqual(_periode(SansRequete(), base), (date(2027, 1, 1), date(2027, 12, 31)))
+def contrat(effet, expiration, produit=1, duree=5, connexe=""):
+    return {"idduree": duree, "idproduit": produit, "policeconnexe": connexe,
+            "dateeffet": date.fromisoformat(effet), "dateexpiration": date.fromisoformat(expiration)}
 
-    def test_autre_periode_personnalisee_meme_duree(self):
-        base = {"idduree": 5, "dateeffet": date(2026, 1, 1), "dateexpiration": date(2026, 6, 30)}
-        self.assertEqual(_periode(SansRequete(), base), (date(2026, 7, 1), date(2026, 12, 28)))
+
+class DureeReconduite(SimpleTestCase):
+    """Demande du 2026-12-21 : un contrat de 6 mois se renouvelle pour 6 mois, la proposition reconduit la durée du contrat."""
+
+    def verifier(self, base, effet, expiration, **dates):
+        self.assertEqual(_periode(SansRequete(), base, **dates), (date.fromisoformat(effet), date.fromisoformat(expiration)))
+
+    def test_durees_en_mois(self):
+        for effet, expiration, nouvel_effet, nouvelle_expiration in (
+            ("2026-01-08", "2026-07-07", "2026-07-08", "2027-01-07"),  # 6 mois
+            ("2026-01-01", "2026-06-30", "2026-07-01", "2026-12-31"),  # avant : 30/12
+            ("2026-07-01", "2026-12-31", "2027-01-01", "2027-06-30"),  # avant : l'année civile avec une durée libre
+            ("2026-07-02", "2026-12-31", "2027-01-01", "2027-06-30"),
+            ("2026-07-01", "2026-09-30", "2026-10-01", "2026-12-31"),  # 3 mois
+            ("2026-11-01", "2026-11-30", "2026-12-01", "2026-12-31"),  # 1 mois
+            ("2026-08-31", "2026-09-30", "2026-10-01", "2026-10-31"),
+            ("2025-12-23", "2026-12-22", "2026-12-23", "2027-12-22"),  # 1 an
+            ("2027-03-01", "2028-02-29", "2028-03-01", "2029-02-28"),
+        ):
+            for duree in (1, 3, 4, 5):
+                with self.subTest(effet=effet, expiration=expiration, duree=duree):
+                    self.verifier(contrat(effet, expiration, duree=duree), nouvel_effet, nouvelle_expiration)
+
+    def test_duree_libre_en_mois_et_jours(self):
+        self.verifier(contrat("2026-06-03", "2027-01-11"), "2027-01-12", "2027-08-20")
+        self.verifier(contrat("2025-10-23", "2025-12-31"), "2026-01-01", "2026-03-09")
+
+    def test_voyage_annuel_code_mensuel(self):
+        self.verifier(contrat("2026-07-07", "2027-07-06", produit=3, duree=1), "2027-07-07", "2028-07-06")
+
+    def test_date_d_effet_modifiee_meme_duree(self):
+        self.verifier(contrat("2026-07-30", "2026-10-29"), "2026-11-03", "2027-02-02", date_effet="2026-11-03")
+        self.verifier(contrat("2026-01-08", "2026-07-07"), "2026-08-01", "2027-01-31", date_effet="2026-08-01")
 
     def test_dates_choisies_gardees(self):
-        base = {"idduree": 5, "dateeffet": date(2026, 2, 3), "dateexpiration": date(2026, 12, 31)}
-        self.assertEqual(_periode(SansRequete(), base, "2027-01-01", "2027-06-30"), (date(2027, 1, 1), date(2027, 6, 30)))
+        self.verifier(contrat("2026-02-03", "2026-12-31"), "2027-01-01", "2027-09-30", date_effet="2027-01-01", date_expiration="2027-09-30")
+
+    def test_polices_de_groupe_au_31_decembre_sur_l_annee_civile(self):
+        for produit, connexe in ((2, ""), (5, ""), (10, ""), (8, "FICTIVE")):
+            with self.subTest(produit=produit):
+                self.verifier(contrat("2026-02-03", "2026-12-31", produit, connexe=connexe), "2027-01-01", "2027-12-31")
+                self.verifier(contrat("2026-02-01", "2026-12-31", produit, connexe=connexe), "2027-01-01", "2027-12-31")
+                self.verifier(contrat("2026-07-01", "2026-12-31", produit, connexe=connexe), "2027-01-01", "2027-06-30")
+        self.verifier(contrat("2026-02-03", "2026-12-31", 8), "2027-01-01", "2027-11-29")
 
 
 class DevisIaAZeroFranc(SimpleTestCase):
