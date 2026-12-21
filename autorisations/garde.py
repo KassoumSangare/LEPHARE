@@ -643,9 +643,9 @@ REGLES = [
     # ---- tarifs et barèmes
     R("POST,PUT,PATCH,DELETE", r"(parametrage/accessoires/|parametrage/dommages/|parametrage/sante/|parametrage/oreole/|parametrage/auto/|parametrage/transport/|parametrage/ia/|parametrage/mrh/|parametrage/vie/|grillesvoyage/)", "tarifs.update", objet="bareme",
       cles=("id_tarif", "id_compagnie", "id_ligne", "id_offre", "id_pays", "cle", "id_repartition", "code", "pk")),
-    # Valeur vénale d'après le tableau de dépréciation, primes d'un tarif à lecture directe (calculs sans écriture,
-    # écrans de devis)
-    R("POST", r"auto/(valeur-venale|tarif-direct)/?$", "devis.view", lecture=True),
+    # Valeur vénale d'après le tableau de dépréciation, primes d'un tarif à lecture directe, prime d'une garantie ajoutée ou de la
+    # formule de sécurité routière (calculs sans écriture, écrans de devis)
+    R("POST", r"auto/(valeur-venale|tarif-direct|prime-garantie)/?$", "devis.view", lecture=True),
     R("POST,PUT,PATCH,DELETE", r"(tauxtaxegarantie|commissionproduit|accessoire|accessoirecourtier|reductionflotte|"
                                r"formulesecuriteroutiere|offre|offregarantie|enregistrementoffregarantie|garantie|sousgarantie|"
                                r"garantierisque|tarif|tarifdetail|tarifecran|offredetail|offrecollegesante|repartitionprimesante|"

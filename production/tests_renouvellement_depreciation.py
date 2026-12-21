@@ -2,6 +2,8 @@
 
 from django.test import SimpleTestCase
 
+from autorisations import garde
+
 from .renouvellement import ErreurRenouvellement, valeurs_venales
 
 
@@ -22,3 +24,12 @@ class ValeursVenalesDuRenouvellementTests(SimpleTestCase):
         for saisie, message in (("abc", "Valeur vénale illisible pour FICTIF1."), (-1, "Valeur vénale négative pour FICTIF1.")):
             with self.subTest(saisie=saisie), self.assertRaisesMessage(ErreurRenouvellement, message):
                 valeurs_venales({"FICTIF1": _vehicule(None)}, {"FICTIF1": saisie})
+
+
+class DroitsDesCalculsAutoTests(SimpleTestCase):
+    def test_calculs_des_ecrans_de_devis_ouverts_aux_gestionnaires(self):
+        """prime-garantie n'avait pas de règle : le droit « Paramétrage général » était exigé, la formule choisie n'était pas tarifée."""
+        for route in ("valeur-venale", "tarif-direct", "prime-garantie"):
+            with self.subTest(route=route):
+                regle, _ = garde._regle(garde.REGLES, "POST", f"auto/{route}/")
+                self.assertEqual((regle.droit, regle.lecture), ("devis.view", True))
