@@ -58,7 +58,7 @@ import { QuickAddClientModal } from '../clients/QuickAddClientModal';
 import { sortUniqueBy, trierParLibelle } from '../../../utils/sortUtils';
 import { AmountInput } from '../../../components/common/AmountInput';
 import { DetailAccessoire } from '../../../components/common/DetailAccessoire';
-import { CLASSES_SOCIOPROFESSIONNELLES, bnsDeclare, combinerReductions, tauxClasse } from '../../../utils/bonusMalusAuto';
+import { CLASSES_SOCIOPROFESSIONNELLES, bnsDeclare, combinerReductions, plafonnerReductions, tauxClasse } from '../../../utils/bonusMalusAuto';
 import {
   ageAdmisGarantie, ageRestreintGaranties, ageVehiculeAns, arrondirMontant, garantieNonAdmise, parametre, reglesInteractionsAuto, compagnieParDefaut,
 } from '../../../utils/parametrage';
@@ -555,6 +555,8 @@ export const NewAutoQuotePage = () => {
   // ont été chargées : empêche le recalcul automatique silencieux d'écraser ces valeurs
   // (l'utilisateur reste libre de forcer un recalcul via le bouton "Recalculer CIMA").
   const garantiesChargeesDuDevisRef = useRef(false);
+  // Recalcul des garanties demandé sans changement des données du moteur (réduction ramenée au maximum)
+  const [relanceCalcul, setRelanceCalcul] = useState(0);
 
   // Tableau des garanties interactives avec inline editing et suppressions.
   // Vide au départ : les garanties viennent uniquement de l'offre (moteur CIMA / stdoffregarantie)
@@ -766,7 +768,6 @@ export const NewAutoQuotePage = () => {
   // rendu par /auto/bns/) : coefficient de l'année précédente par défaut
   const reductionsNsia = Boolean(isNsiaCompany) && String(categorieSelectionnee?.code || '') !== '204';
   const tauxSocio = reductionsNsia && classeSocio ? tauxClasse(classeSocio) : 0;
-  const reductionEffective = tauxSocio ? combinerReductions(reductionCommerciale, tauxSocio) : Number(reductionCommerciale || 0);
   const declarationBns = reductionsNsia ? bnsDeclare({
     flotte: typeContrat === 'FLOTTE',
     responsables: sinistresResponsables,
@@ -777,9 +778,17 @@ export const NewAutoQuotePage = () => {
     flotteSp,
   }) : { taux: null, erreur: '' };
   const bnsEffectif = declarationBns.taux ?? (Number(bonusMalus) || 0);
+  // BNS + réduction commerciale (réduction socioprofessionnelle comprise) : 40 % au plus
+  const plafondReductions = plafonnerReductions({ bns: bnsEffectif, socio: tauxSocio, commercialeMax: reductionMaxAuto });
+  const reductionCommercialeMax = plafondReductions.commercialeMax;
+  const reductionCommercialeRetenue = Math.min(Number(reductionCommerciale) || 0, reductionCommercialeMax);
+  const reductionEffective = plafondReductions.socio
+    ? combinerReductions(reductionCommercialeRetenue, plafondReductions.socio) : reductionCommercialeRetenue;
+  // Véhicule enregistré au-delà du maximum (devis antérieur à la règle, renouvellement aux taux du contrat) : flotte à recalculer
+  const [reductionsAuDela, setReductionsAuDela] = useState(false);
   // Saisie envoyée à l'enregistrement (formatAutoQuoteForApi)
   const saisieReductionsNsia = reductionsNsia ? {
-    TauxReductionCommerciale: Number(reductionCommerciale || 0),
+    TauxReductionCommerciale: reductionCommercialeRetenue,
     ClasseSocioprofessionnelle: classeSocio,
     SinistresResponsables: sinistresResponsables,
     SinistresPartages: sinistresPartages,
@@ -1679,7 +1688,7 @@ export const NewAutoQuotePage = () => {
     Number(souscripteurId), Number(assureId) || 0,
   ]);
   const [enteteOrigine, setEnteteOrigine] = useState(null);
-  const enteteModifiee = Boolean(enteteOrigine) && enteteOrigine !== enteteDevis;
+  const enteteModifiee = Boolean(enteteOrigine) && (enteteOrigine !== enteteDevis || reductionsAuDela);
 
   // BNS selon l'ancienneté sans sinistre de l'assuré à la date d'effet (production/bns_auto.py) : barème en liste les
   // premières années (choix de l'utilisateur), taux de l'année imposé ensuite. Sans souscripteur retenu (nouveau devis
@@ -1957,7 +1966,7 @@ export const NewAutoQuotePage = () => {
     const timer = setTimeout(() => handleRecalculateApi(true), 400);
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [calculPayload, categorieId, isLoadingEdit, impositionActive]);
+  }, [calculPayload, categorieId, isLoadingEdit, impositionActive, relanceCalcul]);
 
   // Garde la catégorie sélectionnée cohérente avec la liste filtrée par branche :
   // aligne le libellé sur l'id (ex: devis rechargé en édition), sinon bascule sur la 1re catégorie disponible
@@ -2106,6 +2115,8 @@ export const NewAutoQuotePage = () => {
         }
         setReductionCommerciale(Number(reductionsEnregistrees?.TauxReductionCommerciale ?? dd.taux_reduction ?? 0));
         setBonusMalus(Number(dd.bns || d.bonus_malus || 0));
+        setReductionsAuDela(lignes.some((l) => Math.max(0, Number(l.bns) || 0) + (Number(l.taux_reduction) || 0)
+          > plafonnerReductions({ bns: 0 }).total + 0.005));
         const champ = (v) => (v === null || v === undefined ? '' : String(v));
         setClasseSocio(reductionsEnregistrees?.ClasseSocioprofessionnelle || '');
         setSinistresResponsables(champ(reductionsEnregistrees?.SinistresResponsables));
@@ -2216,6 +2227,20 @@ export const NewAutoQuotePage = () => {
     if (editIddevis && !isLoadingEdit && enteteOrigine === null) setEnteteOrigine(enteteDevis);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [editIddevis, isLoadingEdit]);
+
+  // Réduction commerciale ramenée à ce que laisse le BNS (client choisi après la saisie, devis rouvert, renouvellement), une
+  // fois le BNS du client connu ; les garanties d'un devis rouvert sont alors recalculées
+  useEffect(() => {
+    if (isLoadingEdit || !(Number(reductionCommerciale) > reductionCommercialeMax)) return undefined;
+    const minuterie = setTimeout(() => {
+      garantiesChargeesDuDevisRef.current = false;
+      setReductionCommerciale(reductionCommercialeMax);
+      setRelanceCalcul((n) => n + 1);
+      warning(`Réduction commerciale ramenée à ${String(reductionCommercialeMax).replace('.', ',')} % : ${plafondReductions.total} % de réductions au plus, BNS compris.`);
+    }, 600);
+    return () => clearTimeout(minuterie);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isLoadingEdit, reductionCommerciale, reductionCommercialeMax]);
 
   // Chargement des données réelles Django au montage
   useEffect(() => {
@@ -2934,6 +2959,7 @@ export const NewAutoQuotePage = () => {
     }
     setFinalisationFlotteEnAttente(false);
     setEnteteOrigine(enteteDevis);
+    setReductionsAuDela(false);
     // Tout est enregistré : seules restent les garanties d'un véhicule saisi hors de la liste
     setGarantiesFlotte((prev) => (prev[CLE_SAISIE] ? { [CLE_SAISIE]: prev[CLE_SAISIE] } : {}));
     await joindrePiecesFlotte(idDevis, vehicules);
@@ -2992,7 +3018,7 @@ export const NewAutoQuotePage = () => {
       toastError('Choisissez le souscripteur dans la liste des clients.');
       return;
     }
-    const needsDerogation = Number(reductionCommerciale) > 0;
+    const needsDerogation = reductionCommercialeRetenue > 0;
 
     const newQuote = {
       // En mode édition (Modifier), on repasse le vrai id du devis existant : save_quotation
@@ -3010,8 +3036,8 @@ export const NewAutoQuotePage = () => {
       compagnie,
       compagnie_id: Number(compagnieId),
       prime_brute: calculFinancier.primeAnnuelle,
-      taux_remise: Number(reductionCommerciale),
-      montant_remise: Math.round(calculFinancier.primeAnnuelle * (Number(reductionCommerciale) / 100)),
+      taux_remise: reductionCommercialeRetenue,
+      montant_remise: Math.round(calculFinancier.primeAnnuelle * (reductionCommercialeRetenue / 100)),
       prime_nette: calculFinancier.primeNette,
       accessoires: calculFinancier.accessoire,
       taxes: calculFinancier.taxeEnregistrement,
@@ -3038,7 +3064,7 @@ export const NewAutoQuotePage = () => {
         usageVehicule,
         idCarrosserie: Number(carrosserieId),
         carrosserie,
-        reductionCommerciale,
+        reductionCommerciale: reductionCommercialeRetenue,
         bonusMalus,
         reductionsNsia: saisieReductionsNsia,
         idTerme: Number(termeId),
@@ -3212,7 +3238,7 @@ export const NewAutoQuotePage = () => {
     }
 
     if (needsDerogation) {
-      success(`Devis ${saved.numerodevis} enregistré et transmis pour approbation de dérogation commerciale (${reductionCommerciale}%) !`);
+      success(`Devis ${saved.numerodevis} enregistré et transmis pour approbation de dérogation commerciale (${reductionCommercialeRetenue}%) !`);
     } else {
       success(`Devis Automobile ${saved.numerodevis} ${editIddevis ? 'mis à jour' : 'créé'} avec succès !`);
     }
@@ -3514,7 +3540,7 @@ export const NewAutoQuotePage = () => {
               <input
                 type="number"
                 min="0"
-                max={reductionMaxAuto}
+                max={reductionCommercialeMax}
                 className="form-control"
                 value={reductionCommerciale}
                 onChange={(e) => {
@@ -3523,8 +3549,8 @@ export const NewAutoQuotePage = () => {
                     setReductionCommerciale('');
                     return;
                   }
-                  const clamped = Math.max(0, Math.min(reductionMaxAuto, Number(raw)));
-                  setReductionCommerciale(clamped);
+                  const saisie = Math.max(0, Math.min(reductionMaxAuto, Number(raw)));
+                  setReductionCommerciale(saisie);
                 }}
               />
             </div>

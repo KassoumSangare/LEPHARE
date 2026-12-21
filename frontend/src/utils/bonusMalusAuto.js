@@ -24,6 +24,16 @@ export const combinerReductions = (commercial, socio) => (
   arrondi2((1 - (1 - (Number(commercial) || 0) / 100) * (1 - (Number(socio) || 0) / 100)) * 100)
 );
 
+// Cumul des réductions : BNS + réduction commerciale (réduction socioprofessionnelle comprise) au plus égal au réglage
+// auto.reduction_totale_max, 40 % (production/plafond_reductions.py, contrôlé aussi à l'enregistrement). Le BNS est retenu d'abord
+// (malus : 0), puis la réduction socioprofessionnelle ; commercialeMax est ce qui reste à la réduction commerciale.
+export const plafonnerReductions = ({ bns, socio = 0, commercialeMax = 100 }) => {
+  const total = Number(parametre('auto.reduction_totale_max', 40));
+  const reste = Math.max(0, arrondi2(total - Math.max(0, Number(bns) || 0)));
+  const socioRetenu = Math.min(Number(socio) || 0, reste);
+  return { total, socio: socioRetenu, commercialeMax: Math.min(Number(commercialeMax), arrondi2(reste - socioRetenu)) };
+};
+
 // Coefficient mono-véhicule après les sinistres de l'année écoulée (le bonus antérieur n'est pas repris)
 export const coefficientMalus = (responsables, partages, precedent = 1) => {
   let coef = Math.max(1, Number(precedent) || 1);

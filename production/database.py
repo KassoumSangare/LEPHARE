@@ -283,6 +283,10 @@ def save_contract(input_data):
                 verifier_categorie_police(cursor, IdDevis)
                 verifier_incorporation_non_vide(cursor, IdDevis)
                 verifier_ia_tarifee(cursor, IdDevis)
+                # Automobile : BNS + réduction commerciale, 40 % au plus
+                from .plafond_reductions import verifier_confirmation
+
+                verifier_confirmation(cursor, IdDevis)
                 # Retraite complémentaire : pas de mois confirmé sans son état des cotisations
                 from .vie_retraite import verifier_etat_avant_confirmation
 
@@ -1376,6 +1380,7 @@ def save_quotation(input_data, user_id=None):
             )
 
     mode_tarif = None
+    acte = "AFN"
     try:
         if IdDevis:
             with connection.cursor() as cursor:
@@ -1389,6 +1394,7 @@ def save_quotation(input_data, user_id=None):
                 )
                 devis_mouvement = cursor.fetchone()
                 if devis_mouvement:
+                    acte = devis_mouvement[0]
                     _verifier_periode_devis(
                         devis_mouvement[0], devis_mouvement[1], devis_mouvement[2], DateEffet, DateExpiration,
                     )
@@ -1418,6 +1424,13 @@ def save_quotation(input_data, user_id=None):
 
             with connection.cursor() as cursor:
                 Bns = bns_a_appliquer(cursor, IdAssure or IdClient, DateEffet, Bns)
+        # BNS + réduction commerciale (réduction socioprofessionnelle comprise) : 40 % au plus (production/plafond_reductions.py)
+        if IdProduit == 1:
+            from .bonus_malus_auto import limiter_cumul
+            from .plafond_reductions import ACTES_ENREGISTREMENT
+
+            if acte in ACTES_ENREGISTREMENT:
+                TauxReduction = limiter_cumul(reductions_nsia, Bns, TauxReduction)
         # Offre VTC : un an ferme, véhicule de 0 à 2 ans (production/offres_vtc.py)
         if IdProduit == 1:
             from .offres_vtc import refus_vtc

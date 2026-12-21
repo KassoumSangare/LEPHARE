@@ -199,6 +199,22 @@ def taux_a_appliquer(cursor, donnees, id_compagnie, id_tarif, id_client, date_ef
     }
 
 
+def limiter_cumul(resultat, bns, taux_reduction):
+    """Taux de réduction à enregistrer, BNS retenu connu : la réduction socioprofessionnelle s'arrête au maximum des réductions
+    cumulées, une réduction commerciale qui le dépasse est refusée (production/plafond_reductions.py)."""
+    from .plafond_reductions import controler
+
+    if not resultat:
+        controler(bns, taux_reduction)
+        return taux_reduction
+    detail = resultat["detail"]
+    retenue = controler(bns, detail["commercial"], detail["socio"])
+    if retenue < detail["socio"]:
+        detail["socio"] = retenue
+        resultat["TauxReduction"] = combiner(detail["commercial"], retenue)
+    return resultat["TauxReduction"]
+
+
 def noter(cursor, id_devis, id_devis_detail, resultat, bns):
     """Détail du véhicule après son enregistrement ; sans réduction socioprofessionnelle ni sinistre déclaré : ligne retirée."""
     if not id_devis_detail:
