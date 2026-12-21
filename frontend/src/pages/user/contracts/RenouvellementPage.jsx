@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate, useParams, Link, useLocation } from 'react-router-dom';
 import { ArrowLeft, RefreshCw, Loader2, CalendarRange, ListChecks, AlertTriangle, ExternalLink, Info, FileSpreadsheet, Upload, X } from 'lucide-react';
 import { contractApi } from '../../../api/endpoints';
@@ -47,21 +47,26 @@ export const RenouvellementPage = () => {
   const [liste, setListe] = useState(null); // { fichier, analyse } : liste Excel de la nouvelle période
   const [analyseEnCours, setAnalyseEnCours] = useState('');
 
+  const dernierChargementRef = useRef(0);
   const charger = async (dates = {}) => {
+    const numero = ++dernierChargementRef.current;
     setChargement(true);
     setErreur('');
     try {
       const d = await contractApi.preparerRenouvellement(id, dates);
+      if (numero !== dernierChargementRef.current) return;
       setDonnees(d);
       setPeriode(d.Periode);
       // Personne inscrite deux fois sur la police : la seconde n'est pas reconduite, sauf si on la recoche
       const doubles = (d.Objets || []).filter((o) => o.EnDouble).map((o) => o.Matricule);
       if (doubles.length) setExclus(new Set(doubles));
       setIdCompagnie((c) => c || String(d.Contrat?.IdCompagnie || ''));
-      // Valeur vénale proposée : celle du tableau de dépréciation à la nouvelle date d'effet, sinon celle du contrat
-      setValeurs(Object.fromEntries((d.Objets || []).filter((o) => o.ValeurVenaleContrat !== undefined)
-        .map((o) => [o.Matricule, o.ValeurVenaleTableau ?? o.ValeurVenaleContrat ?? 0])));
+      // Valeur vénale : celle du tableau de dépréciation à la nouvelle date d'effet, appliquée d'office par le serveur ; à saisir pour
+      // un véhicule que le tableau ne couvre pas (celle du contrat proposée)
+      setValeurs((saisies) => Object.fromEntries((d.Objets || []).filter((o) => o.ValeurVenaleContrat !== undefined && o.ValeurVenaleTableau === null)
+        .map((o) => [o.Matricule, saisies[o.Matricule] ?? o.ValeurVenaleContrat ?? 0])));
     } catch (err) {
+      if (numero !== dernierChargementRef.current) return;
       const message = messageErreurApi(err);
       if (message.startsWith('Police Oreole Santé :')) {
         navigate(`/user/contracts/${id}`, { replace: true });
@@ -69,7 +74,7 @@ export const RenouvellementPage = () => {
       }
       setErreur(message);
     } finally {
-      setChargement(false);
+      if (numero === dernierChargementRef.current) setChargement(false);
     }
   };
 
@@ -79,6 +84,12 @@ export const RenouvellementPage = () => {
   // Retraite complémentaire (Vie) : chaque mois se renouvelle avec l'état des cotisations du souscripteur, importé dans l'écran Vie
   const etatMensuel = donnees?.EtatMensuel || null;
   const auto = contrat?.IdProduit === 1;
+  // Automobile : date d'effet modifiée, valeurs vénales relues du tableau de dépréciation à cette date
+  useEffect(() => {
+    if (!auto || !(periode.DateEffet >= '2000-01-01') || periode.DateEffet === donnees.Periode?.DateEffet) return undefined;
+    const minuterie = setTimeout(() => charger({ dateEffet: periode.DateEffet, dateExpiration: periode.DateExpiration }), 600);
+    return () => clearTimeout(minuterie);
+  }, [auto, periode.DateEffet]); // eslint-disable-line react-hooks/exhaustive-deps
   const objets = donnees?.Objets || [];
   // Santé : une ligne par famille (adhérent et ayants droit), reconduite avec sa couverture
   const familles = objets.some((o) => o.Famille);
@@ -90,7 +101,7 @@ export const RenouvellementPage = () => {
   const basculer = (m) => setExclus((s) => { const n = new Set(s); if (n.has(m)) n.delete(m); else n.add(m); return n; });
 
   const modifiees = useMemo(() => objets.filter((o) => auto && !exclus.has(o.Matricule)
-    && Number(valeurs[o.Matricule]) !== Number(o.ValeurVenaleContrat)).length, [objets, valeurs, exclus, auto]);
+    && Number(o.ValeurVenaleTableau ?? valeurs[o.Matricule]) !== Number(o.ValeurVenaleContrat)).length, [objets, valeurs, exclus, auto]);
 
   const analyse = liste?.analyse;
   const bilan = useMemo(() => {
@@ -142,7 +153,7 @@ export const RenouvellementPage = () => {
         DateEffet: periode.DateEffet,
         DateExpiration: periode.DateExpiration,
         Exclure: [...exclus],
-        ValeursVenales: auto ? Object.fromEntries(retenus.map((o) => [o.Matricule, Number(valeurs[o.Matricule]) || 0])) : {},
+        ValeursVenales: auto ? Object.fromEntries(retenus.filter((o) => o.ValeurVenaleTableau === null).map((o) => [o.Matricule, Number(valeurs[o.Matricule]) || 0])) : {},
         IdCompagnie: Number(idCompagnie) || undefined,
       }, liste?.fichier);
       if (r.Import) {
@@ -263,12 +274,7 @@ export const RenouvellementPage = () => {
                 <label className="form-label">Date d'expiration</label>
                 <input type="date" className="form-control" value={periode.DateExpiration || ''} onChange={(e) => setPeriode((p) => ({ ...p, DateExpiration: e.target.value }))} />
               </div>
-              {auto && (
-                <button type="button" className="btn btn-secondary" disabled={chargement} onClick={() => charger({ dateEffet: periode.DateEffet, dateExpiration: periode.DateExpiration })}
-                  style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
-                  {chargement ? <Loader2 size={14} className="spin" /> : <RefreshCw size={14} />} Recalculer les valeurs vénales à cette date
-                </button>
-              )}
+              {auto && chargement && <Loader2 size={16} className="spin" style={{ marginBottom: '0.7rem' }} />}
             </div>
             <div style={{ fontSize: '0.76rem', color: 'var(--text-muted)', marginTop: '0.5rem' }}>
               Proposée : le lendemain de l'échéance, sur la même durée que la période qui s'achève.
@@ -320,7 +326,7 @@ export const RenouvellementPage = () => {
             <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '0 0 0.75rem' }}>
               Liste de la police à ce jour : {auto ? 'véhicules' : (familles ? 'familles (adhérent et ayants droit, avec leur couverture)' : 'assurés')} de l'affaire nouvelle ou du dernier renouvellement, incorporations et modifications de l'année comprises, retraits écartés.
               Décochez ceux qui ne sont pas reconduits ; les nouveaux s'ajoutent ensuite dans le devis.
-              {auto && ' Valeur vénale : tableau de dépréciation à la nouvelle date d\'effet, modifiable.'}
+              {auto && ' Valeur vénale : tableau de dépréciation à la nouvelle date d\'effet.'}
             </p>
             {analyse ? (
               <div style={{ overflowX: 'auto' }}>
@@ -397,10 +403,17 @@ export const RenouvellementPage = () => {
                             <td style={{ ...cellule, whiteSpace: 'nowrap' }}>{montant(o.ValeurNeuve)}</td>
                             <td style={{ ...cellule, whiteSpace: 'nowrap' }}>{montant(o.ValeurVenaleContrat)}</td>
                             <td style={{ ...cellule, minWidth: 230 }}>
-                              <AmountInput value={valeurs[o.Matricule] ?? 0} onChange={(v) => setValeurs((x) => ({ ...x, [o.Matricule]: v }))} suffix="FCFA" disabled={!retenu} />
-                              <div style={{ fontSize: '0.72rem', color: o.ValeurVenaleTableau === null ? '#f59e0b' : 'var(--text-muted)', marginTop: 3 }}>
-                                {o.ValeurVenaleTableau === null ? `${o.Explication} : valeur du contrat reprise.` : `Tableau : ${montant(o.ValeurVenaleTableau)} (${o.Explication}).`}
-                              </div>
+                              {o.ValeurVenaleTableau === null ? (
+                                <>
+                                  <AmountInput value={valeurs[o.Matricule] ?? 0} onChange={(v) => setValeurs((x) => ({ ...x, [o.Matricule]: v }))} suffix="FCFA" disabled={!retenu} />
+                                  <div style={{ fontSize: '0.72rem', color: '#f59e0b', marginTop: 3 }}>{`${o.Explication} : valeur du contrat reprise.`}</div>
+                                </>
+                              ) : (
+                                <>
+                                  <span style={{ fontWeight: 700 }}>{montant(o.ValeurVenaleTableau)}</span>
+                                  <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', marginTop: 3 }}>{o.Explication}</div>
+                                </>
+                              )}
                             </td>
                           </>
                         ) : (

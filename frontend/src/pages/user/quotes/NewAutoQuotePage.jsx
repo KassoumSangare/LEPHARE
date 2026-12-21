@@ -80,6 +80,16 @@ import {
   taxeAuto,
   ventilerPrimeFichier,
 } from '../../../utils/tarificationAuto';
+import {
+  SECURITE_ROUTIERE,
+  aDesSommes,
+  decomposerFranchise,
+  estSecuriteRoutiere,
+  sansFormuleSecurite,
+  suivreFormuleSecurite,
+  texteFranchise,
+  texteSommesGarantie,
+} from '../../../utils/sommesGarantiesAuto';
 
 // Références conformes Django std & CIMA pour fallback instantané si API indisponible
 // Code branche CIMA (stdbranche) du produit Automobile : seules les catégories 2xx sont proposées
@@ -209,6 +219,9 @@ const garantiesDepuisMoteur = (lignes, places = 5) => (lignes || [])
     // fait corriger le devis enregistré
     acquiseBareme: Boolean(item.Acquise ?? true),
     capital: item.Capital ? `${Number(item.Capital).toLocaleString('fr-FR')} F` : 'Néant',
+    capitalDeces: Number(item.CapitalDeces || 0),
+    capitalIpp: Number(item.CapitalIpp || 0),
+    capitalFt: Number(item.CapitalFt || 0),
     franchise: item.TexteFranchise || (item.Franchise ? `${item.Franchise} F` : 'Néant'),
     formule: item.Formule || 'CIMA Standard',
     place: item.NombrePlace || places || 5,
@@ -225,7 +238,10 @@ const garantiesDepuisDevis = (lignes, places = 5) => (lignes || []).map((g) => (
   code: `GAR_${g.IdGarantie}`,
   nom: g.libellegarantie || `Garantie #${g.IdGarantie}`,
   acquise: Boolean(g.Acquise),
-  capital: g.Capital ? `${Number(g.Capital).toLocaleString('fr-FR')} F` : 'Néant',
+  capital: Number(g.Capital) ? `${Number(g.Capital).toLocaleString('fr-FR')} F` : 'Néant',
+  capitalDeces: Number(g.deces || 0),
+  capitalIpp: Number(g.ipp || 0),
+  capitalFt: Number(g.fraismed || 0),
   franchise: g.TexteFranchise || 'Néant',
   formule: 'CIMA Standard',
   place: places || 5,
@@ -270,6 +286,9 @@ const FORMULAIRE_GARANTIE_VIDE = {
   texte_franchise: '',
   taux_taxe: null,
 };
+
+// Avenant de renouvellement (stdavenant, code REN) : la valeur vénale suit le tableau de dépréciation
+const ID_AVENANT_RENOUVELLEMENT = 2;
 
 // Clé des garanties personnalisées du véhicule saisi à l'écran Véhicule, pas encore dans la flotte
 const CLE_SAISIE = '__saisie__';
@@ -487,7 +506,8 @@ export const NewAutoQuotePage = () => {
   const [valeurNeuf, setValeurNeuf] = useState(0);
   const [valeurVenale, setValeurVenale] = useState(0);
   // Valeur vénale du tableau de dépréciation (CIEAMI, Administration > Dépréciation des véhicules) :
-  // proposée tant que le producteur n'a pas saisi la sienne (véhicule rouvert : valeur enregistrée gardée)
+  // proposée tant que le producteur n'a pas saisi la sienne (véhicule rouvert : valeur enregistrée gardée ; au
+  // renouvellement elle suit le tableau, sauf si une autre valeur a été saisie dans le devis)
   const [valeurVenaleTableau, setValeurVenaleTableau] = useState(null);
   const [valeurVenaleSaisie, setValeurVenaleSaisie] = useState(false);
   const [valeurAccessoire, setValeurAccessoire] = useState(0);
@@ -562,6 +582,10 @@ export const NewAutoQuotePage = () => {
   // Vide au départ : les garanties viennent uniquement de l'offre (moteur CIMA / stdoffregarantie)
   // ou du devis rouvert - plus de liste figée avec des primes fictives.
   const [garanties, setGaranties] = useState([]);
+  // Garanties affichées, lues après un appel au serveur (choisirFormuleSecurite)
+  const garantiesCourantesRef = useRef(garanties);
+  useEffect(() => { garantiesCourantesRef.current = garanties; }, [garanties]);
+  const dernierChoixFormuleRef = useRef(0);
   // Garanties non admises pour l'âge du véhicule que l'utilisateur a cochées quand même : un
   // recalcul du barème ne les décoche plus
   const garantiesAccordeesRef = useRef(new Set());
@@ -579,12 +603,18 @@ export const NewAutoQuotePage = () => {
     const parametres = new URLSearchParams(window.location.search);
     return !parametres.get('edit') && parametres.get('renouvellement') !== '1';
   });
-  const tarifDirectActif = typeContrat !== 'FLOTTE' && Boolean(tarifDirect)
+  // Sécurité routière ajoutée à l'offre par la formule choisie : la grille ne la comprend pas, le devis est calculé au barème
+  const securiteAjoutee = garanties.some((g) => g.ajoutFormule && g.acquise);
+  const tarifDirectActif = typeContrat !== 'FLOTTE' && Boolean(tarifDirect) && !securiteAjoutee
     && (choixTarifDirect.idLigne === tarifDirect.IdLigne ? choixTarifDirect.actif : tarifDirectParDefaut);
   const choisirTarifDirect = (actif) => {
     if (!tarifDirect) return;
     setChoixTarifDirect({ idLigne: tarifDirect.IdLigne, actif, suspendu: false });
     if (actif) {
+      if (securiteAjoutee) {
+        choisirFormuleSecurite('AUCUNE');
+        info('Formule de Sécurité routière retirée : elle n\'est pas comprise dans ce tarif.');
+      }
       // La grille remplace les primes imposées à la main
       setIsEditingPrimes(false);
       setPrimesImposees(false);
@@ -931,26 +961,30 @@ export const NewAutoQuotePage = () => {
 
   // Valeur vénale du tableau de dépréciation pour le véhicule en saisie (genre, type, carrosserie,
   // catégorie, charge utile, valeur neuve, mise en circulation, date d'effet)
+  const demandeVenale = (v) => ({
+    IdGenre: Number(v.idGenreVehicule) || null,
+    IdTypeVehicule: typesVehicules.find((tv) => tv.libelle === v.typeCommercial)?.id ?? v.idTypeVehicule ?? null,
+    IdCarrosserie: Number(v.idCarrosserie) || null,
+    IdTarif: Number(v.idTarif) || null,
+    ChargeUtile: Number(v.chargeUtile) || 0,
+    ValeurNeuve: Number(v.valeurNeuf) || 0,
+    DateMec: v.dateMec,
+  });
   useEffect(() => {
     if (!(Number(valeurNeuf) > 0) || !dateMec) {
+      if (enRenouvellement && valeurVenaleSaisie) setValeurVenaleSaisie(false);
       setValeurVenaleTableau(null);
       return undefined;
     }
     let actif = true;
     const minuterie = setTimeout(async () => {
       try {
-        const [r] = await quoteApi.calculerValeursVenales([{
-          IdGenre: Number(genreId) || null,
-          IdTypeVehicule: typesVehicules.find((tv) => tv.libelle === typeCommercial)?.id ?? null,
-          IdCarrosserie: Number(carrosserieId) || null,
-          IdTarif: Number(categorieId) || null,
-          ChargeUtile: Number(chargeUtile) || 0,
-          ValeurNeuve: Number(valeurNeuf) || 0,
-          DateMec: dateMec,
-        }], dateEffet);
+        const [r] = await quoteApi.calculerValeursVenales([demandeVenale(instantaneVehicule())], dateEffet);
         if (!actif) return;
         setValeurVenaleTableau(r || null);
         if (r?.ValeurVenale !== null && r?.ValeurVenale !== undefined && !valeurVenaleSaisie) setValeurVenale(r.ValeurVenale);
+        // Renouvellement : valeur du tableau, ou véhicule que le tableau ne couvrait pas encore (valeur neuve manquante)
+        if (enRenouvellement && valeurVenaleSaisie && r && (r.ValeurVenale === null || r.ValeurVenale === Number(valeurVenale))) setValeurVenaleSaisie(false);
       } catch {
         if (actif) setValeurVenaleTableau(null);
       }
@@ -977,10 +1011,17 @@ export const NewAutoQuotePage = () => {
         // donnant l'impression que le tableau ne changeait jamais.
         // Garanties non admises pour l'âge du véhicule : décochées, sauf celles que l'utilisateur a accordées
         const motif = retireeDOffice(instantaneVehicule());
-        const mapped = avecReglesGaranties(sansGarantiesNonAdmises(
+        const bareme = avecReglesGaranties(sansGarantiesNonAdmises(
           garantiesDepuisMoteur(res.data, nombrePlace),
           (id) => !garantiesAccordeesRef.current.has(Number(id)) && motif(id),
         ), instantaneVehicule(), true);
+        let mapped = bareme;
+        try {
+          mapped = await avecFormuleSecurite(bareme, instantaneVehicule());
+        } catch (e) {
+          toastError(`Sécurité routière non calculée : ${messageEnregistrement(e)}.`);
+        }
+        if (numero !== dernierCalculRef.current) return;
 
         setRefusOffre('');
         setLigneCumul(extraireLigneCumul(res.data));
@@ -1109,7 +1150,11 @@ export const NewAutoQuotePage = () => {
     energie: l.essence?.Libelle || '',
     codeAlarme: Number(l.securite?.IdSystemeSecurite ?? 0),
     systemeSecurite: l.securite?.LibelleSystemeSecurite || '',
-    codeFormuleSecuriteRoutiere: l.formule_securite_routiere || 'AUCUNE',
+    // Formule d'un véhicule enregistré sans la garantie (offre qui ne la contient pas) : ni garantie ni prime, à choisir de nouveau
+    codeFormuleSecuriteRoutiere: sansFormuleSecurite(l.formule_securite_routiere)
+      || ((l.garanties_enregistrees || []).length > 0
+        && !l.garanties_enregistrees.some((g) => SECURITE_ROUTIERE.includes(Number(g.IdGarantie))))
+      ? 'AUCUNE' : l.formule_securite_routiere,
     idOptionAssistance: Number(l.assistance_automobie || 0),
     idMarque: Number(l.idmarque?.IdMarque ?? 0),
     marqueVehicule: l.idmarque?.LibelleMarque || '',
@@ -1162,6 +1207,72 @@ export const NewAutoQuotePage = () => {
   const avecReglesGaranties = (liste, v, initial = false, basculee = null) => appliquerReglesGaranties(
     liste, reglesGarantiesPour(v), { codeCategorie: contexteAge(v).codeCategorie, initial, basculee },
   );
+  // Sécurité routière de la formule choisie pour un véhicule, au tarif de la compagnie ; null sans formule, ou si la compagnie ne la
+  // tarife pas pour ce véhicule (catégorie, nombre de places)
+  const ligneFormuleSecurite = async (v) => {
+    if (sansFormuleSecurite(v.codeFormuleSecuriteRoutiere)) return null;
+    const { codeCategorie } = contexteAge(v);
+    const nonCommercialisees = reglesGarantiesPour(v)
+      .filter((r) => r.Type === 'NON_PROPOSEE' && String(r.Categories || '').split(',').includes(String(codeCategorie)))
+      .map((r) => Number(r.IdSousGarantie));
+    for (const id of SECURITE_ROUTIERE.filter((x) => !nonCommercialisees.includes(x))) {
+      // eslint-disable-next-line no-await-in-loop
+      const r = await quoteApi.calculerPrimeGarantieAuto(payloadMoteur(v), id);
+      if (r?.Trouvee && Number(r.CapitalDeces) > 0 && Number(r.PrimeNette) > 0) {
+        return {
+          id_garantie: id,
+          code: `GAR_${id}`,
+          nom: r.Libelle || 'SÉCURITÉ ROUTIÈRE',
+          acquise: true,
+          capital: 'Néant',
+          capitalDeces: Number(r.CapitalDeces),
+          capitalIpp: Number(r.CapitalIpp),
+          capitalFt: Number(r.CapitalFt),
+          franchise: 'Néant',
+          formule: 'Complémentaire',
+          place: Number(v.nombrePlace) || 5,
+          primeAnnuelle: Number(r.PrimeAnnuelle),
+          primeNette: Number(r.PrimeNette),
+          taxe: Number(r.Taxe) || 0,
+          primeNetteOrigine: Number(r.PrimeNette),
+          is_new_garantie: true,
+          ajoutFormule: true,
+        };
+      }
+    }
+    return null;
+  };
+  // Formule choisie alors que l'offre ne contient pas la Sécurité routière (Tiers Simple…) : garantie ajoutée au véhicule
+  const avecFormuleSecurite = async (liste, v) => {
+    if (!liste.length || liste.some((g) => estSecuriteRoutiere(g) && aDesSommes(g))) return liste;
+    const ligne = await ligneFormuleSecurite(v);
+    return ligne && !liste.some((g) => Number(g.id_garantie) === ligne.id_garantie) ? avecReglesGaranties([...liste, ligne], v) : liste;
+  };
+  // Formule choisie à l'écran Véhicule. Devis rouvert ou primes imposées : garanties non recalculées d'office, seule la Sécurité
+  // routière suit la formule
+  const choisirFormuleSecurite = async (code) => {
+    setFormuleSecuriteCode(code);
+    const numero = ++dernierChoixFormuleRef.current;
+    if (typeContrat === 'FLOTTE' || !garanties.length || !(garantiesChargeesDuDevisRef.current || impositionActive)) return;
+    const v = { ...instantaneVehicule(), codeFormuleSecuriteRoutiere: code };
+    try {
+      const ligne = await ligneFormuleSecurite(v);
+      if (numero !== dernierChoixFormuleRef.current) return;
+      const avant = garantiesCourantesRef.current;
+      const apres = suivreFormuleSecurite(avant, ligne, impositionActive);
+      const total = (liste) => liste.reduce((s, g) => s + (g.acquise ? Number(g.primeNette) || 0 : 0), 0);
+      if (total(avant) === total(apres)) {
+        // Sommes seules modifiées : les totaux enregistrés du devis restent les siens
+        if (garantiesEnregistreesRef.current === avant) garantiesEnregistreesRef.current = apres;
+        setGaranties(apres);
+      } else {
+        setGaranties(avecReglesGaranties(apres, v));
+        libererTotauxDependants();
+      }
+    } catch (e) {
+      toastError(`Sécurité routière non calculée : ${messageEnregistrement(e)}.`);
+    }
+  };
   const reglesGarantiesEcran = reglesGarantiesPour({ idTarif: idTarifCalcul, idOffre: offreId });
   // Garanties proposées à l'ajout : sans celles que la compagnie ne commercialise pas dans la catégorie
   const codeCategorieEcran = contexteAge({ idTarif: idTarifCalcul }).codeCategorie;
@@ -1453,7 +1564,7 @@ export const NewAutoQuotePage = () => {
       setTypeContrat('MONO');
       const vehicule = { ...defautsImport(), ...lignes[0].Vehicule };
       chargerVehicule({ ...vehicule, nsiaAutoPlus: vehicule.nsiaAutoPlus || (Boolean(lignes[0].Vehicule?.dateMec) && autoPlusDOffice(vehicule)) });
-      setValeurVenaleSaisie(Number(lignes[0].Fichier?.ValeurVenale) > 0);
+      setValeurVenaleSaisie(!enRenouvellement && Number(lignes[0].Fichier?.ValeurVenale) > 0);
       success(`Véhicule ${lignes[0].Vehicule.immatriculation} repris du formulaire (devis mono) : vérifiez-le à l'écran Véhicule.`);
       return;
     }
@@ -1464,7 +1575,7 @@ export const NewAutoQuotePage = () => {
   // véhicules déjà enregistrés sont supprimés du devis à l'enregistrement, comme avec « Retirer »
   const importerVehiculesFlotte = async (lignes, { remplacer = false } = {}) => {
     const defauts = defautsImport();
-    const ajouts = lignes.map((l) => ({
+    let ajouts = lignes.map((l) => ({
       ...defauts,
       ...l.Vehicule,
       // NSIA Auto Plus : case de l'écran Contrat, sinon d'office selon l'âge du véhicule (date du fichier)
@@ -1475,6 +1586,15 @@ export const NewAutoQuotePage = () => {
       origine: null,
       importe: { ligne: l.Ligne, primeNetteFichier: l.Fichier?.PrimeNette ?? null },
     }));
+    // Renouvellement : valeurs vénales du tableau de dépréciation, celles du fichier restant aux véhicules qu'il ne couvre pas
+    if (enRenouvellement) {
+      try {
+        const venales = await quoteApi.calculerValeursVenales(ajouts.map(demandeVenale), dateEffet);
+        ajouts = ajouts.map((v, i) => (venales[i] && venales[i].ValeurVenale !== null ? { ...v, valeurVenale: venales[i].ValeurVenale } : v));
+      } catch (e) {
+        toastError(`Tableau de dépréciation non appliqué, valeurs vénales du fichier gardées : ${messageEnregistrement(e)}.`);
+      }
+    }
     const retirees = new Map(lignes.map((l, i) => [ajouts[i].cle, new Set((l.GarantiesRetirees || []).map(Number))]));
     // Incorporation dans une affaire à tarif forfaitaire : la prime nette du fichier est celle du véhicule, sans
     // prorata (répartie sur ses garanties) ; sinon le fichier n'est qu'indicatif et le barème s'applique
@@ -1588,7 +1708,7 @@ export const NewAutoQuotePage = () => {
   const chargerBaremeVehicule = async (v) => {
     try {
       const res = await quoteApi.calculateOffreGarantie(payloadMoteur(v));
-      return baremeSelonAge(res?.data, v);
+      return await avecFormuleSecurite(baremeSelonAge(res?.data, v), v);
     } catch (e) {
       throw new Error(messageEnregistrement(e));
     }
@@ -1631,7 +1751,7 @@ export const NewAutoQuotePage = () => {
         const empreinte = `${empreinteVehicule(v)}|${enteteDevis}`;
         try {
           const res = await quoteApi.calculateOffreGarantie(payloadMoteur(v));
-          const garantiesVehicule = baremeSelonAge(res?.data, v);
+          const garantiesVehicule = await avecFormuleSecurite(baremeSelonAge(res?.data, v), v);
           // Offre sans garantie paramétrée pour cette compagnie : pas de prime à afficher (0 F tromperait)
           return [v.cle, {
             empreinte,
@@ -1805,6 +1925,7 @@ export const NewAutoQuotePage = () => {
   const [editIdDevisDetail, setEditIdDevisDetail] = useState(null);
   const [editIdAvenant, setEditIdAvenant] = useState(null);
   const [editNumeroDevis, setEditNumeroDevis] = useState('');
+  const enRenouvellement = renouvellementParam || editIdAvenant === ID_AVENANT_RENOUVELLEMENT;
   const [isLoadingEdit, setIsLoadingEdit] = useState(Boolean(editIddevisParam));
   // Devis repris d'URANUS sans véhicule en base
   const [avertissementReprise, setAvertissementReprise] = useState('');
@@ -1967,6 +2088,34 @@ export const NewAutoQuotePage = () => {
     return () => clearTimeout(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [calculPayload, categorieId, isLoadingEdit, impositionActive, relanceCalcul]);
+
+  // Renouvellement d'une flotte : date d'effet modifiée, la valeur vénale des véhicules qui suivent le tableau de dépréciation est
+  // recalculée (une autre valeur saisie dans le devis est gardée)
+  const dateVenalesRef = useRef('');
+  useEffect(() => {
+    if (!enRenouvellement || isLoadingEdit || typeContrat !== 'FLOTTE' || !dateEffet || dateVenalesRef.current === dateEffet) return undefined;
+    if (!dateVenalesRef.current) {
+      dateVenalesRef.current = dateEffet;
+      return undefined;
+    }
+    let actif = true;
+    const minuterie = setTimeout(async () => {
+      try {
+        const demandes = flotteVehicules.map(demandeVenale);
+        const [avant, apres] = await Promise.all([dateVenalesRef.current, dateEffet].map((date) => quoteApi.calculerValeursVenales(demandes, date)));
+        if (!actif) return;
+        dateVenalesRef.current = dateEffet;
+        const nouvelles = new Map(flotteVehicules
+          .map((v, i) => [v.cle, avant[i]?.ValeurVenale === Number(v.valeurVenale) ? apres[i]?.ValeurVenale : null])
+          .filter(([, valeur]) => valeur !== null && valeur !== undefined));
+        setFlotteVehicules((prev) => prev.map((v) => (nouvelles.has(v.cle) ? { ...v, valeurVenale: nouvelles.get(v.cle) } : v)));
+      } catch (e) {
+        if (actif) toastError(`Valeurs vénales de la flotte non recalculées : ${messageEnregistrement(e)}.`);
+      }
+    }, 400);
+    return () => { actif = false; clearTimeout(minuterie); };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [dateEffet, enRenouvellement, isLoadingEdit, typeContrat]);
 
   // Garde la catégorie sélectionnée cohérente avec la liste filtrée par branche :
   // aligne le libellé sur l'id (ex: devis rechargé en édition), sinon bascule sur la 1re catégorie disponible
@@ -2555,6 +2704,8 @@ export const NewAutoQuotePage = () => {
       confirmer: 'Retirer la garantie',
     })) {
       setDeletedGaranties((prev) => [...prev, target.id_garantie]);
+      // Sécurité routière ajoutée par la formule : retirée avec elle, sinon le calcul suivant la remettrait
+      if (target.ajoutFormule) setFormuleSecuriteCode('AUCUNE');
       setGaranties((prev) => avecReglesGaranties(prev.filter((_, i) => i !== idx), instantaneVehicule()));
       libererTotauxDependants();
       info(`Garantie "${target.nom}" supprimée.`);
@@ -2643,7 +2794,13 @@ export const NewAutoQuotePage = () => {
     const libelle = sgMeta?.LibelleSousGarantie || `Garantie Optionnelle ${selectedSousGarantieId}`;
 
     const capital = Number(String(newGarantieForm.capital).replace(/[^0-9]/g, ''));
-    const montantFranchise = Number(String(newGarantieForm.montant_franchise).replace(/[^0-9]/g, ''));
+    const chiffres = (texte) => Number(String(texte).replace(/[^0-9]/g, '')) || 0;
+    const montantFranchise = chiffres(newGarantieForm.montant_franchise);
+    const franchiseSaisie = texteFranchise({
+      taux: Number(newGarantieForm.taux_franchise) || 0,
+      minimum: chiffres(newGarantieForm.franchise_minimum),
+      maximum: chiffres(newGarantieForm.franchise_maximum),
+    });
     const primeNette = Number(newGarantieForm.prime_nette) || 0;
     const newG = {
       id_garantie: Number(selectedSousGarantieId),
@@ -2651,7 +2808,7 @@ export const NewAutoQuotePage = () => {
       nom: libelle,
       acquise: Boolean(newGarantieForm.acquise),
       capital: capital > 0 ? `${capital.toLocaleString('fr-FR')} F` : (newGarantieForm.capital || 'Valeur Vénale'),
-      franchise: montantFranchise > 0 ? `${montantFranchise.toLocaleString('fr-FR')} F` : (newGarantieForm.texte_franchise || 'Néant'),
+      franchise: montantFranchise > 0 ? `${montantFranchise.toLocaleString('fr-FR')} F` : (franchiseSaisie || newGarantieForm.texte_franchise || 'Néant'),
       formule: 'Complémentaire',
       place: nombrePlace || 5,
       primeAnnuelle: Number(newGarantieForm.prime_annuelle) || 0,
@@ -2782,11 +2939,13 @@ export const NewAutoQuotePage = () => {
     const aEnvoyer = [...vehicules.filter((v) => v.enregistre), ...vehicules.filter((v) => !v.enregistre)].filter(vehiculeAEnvoyer);
 
     // Garanties non admises pour l'âge d'un véhicule tarifé au barème : sp_creation_devis les accorde,
-    // elles sont retirées ensuite comme des garanties personnalisées. Gardées dans l'état pour qu'un
+    // elles sont retirées ensuite comme des garanties personnalisées ; Sécurité routière d'une formule choisie
+    // hors de l'offre : ajoutée de même. Gardées dans l'état pour qu'un
     // nouvel essai les retire encore d'un véhicule enregistré avant l'échec.
     const selonAge = {};
     for (const v of aEnvoyer) {
-      if (garantiesPersonnalisees(v) || !ageRestreintGaranties(contexteAge(v))) continue;
+      if (garantiesPersonnalisees(v)) continue;
+      if (!ageRestreintGaranties(contexteAge(v)) && sansFormuleSecurite(v.codeFormuleSecuriteRoutiere)) continue;
       let garantiesVehicule;
       try {
         // eslint-disable-next-line no-await-in-loop
@@ -2795,7 +2954,7 @@ export const NewAutoQuotePage = () => {
         toastError(`Garanties du véhicule ${v.immatriculation} non calculées : ${e.message}.`);
         return null;
       }
-      if (garantiesVehicule.some((g) => g.acquiseBareme && !g.acquise)) {
+      if (garantiesVehicule.some((g) => (g.acquiseBareme && !g.acquise) || (g.ajoutFormule && g.acquise))) {
         selonAge[v.cle] = { garanties: garantiesVehicule, signature: signatureTarif(v) };
       }
     }
@@ -3018,6 +3177,13 @@ export const NewAutoQuotePage = () => {
       toastError('Choisissez le souscripteur dans la liste des clients.');
       return;
     }
+    // Sécurité routière facturée sans formule : ses sommes ne figureraient pas sur les Conditions Particulières
+    if (typeContrat !== 'FLOTTE' && sansFormuleSecurite(formuleSecuriteCode) && formulesSecurite.length > 1
+      && garanties.some((g) => g.acquise && estSecuriteRoutiere(g) && Number(g.primeNette) > 0 && !aDesSommes(g))) {
+      toastError('Choisissez la formule de sécurité routière du véhicule.');
+      setStep(2);
+      return;
+    }
     const needsDerogation = reductionCommercialeRetenue > 0;
 
     const newQuote = {
@@ -3208,7 +3374,8 @@ export const NewAutoQuotePage = () => {
           reduction_flotte: typeContrat === 'FLOTTE' ? 5.0 : 0.0,
           // Une garantie décochée est omise, donc supprimée : le serveur additionne toutes les lignes
           // d'un véhicule, acquises ou non
-          liste_garantie: garanties.filter((g) => g.acquise).map((g) => ({
+          // Capitaux décès, IPT et FT à 0 : non indiqués, le serveur garde ceux de la formule (production/sommes_garanties.py)
+          liste_garantie: garanties.filter((g) => g.acquise).map((g) => [g, decomposerFranchise(g.franchise)]).map(([g, franchise]) => ({
             id_garantie: Number(g.id_garantie) || 1,
             id_devis_detail: null,
             acquise: Boolean(g.acquise),
@@ -3216,10 +3383,10 @@ export const NewAutoQuotePage = () => {
             capital: Number(String(g.capital).replace(/[^0-9]/g, '')) || 0,
             prime_annuelle: Number(g.primeAnnuelle) || 0,
             prime_nette: Number(g.primeNette) || 0,
-            montant_franchise: Number(String(g.franchise).replace(/[^0-9]/g, '')) || 0,
-            taux_franchise: 0,
-            franchise_minimum: 0,
-            franchise_maximum: 0,
+            montant_franchise: franchise.taux,
+            taux_franchise: franchise.taux,
+            franchise_minimum: franchise.minimum,
+            franchise_maximum: franchise.maximum,
             capital_deces: 0,
             capital_ipp: 0,
             capital_ft: 0,
@@ -3967,7 +4134,7 @@ export const NewAutoQuotePage = () => {
               <select
                 className="form-control"
                 value={formuleSecuriteCode}
-                onChange={(e) => setFormuleSecuriteCode(e.target.value)}
+                onChange={(e) => choisirFormuleSecurite(e.target.value)}
               >
                 {/* Une option par code : seul le code est enregistré (sp_creation_devis), les
                     variantes d'une même formule (SUNU : FORMULE 1 à FT différents) sont indiscernables */}
@@ -3977,6 +4144,12 @@ export const NewAutoQuotePage = () => {
                   </option>
                 ))}
               </select>
+              {!sansFormuleSecurite(formuleSecuriteCode) && garanties.length > 0 && !loadingCalculation
+                && !garanties.some((g) => estSecuriteRoutiere(g) && (aDesSommes(g) || Number(g.primeNette) > 0)) && (
+                <div style={{ color: '#f59e0b', fontSize: '0.75rem', marginTop: '0.3rem' }}>
+                  Non accordée : sans tarif {compagnie} pour ce véhicule.
+                </div>
+              )}
             </div>
 
             <div className="form-group">
@@ -4903,7 +5076,7 @@ export const NewAutoQuotePage = () => {
                     </td>
 
                     <td style={{ padding: '0.85rem 1rem', color: '#cbd5e1' }}>
-                      {isEditingPrimes ? (
+                      {isEditingPrimes && !aDesSommes(g) ? (
                         <input
                           type="text"
                           className="form-control"
@@ -4912,7 +5085,7 @@ export const NewAutoQuotePage = () => {
                           onChange={(e) => handleUpdateGarantieField(idx, 'capital', e.target.value)}
                         />
                       ) : (
-                        g.capital
+                        texteSommesGarantie(g) || g.capital
                       )}
                     </td>
 

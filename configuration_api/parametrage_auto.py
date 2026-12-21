@@ -671,6 +671,8 @@ def prime_garantie(request):
         "Capital": nombre("capital"), "PrimeAnnuelle": nombre("primeannuelle"), "PrimeNette": nombre("primenette"),
         "Taxe": nombre("taxe"), "TauxFranchise": nombre("tauxfranchise"), "FranchiseMinimum": nombre("franchiseminimum"),
         "FranchiseMaximum": nombre("franchisemaximum"), "TexteFranchise": ligne["franchisetexte"] or "",
+        "Libelle": ligne["libellesousgarantie"], "CapitalDeces": nombre("capitaldeces"), "CapitalIpp": nombre("capitalipp"),
+        "CapitalFt": nombre("capitalft"),
     })
     return Response(reponse)
 

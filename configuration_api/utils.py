@@ -223,6 +223,8 @@ def get_garantie_offre(request_data):
                     FranchiseMaximum=row[13],
                     TexteFranchise=row[14],
                 )
+                # Sommes de la Sécurité routière et de l'individuelle chauffeur (hors du modèle : aucune table derrière)
+                gp.CapitalDeces, gp.CapitalIpp, gp.CapitalFt = row[16:19]
                 garantie_proposee_list.append(gp)
             queryset_vide = GarantieProposee.objects.none()
     except Exception as error:

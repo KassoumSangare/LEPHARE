@@ -9,7 +9,8 @@ avenant REN).
   période, devis de renouvellement déjà ouvert.
 - POST /api/renouvellement/<idcontrat>/ {DateEffet, DateExpiration, Exclure: [matricules], ValeursVenales:
   {matricule: valeur}} : sp_avenant_initiation (avenant REN, sp_avenant_renouvellement), puis retrait des
-  objets exclus et valeurs vénales choisies.
+  objets exclus et valeurs vénales : le tableau de dépréciation s'applique d'office (demande du 2026-12-21, elles étaient
+  souvent remplacées à la main), la valeur reçue ne sert qu'à un véhicule que le tableau ne couvre pas.
 - Santé : les objets sont les familles (adhérents et leurs affiliés, clé « ADH-<idadherent> »), reconduites avec
   leur couverture par sp_avenant_creation_devis_initial v5 ; une famille décochée est retirée du devis. Contrat
   repris d'URANUS sans adhérent en base : ligne du contrat, les familles se saisissent dans le devis. Le devis s'ouvre ensuite dans son écran de saisie, où il est
@@ -339,6 +340,25 @@ def _objets(cursor, base, date_effet):
     return objets
 
 
+def valeurs_venales(objets, saisies):
+    """Valeur vénale des véhicules renouvelés : celle du tableau de dépréciation d'office, la saisie seulement pour un véhicule que le
+    tableau ne couvre pas (valeur neuve, mise en circulation ou ligne du tableau manquante). Sans saisie, celle du contrat reste."""
+    retenues = {}
+    for matricule, objet in objets.items():
+        cle = str(matricule).strip()
+        valeur = objet["ValeurVenaleTableau"] if objet["ValeurVenaleTableau"] is not None else saisies.get(cle)
+        if valeur is None:
+            continue
+        try:
+            montant = round(float(str(valeur).replace(" ", "").replace(",", ".")))
+        except ValueError as erreur:
+            raise ErreurRenouvellement(f"Valeur vénale illisible pour {cle}.") from erreur
+        if montant < 0:
+            raise ErreurRenouvellement(f"Valeur vénale négative pour {cle}.")
+        retenues[cle] = montant
+    return retenues
+
+
 def _retraits(cursor, base):
     return [
         {"Matricule": l["matricule"], "Avenant": l["codeavenant"], "Date": _iso(l["dateeffet"])}
@@ -584,14 +604,7 @@ def renouvellement(request, pk):
                         cursor.execute(f"DELETE FROM {table} WHERE {colonne} = %s", [id_detail])
                     cursor.execute("DELETE FROM stddevisdetail WHERE iddevisdetail = %s", [id_detail])
                     retires.append(matricule)
-            # Valeurs vénales choisies à la préparation (Automobile)
-            for matricule, valeur in valeurs.items():
-                try:
-                    montant = round(float(str(valeur).replace(" ", "").replace(",", ".")))
-                except ValueError as erreur:
-                    raise ErreurRenouvellement(f"Valeur vénale illisible pour {matricule}.") from erreur
-                if montant < 0:
-                    raise ErreurRenouvellement(f"Valeur vénale négative pour {matricule}.")
+            for matricule, montant in (valeurs_venales(objets, valeurs) if base["idproduit"] == 1 else {}).items():
                 cursor.execute(
                     "UPDATE stddevisdetail SET valeurvenale = %s WHERE iddevis = %s AND TRIM(matricule) = %s",
                     [montant, id_devis, matricule],

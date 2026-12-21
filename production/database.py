@@ -18,6 +18,7 @@ from configuration_api.models import Banque, ModeEncaissement
 from customer.models import Client
 from uranus.settings import MAX_LIMIT_FOR_SEARCH
 
+from . import sommes_garanties
 from .auteurs_saisie import signer_devis
 from .iautils import convert_to_date, unpack_ia_quotation_post_data
 from .incorporation import (
@@ -3835,6 +3836,8 @@ def correction_devis(data):
                 cursor.execute("SELECT dateeffet FROM stddevis WHERE iddevis = %s", [data_dict["id_devis"]])
                 ligne = cursor.fetchone()
                 taux = taux_taxe_auto(cursor, ligne[0] if ligne else None)
+                # Sommes garanties et franchises que la correction n'indique pas : celles du véhicule enregistré
+                sommes_garanties.completer(cursor, data_dict["id_devis"], data_dict.get("liste_garantie"))
             data_dict["taxe"], data_dict["prime_ttc"] = taxe_et_ttc_auto(
                 data_dict.get("prime_nette"),
                 data_dict.get("cedeao"),
@@ -3872,6 +3875,8 @@ def correction_devis(data):
                     f"CALL {procedure_name}{placeholder};",
                     params,
                 )
+                if id_produit == 1:
+                    sommes_garanties.appliquer_formule(cursor, data_dict["id_devis"])
 
         # Si tout s'est bien passé, retourne le succès
         return {"success": True, "message": output_message}
@@ -3949,6 +3954,8 @@ def appliquer_garanties_vehicule_flotte(id_devis, id_devis_detail, garanties):
                         " VALUES (%s, %s, true, %s, 0, 0, %s, '0', 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, %s, 0, 'NEANT');",
                         [id_devis_detail, id_garantie, capital or 0, g["prime_nette"], g["prime_annuelle"]],
                     )
+            # Sécurité routière ajoutée : sommes de la formule du véhicule, imprimées sur les Conditions Particulières
+            sommes_garanties.appliquer_formule(cursor, id_devis)
 
             # Taxe de chaque garantie reçue au taux du produit Automobile (comme sp_correction_devis)
             cursor.execute(

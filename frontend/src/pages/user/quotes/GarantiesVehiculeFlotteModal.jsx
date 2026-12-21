@@ -11,6 +11,7 @@ import {
   noteCalculGarantie,
   taxeGarantie,
 } from '../../../utils/tarificationAuto';
+import { texteSommesGarantie } from '../../../utils/sommesGarantiesAuto';
 import { AlertCircle, Check, Edit3, Plus, RotateCcw, Trash2, X } from 'lucide-react';
 
 // Le FGA est une composante de prime (2 % de la RC), jamais une ligne de garantie
@@ -440,7 +441,7 @@ export const GarantiesVehiculeFlotteModal = ({
                           style={{ width: '16px', height: '16px', cursor: verrouillee ? 'not-allowed' : 'pointer' }}
                         />
                       </td>
-                      <td style={{ padding: '0.55rem 0.75rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{g.capital}</td>
+                      <td style={{ padding: '0.55rem 0.75rem', color: 'var(--text-secondary)', whiteSpace: 'nowrap' }}>{texteSommesGarantie(g) || g.capital}</td>
                       <td style={{ padding: '0.55rem 0.75rem', color: 'var(--text-secondary)', fontSize: '0.78rem' }}>{g.franchise}</td>
                       <td style={celluleMontant}>
                         {imposition && g.acquise && !estGarantieCedeao(g)

@@ -1196,6 +1196,8 @@ const buildConditionsParticulieres = (quote, cp) => {
 // (Administration > Compagnies partenaires, onglet « Documents imprimés » ; NSIA livré avec les siens)
 
 const ID_SECURITE_ROUTIERE = 169;
+// Sécurité routière ; AMSA et SUNU la tarifent en « Personnes transportées » (163)
+const IDS_SECURITE_ROUTIERE = [ID_SECURITE_ROUTIERE, 163];
 const ID_INDIVIDUELLE_CHAUFFEUR = 16;
 
 // Prime nette du récapitulatif des CP auto : hors FGA (qui a sa ligne), CEDEAO comprise comme dans
@@ -1256,8 +1258,12 @@ const buildConditionsParticulieresMono = (quote, cp, { contrat = false } = {}) =
   const typeVehicule = txt(String(v.libelletypevehicule || '').replace(/\s*\(.*$/, ''));
 
   // Capitaux non renseignés sur le devis (tous à 0) : rien n'est imprimé après le libellé
-  const capitauxSr = ['décès', 'incapacité', 'frais médicaux'].map(capitalTechnique);
-  const securiteRoutiere = garanties.some((g) => g.idsousgarantie === ID_SECURITE_ROUTIERE) && capitauxSr.some((c) => Number(c) > 0)
+  // Lignes « *** » rendues pour NSIA seulement : sinon, capitaux enregistrés sur la garantie
+  const lignesSr = garanties.filter((g) => IDS_SECURITE_ROUTIERE.includes(g.idsousgarantie));
+  const ligneSr = lignesSr.find((g) => [g.deces, g.ipp, g.ft].some((c) => Number(c) > 0));
+  const capitauxTechniques = ['décès', 'incapacité', 'frais médicaux'].map(capitalTechnique);
+  const capitauxSr = capitauxTechniques.some((c) => Number(c) > 0) || !ligneSr ? capitauxTechniques : [ligneSr.deces, ligneSr.ipp, ligneSr.ft];
+  const securiteRoutiere = lignesSr.length > 0 && capitauxSr.some((c) => Number(c) > 0)
     ? `Deces : ${technico(capitauxSr[0])} / IPT: ${technico(capitauxSr[1])} / FT : ${technico(capitauxSr[2])}`
     : VIDE;
   const chauffeur = garanties.find((g) => g.idsousgarantie === ID_INDIVIDUELLE_CHAUFFEUR);
@@ -1270,7 +1276,7 @@ const buildConditionsParticulieresMono = (quote, cp, { contrat = false } = {}) =
   const paire = (label, valeur, classe = '') => `<span class="cpn-paire ${classe}"><span class="l">${label}</span><span class="v">${valeur}</span></span>`;
 
   // Sécurité routière et individuelle chauffeur : capitaux imprimés sous le tableau, pas en colonne
-  const sommesGaranties = (g) => ([ID_SECURITE_ROUTIERE, ID_INDIVIDUELLE_CHAUFFEUR].includes(g.idsousgarantie)
+  const sommesGaranties = (g) => ([...IDS_SECURITE_ROUTIERE, ID_INDIVIDUELLE_CHAUFFEUR].includes(g.idsousgarantie)
     ? VIDE
     : txt(g.textecapital) || (Number(g.capital) > 0 ? fcfa(g.capital) : VIDE));
 

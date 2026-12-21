@@ -690,6 +690,11 @@ class ModeEncaissementSerializer(serializers.ModelSerializer):
 
 
 class GarantieProposeeSerializer(serializers.ModelSerializer):
+    # Rendues par le seul moteur Automobile (get_garantie_offre)
+    CapitalDeces = serializers.DecimalField(max_digits=19, decimal_places=4, read_only=True)
+    CapitalIpp = serializers.DecimalField(max_digits=19, decimal_places=4, read_only=True)
+    CapitalFt = serializers.DecimalField(max_digits=19, decimal_places=4, read_only=True)
+
     class Meta:
         model = GarantieProposee
         fields = [
@@ -709,6 +714,9 @@ class GarantieProposeeSerializer(serializers.ModelSerializer):
             "FranchiseMaximum",
             "MontantFranchise",
             "TexteFranchise",
+            "CapitalDeces",
+            "CapitalIpp",
+            "CapitalFt",
         ]
 
 
