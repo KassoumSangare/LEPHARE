@@ -5,7 +5,8 @@ import { CLE_SESSION } from '../../api/apiClient';
 /* Mémoire des champs de recherche (demande du 2026-12-18 : « dans les champs de recherche on doit conserver la valeur saisie même quand
    l'utilisateur change et clique sur retour ») : ce qui est tapé dans un champ de recherche est gardé pour la page, le temps de la session de
    l'onglet, et remis dans le champ quand l'utilisateur revient sur la page (retour du navigateur, bouton « Retour » de l'écran ou menu).
-   Le champ reçoit la valeur comme une saisie : l'écran filtre aussitôt sa liste. Un champ que l'utilisateur vide est oublié.
+   Le champ reçoit la valeur comme une saisie : l'écran filtre aussitôt sa liste. Un champ que l'utilisateur vide est oublié, au clavier
+   comme par la croix de l'écran ou « Effacer les filtres » (2026-12-22 : la croix du portefeuille laissait revenir l'ancienne recherche).
 
    Champ de recherche : type="search", attribut data-recherche, libellé ou texte indicatif qui parle de recherche, ou loupe (icône Search)
    juste à côté. Jamais dans une fenêtre (modale) ni avec data-recherche="non". Mémoire propre au compte connecté (sessionStorage). */
@@ -72,23 +73,53 @@ const MemoireRecherches = () => {
     if (!cle) return undefined;
     const touches = new Set(); // champs que l'utilisateur a modifiés depuis son arrivée : plus rien n'y est remis
     let restauration = false;
+    const gardees = lire(cle)[pathname] || {};
+    // Valeur gardée de chaque champ affiché : l'écran qui vide lui-même le champ (croix, « Effacer les filtres ») ne produit
+    // aucune saisie, l'écart entre cette valeur et le champ le révèle
+    const connus = new Map();
 
-    const surSaisie = (ev) => {
-      if (restauration || !estChampRecherche(ev.target)) return;
-      const signature = signatureDe(ev.target);
-      if (!signature) return;
+    const memoriser = (signature, valeur) => {
       touches.add(signature);
       const memoire = lire(cle);
       const page = { ...(memoire[pathname] || {}) };
-      if (ev.target.value) page[signature] = ev.target.value;
+      if (valeur) page[signature] = valeur;
       else delete page[signature];
       delete memoire[pathname];
       if (Object.keys(page).length) memoire[pathname] = page; // page la plus récente en dernier
       ecrire(cle, memoire);
     };
+
+    const surSaisie = (ev) => {
+      if (restauration || !estChampRecherche(ev.target)) return;
+      const signature = signatureDe(ev.target);
+      if (!signature) return;
+      connus.set(ev.target, { signature, valeur: ev.target.value });
+      memoriser(signature, ev.target.value);
+    };
     document.addEventListener('input', surSaisie, true);
 
-    const gardees = lire(cle)[pathname] || {};
+    // Champ gardé que l'écran a vidé : recherche oubliée, plus remise ni ici ni au retour sur la page
+    const oublierChampsVides = () => {
+      connus.forEach((connu, el) => {
+        if (!connu.valeur || el.value) return;
+        connu.valeur = '';
+        delete gardees[connu.signature];
+        memoriser(connu.signature, '');
+      });
+    };
+    // Après le clic, une fois l'écran à jour ; un clic qui change l'adresse est traité plus tôt, au nettoyage ci-dessous
+    let verification = null;
+    const surClic = () => {
+      clearTimeout(verification);
+      verification = setTimeout(oublierChampsVides, 0);
+    };
+    document.addEventListener('click', surClic, true);
+
+    // Recherche déjà affichée à l'arrivée (adresse changée sans quitter la page) : suivie elle aussi
+    champsDeLaPage().forEach(([el, signature]) => {
+      if (el.value && el.value === gardees[signature]) connus.set(el, { signature, valeur: el.value });
+    });
+
     let observateur = null;
     let minuterie = null;
     let image = 0;
@@ -106,7 +137,10 @@ const MemoireRecherches = () => {
           const valeur = gardees[signature];
           if (!valeur || touches.has(signature) || remplis.has(el)) return;
           remplis.add(el);
-          if (el.value) return; // déjà rempli par l'écran (adresse de la page, saisie en cours)
+          if (el.value) { // déjà rempli par l'écran (adresse de la page, saisie en cours)
+            if (el.value === valeur) connus.set(el, { signature, valeur });
+            return;
+          }
           restauration = true;
           try {
             ecrireValeur.call(el, valeur);
@@ -114,6 +148,7 @@ const MemoireRecherches = () => {
           } finally {
             restauration = false;
           }
+          connus.set(el, { signature, valeur });
         });
       };
       // une recherche des champs par image au plus, même quand la page change beaucoup pendant son chargement
@@ -126,8 +161,12 @@ const MemoireRecherches = () => {
       planifier();
     }
     return () => {
+      // Croix qui change aussi l'adresse (portefeuille) : le champ vide est oublié avant que le passage suivant relise la mémoire
+      clearTimeout(verification);
+      oublierChampsVides();
       arreter();
       document.removeEventListener('input', surSaisie, true);
+      document.removeEventListener('click', surClic, true);
     };
   }, [pathname, search]);
 

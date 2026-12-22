@@ -5,6 +5,7 @@
 # - lephare_auto_flotte_garantie : prime nette de base et prime réduite de chaque garantie ; supprimée avec la garantie.
 # Aucun devis ni contrat existant n'est modifié.
 # Retour : python manage.py migrate production 0244 (tables retirées ; les primes déjà réduites restent enregistrées).
+
 from django.db import migrations, models
 
 MONTANT = dict(decimal_places=4, default=0, max_digits=19)
