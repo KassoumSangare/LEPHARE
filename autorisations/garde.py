@@ -537,6 +537,10 @@ REGLES = [
     R("GET", r"corrections/(anomalies|journal)/?$", "corrections.view"),
     R("GET", r"corrections/clients/(doublons|fusion)/?$", _correction("clients.merge")),
     R("POST", r"corrections/clients/fusion/?$", _correction("clients.merge"), objet="client", cles=("garder",)),
+    # Statuer sur un doublon : « pas un doublon » (paire écartée), paires écartées, décision annulée
+    R("GET", r"corrections/clients/doublons/ecartes/?$", _correction("clients.merge")),
+    R("POST", r"corrections/clients/doublons/ecartes/?$", _correction("clients.merge"), objet="client", cles=("a",)),
+    R("POST", r"corrections/clients/doublons/ecartes/(?P<id_decision>\d+)/annulation/?$", _correction("clients.merge"), objet="client"),
     R("POST", r"corrections/cheques/(?P<id_cheque>\d+)/solde/?$", _correction("encaissements.cancel"), objet="cheque", cles=("id_cheque",),
       action="corrections.cheque_solde"),
     R("POST", r"corrections/contrats/(?P<id_contrat>\d+)/realignement/?$", _correction("contrats.admin_update"), objet="contrat",

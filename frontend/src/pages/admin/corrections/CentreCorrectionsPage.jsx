@@ -10,6 +10,7 @@ import { aLeDroit } from '../../../utils/droits';
 import { saisirTexte } from '../../../utils/dialogue';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { CATALOGUE } from '../../../utils/corrections';
+import { CriteresDoublon } from './CriteresDoublon';
 
 /* =========================================================================
    CENTRE DES CORRECTIONS (Administration > Corrections, production/corrections.py)
@@ -23,8 +24,10 @@ const dateHeure = (iso) => (iso ? new Date(iso).toLocaleString('fr-FR', { dateSt
 const LigneAnomalie = ({ anomalie, ligne, onAction, enCours }) => {
   const permis = aLeDroit(anomalie.Droit);
   const actions = {
-    clients_doublons: [{ libelle: 'Comparer et fusionner', action: 'fusion' }],
-    clients_homonymes: [{ libelle: 'Comparer', action: 'fusion' }],
+    // Statuer : c'est un doublon (comparaison puis fusion) ou ce n'en est pas un (la paire n'est plus proposée)
+    clients_doublons: [{ libelle: "C'est un doublon", action: 'fusion' }, { libelle: 'Pas un doublon', action: 'distinct', secondaire: true }],
+    clients_probables: [{ libelle: "C'est un doublon", action: 'fusion' }, { libelle: 'Pas un doublon', action: 'distinct', secondaire: true }],
+    clients_homonymes: [{ libelle: 'Comparer', action: 'fusion' }, { libelle: 'Pas un doublon', action: 'distinct', secondaire: true }],
     encaissements_doublons: [{ libelle: 'Corriger', action: 'encaissement' }],
     reglements_sans_reference: [{ libelle: 'Corriger', action: 'encaissement' }],
     quittances_trop_percues: [{ libelle: 'Voir les règlements', action: 'reglements' }],
@@ -39,6 +42,7 @@ const LigneAnomalie = ({ anomalie, ligne, onAction, enCours }) => {
       <div>
         <strong>{ligne.Libelle}</strong>
         <span>{ligne.Detail}</span>
+        {ligne.Criteres && <CriteresDoublon criteres={ligne.Criteres} compact />}
       </div>
       <div className="corr-ligne-actions">
         {permis ? actions.map((a) => (
@@ -83,8 +87,8 @@ export const CentreCorrectionsPage = () => {
 
   const total = useMemo(() => (anomalies || []).reduce((t, a) => t + (Number(a.Nombre) || 0), 0), [anomalies]);
 
-  const avecMotif = async (titre, message, appel) => {
-    const motif = await saisirTexte({ titre, message, placeholder: 'Motif de la correction', minimum: 5, confirmer: 'Corriger', ton: 'attention' });
+  const avecMotif = async (titre, message, appel, { confirmer = 'Corriger', placeholder = 'Motif de la correction' } = {}) => {
+    const motif = await saisirTexte({ titre, message, placeholder, minimum: 5, confirmer, ton: 'attention' });
     if (!motif) return;
     setEnCours(true);
     try {
@@ -100,7 +104,10 @@ export const CentreCorrectionsPage = () => {
 
   const agir = (action, anomalie, ligne) => {
     if (action === 'fusion') navigate(`/admin/corrections/clients?garder=${ligne.Garder}&fusionner=${ligne.Fusionner}`);
-    else if (action === 'encaissement') setACorriger(ligne.IdEncaissement);
+    else if (action === 'distinct') {
+      avecMotif("Ce n'est pas un doublon", `Les fiches n° ${ligne.Garder} et n° ${ligne.Fusionner} sont deux clients différents : elles ne seront plus proposées comme doublon.`,
+        (motif) => correctionsApi.ecarterDoublon(ligne.Garder, ligne.Fusionner, motif), { confirmer: 'Enregistrer', placeholder: 'Ex. : père et fils, dates de naissance différentes' });
+    } else if (action === 'encaissement') setACorriger(ligne.IdEncaissement);
     else if (action === 'reglements') navigate(`/admin/corrections/encaissements?q=${encodeURIComponent(ligne.Quittance)}`);
     else if (action === 'portefeuille') navigate('/user/cheques');
     else if (action === 'contrat') navigate(`/admin/contracts/edit?contrat=${ligne.IdContrat}`);

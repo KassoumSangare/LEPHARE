@@ -7,6 +7,7 @@ export const CATALOGUE = [
     domaine: 'Clients',
     cas: [
       { erreur: 'Client créé deux fois', correction: 'Fusionner les deux fiches : contrats, devis, quittances et chèques passent sur la fiche gardée.', lien: '/admin/corrections/clients', outil: 'Fiches clients en double', droit: 'clients.merge' },
+      { erreur: 'Deux clients différents proposés comme doublon', correction: "« Ce n'est pas un doublon » : la paire n'est plus proposée, décision annulable.", lien: '/admin/corrections/clients', outil: 'Fiches clients en double', droit: 'clients.merge' },
       { erreur: 'Nom, téléphone, adresse ou pièce erronés', correction: 'Modifier la fiche du client ; avant et après sont journalisés.', lien: '/user/clients', outil: 'Clients', droit: 'clients.update' },
       { erreur: 'Fiche archivée par erreur', correction: 'La restaurer depuis les Archives.', lien: '/user/archives', outil: 'Archives', droit: 'archives.restore' },
     ],

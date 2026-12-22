@@ -9,8 +9,11 @@ droits »), puis le droit de son outil.
   corriger. Une détection n'est renvoyée qu'avec le droit de lecture de son domaine ; l'écran propose la correction selon le
   droit qu'elle exige.
 - GET corrections/journal/ : corrections faites (journal d'audit), droit audit.view.
-- Fiches clients en double (droit clients.merge, motif obligatoire) : GET corrections/clients/doublons/,
-  GET corrections/clients/fusion/?garder=&fusionner= (aperçu), POST corrections/clients/fusion/ (customer/fusion.py).
+- Fiches clients en double (droit clients.merge, motif obligatoire) : GET corrections/clients/doublons/ (paires comparées
+  critère par critère, customer/doublons.py), GET corrections/clients/fusion/?garder=&fusionner= (aperçu et comparaison),
+  POST corrections/clients/fusion/ (customer/fusion.py). Statuer (2026-12-22) : c'est un doublon = fusion ; ce n'en est
+  pas un = POST corrections/clients/doublons/ecartes/ {a, b, motif}, la paire n'est plus proposée ; GET de la même route :
+  paires écartées ; POST corrections/clients/doublons/ecartes/<id>/annulation/ {motif} : la paire est de nouveau proposée.
 - POST corrections/cheques/<id>/solde/ : solde d'un chèque recalculé d'après les règlements en cours (encaissements.cancel).
 - POST corrections/contrats/<id>/realignement/ : quittance et devis remis d'accord avec leur contrat (contrats.admin_update,
   coherence_contrat.py).
@@ -27,7 +30,8 @@ from rest_framework.response import Response
 
 from autorisations.journal import completer_audit
 from autorisations.rbac import a_le_droit
-from customer.fusion import ErreurFusion, apercu, doublons_probables, fusionner_fiches
+from customer import doublons
+from customer.fusion import ErreurFusion, apercu, fusionner_fiches
 
 from . import correction_fichier
 from .coherence_contrat import ErreurCoherence, realigner
@@ -60,14 +64,25 @@ def _date(valeur):
 
 
 # ------------------------------------------------------------------ détections
-def _clients(certains):
-    def detecter(_cursor):
-        groupes = [g for g in doublons_probables(limite=10_000)["Groupes"] if g["Certain"] == certains]
+def _paires_doublons(cursor):
+    """Paires de doublons possibles, cherchées une fois pour les trois détections de clients d'un même appel."""
+    if not hasattr(cursor, "_lephare_doublons"):
+        cursor._lephare_doublons = doublons.paires_doublons()["Paires"]
+    return cursor._lephare_doublons
+
+
+def _fiche_doublon(f):
+    return f"n° {f['IdClient']} ({f['Contrats']} contrat{'s' if f['Contrats'] > 1 else ''})"
+
+
+def _clients(niveau):
+    def detecter(cursor):
+        paires = [p for p in _paires_doublons(cursor) if p["Niveau"] == niveau]
         lignes = [{
-            "Libelle": g["Nom"],
-            "Detail": " · ".join(f"n° {f['IdClient']} ({f['Contrats']} contrat{'s' if f['Contrats'] > 1 else ''})" for f in g["Fiches"]),
-            "Garder": g["Fiches"][0]["IdClient"], "Fusionner": g["Fiches"][1]["IdClient"],
-        } for g in groupes]
+            "Libelle": p["Nom"] if p["MemeNom"] else f"{p['Garder']['Nom']} / {p['Fusionner']['Nom']}",
+            "Detail": f"{_fiche_doublon(p['Garder'])} et {_fiche_doublon(p['Fusionner'])}",
+            "Garder": p["Garder"]["IdClient"], "Fusionner": p["Fusionner"]["IdClient"], "Criteres": p["Criteres"],
+        } for p in paires]
         return len(lignes), lignes[:MAX_LIGNES]
     return detecter
 
@@ -199,10 +214,14 @@ def _ayants_droit_nan(cursor):
 
 # Code, domaine, titre, explication courte, droit pour voir, droit pour corriger, détection
 DETECTIONS = [
-    ("clients_doublons", "Clients", "Fiches clients en double", "Même nom et même téléphone, date de naissance ou pièce d'identité.",
-     "clients.view", "clients.merge", _clients(True)),
-    ("clients_homonymes", "Clients", "Clients de même nom à vérifier", "Même nom, sans autre point commun : doublon ou homonyme.",
-     "clients.view", "clients.merge", _clients(False)),
+    ("clients_doublons", "Clients", "Fiches clients en double",
+     "Même nom et même pièce, même date de naissance, ou deux coordonnées identiques ; rien de contradictoire.",
+     "clients.view", "clients.merge", _clients("certain")),
+    ("clients_probables", "Clients", "Doublons probables de clients",
+     "Une seule coordonnée en commun (téléphone, e-mail, 1er janvier), ou nom voisin avec le même téléphone.",
+     "clients.view", "clients.merge", _clients("probable")),
+    ("clients_homonymes", "Clients", "Clients de même nom à vérifier", "Même nom, sans autre point commun ni contradiction.",
+     "clients.view", "clients.merge", _clients("verifier")),
     ("encaissements_doublons", "Caisse", "Encaissements saisis deux fois", "Même quittance, même montant, même jour, deux pièces.",
      "encaissements.view", "encaissements.cancel", _encaissements_doublons),
     ("quittances_trop_percues", "Caisse", "Quittances encaissées au-delà de la prime", "Le client a payé plus que la prime.",
@@ -248,6 +267,7 @@ ACTIONS_CORRECTION = {
     "apporteurs.cancel": "Commission d'apporteur annulée", "archives.restore": "Élément restauré",
     "corrections.cheque_solde": "Solde d'un chèque recalculé", "corrections.contrat_realignement": "Quittance et devis réalignés",
     "corrections.ayants_droit_nan": "Ayants droit « NAN » retirés",
+    "clients.doublon_ecarte": "Fiches jugées différentes (pas un doublon)", "clients.doublon_rouvert": "Décision sur un doublon annulée",
 }
 
 
@@ -344,7 +364,7 @@ def _motif(request):
 def _reponse(fonction, *args):
     try:
         return Response(fonction(*args), status=status.HTTP_200_OK)
-    except (ErreurCorrection, ErreurFusion, correction_fichier.ErreurCorrectionFichier) as erreur:
+    except (ErreurCorrection, ErreurFusion, doublons.ErreurDoublon, correction_fichier.ErreurCorrectionFichier) as erreur:
         return Response({"erreur": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
     except DatabaseError as erreur:
         logger.exception("Centre des corrections : erreur de base")
@@ -404,7 +424,7 @@ def vue_doublons_clients(request):
         return refus
     if not a_le_droit(request.user, "clients.merge"):
         return _refus("clients.merge", "Regrouper des clients")
-    return _reponse(doublons_probables)
+    return _reponse(doublons.paires_doublons)
 
 
 @api_view(["GET", "POST"])
@@ -417,7 +437,14 @@ def vue_fusion_clients(request):
     if not a_le_droit(request.user, "clients.merge"):
         return _refus("clients.merge", "Regrouper des clients")
     if request.method == "GET":
-        return _reponse(lambda: apercu(_entier(request.query_params.get("garder")), _entier(request.query_params.get("fusionner"))))
+        def comparer():
+            garder, fusionner_id = _entier(request.query_params.get("garder")), _entier(request.query_params.get("fusionner"))
+            resultat = apercu(garder, fusionner_id)
+            if resultat.get("Garder"):
+                # Critère par critère, avec les règles de la détection, pour statuer : doublon ou non
+                resultat["Comparaison"] = doublons.comparaison(garder, fusionner_id)
+            return resultat
+        return _reponse(comparer)
 
     def fusionner():
         garder, fusionner_id = _entier(request.data.get("garder")), _entier(request.data.get("fusionner"))
@@ -429,6 +456,70 @@ def vue_fusion_clients(request):
                         apres=bilan)
         return bilan
     return _reponse(fusionner)
+
+
+def _table_decisions_prete():
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT to_regclass('public.lephare_client_doublon_decision') IS NOT NULL")
+            return bool(cursor.fetchone()[0])
+    except DatabaseError:
+        return False
+
+
+SANS_TABLE_DECISIONS = "Les décisions sur les doublons ne sont pas encore enregistrables : migration customer 0018 à appliquer."
+
+
+@api_view(["GET", "POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_doublons_ecartes(request):
+    """GET : paires jugées « deux clients différents ». POST {a, b, motif} : « ce n'est pas un doublon »."""
+    refus = _sans_acces(request)
+    if refus:
+        return refus
+    if not a_le_droit(request.user, "clients.merge"):
+        return _refus("clients.merge", "Regrouper des clients")
+    if not _table_decisions_prete():
+        return Response({"Decisions": [], "erreur": SANS_TABLE_DECISIONS} if request.method == "GET" else {"erreur": SANS_TABLE_DECISIONS},
+                        status=status.HTTP_200_OK if request.method == "GET" else status.HTTP_400_BAD_REQUEST)
+    if request.method == "GET":
+        return _reponse(doublons.decisions)
+
+    def ecarter():
+        a, b = _entier(request.data.get("a")), _entier(request.data.get("b"))
+        motif = _motif(request)
+        with transaction.atomic():
+            resultat = doublons.ecarter(a, b, motif, request.user)
+        completer_audit(request, module="clients", action="clients.doublon_ecarte", objet_type="client", objet_id=resultat["IdClientA"],
+                        motif=motif, description=f"Fiches clients n° {resultat['IdClientA']} et n° {resultat['IdClientB']} jugées différentes : pas un doublon",
+                        apres=resultat)
+        return resultat
+    return _reponse(ecarter)
+
+
+@api_view(["POST"])
+@authentication_classes(AUTHENTIFICATION)
+@permission_classes([permissions.IsAuthenticated])
+def vue_annulation_ecart(request, id_decision):
+    """La paire jugée différente redevient proposée comme doublon possible (motif obligatoire)."""
+    refus = _sans_acces(request)
+    if refus:
+        return refus
+    if not a_le_droit(request.user, "clients.merge"):
+        return _refus("clients.merge", "Regrouper des clients")
+    if not _table_decisions_prete():
+        return Response({"erreur": SANS_TABLE_DECISIONS}, status=status.HTTP_400_BAD_REQUEST)
+
+    def annuler():
+        motif = _motif(request)
+        with transaction.atomic():
+            resultat = doublons.annuler(id_decision)
+        completer_audit(request, module="clients", action="clients.doublon_rouvert", objet_type="client", objet_id=resultat["IdClientA"],
+                        motif=motif, description=f"Fiches clients n° {resultat['IdClientA']} et n° {resultat['IdClientB']} : décision « pas un doublon » annulée",
+                        apres=resultat)
+        return resultat
+    return _reponse(annuler)
 
 
 @api_view(["POST"])

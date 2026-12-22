@@ -174,3 +174,28 @@ class ClientNettoyage(models.Model):
 
     class Meta:
         db_table = "lephare_client_nettoyage"
+
+
+class DecisionDoublon(models.Model):
+    """Paire de fiches signalée comme doublon possible et jugée « deux clients différents » (Centre des corrections, demande
+    du 2026-12-22 : « on doit statuer pour dire si c'est effectivement un doublon ou pas ») : la paire n'est plus proposée.
+    Le doublon confirmé est fusionné (customer/fusion.py) : la fiche fusionnée est archivée, il n'y a rien à garder ici.
+    idclient_a est le plus petit des deux numéros. Comparaison au moment de la décision gardée dans criteres."""
+
+    DISTINCTES = "distinctes"
+    DECISIONS = [(DISTINCTES, "Deux clients différents")]
+
+    idclient_a = models.IntegerField()
+    idclient_b = models.IntegerField()
+    decision = models.CharField(max_length=12, choices=DECISIONS, default=DISTINCTES)
+    motif = models.TextField()
+    criteres = models.JSONField(default=dict, blank=True)
+    auteur = models.CharField(max_length=254, blank=True, default="")
+    date_decision = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        db_table = "lephare_client_doublon_decision"
+        constraints = [models.UniqueConstraint(fields=["idclient_a", "idclient_b"], name="client_doublon_paire_unique")]
+
+    def __str__(self):
+        return f"{self.idclient_a} / {self.idclient_b} : {self.decision}"

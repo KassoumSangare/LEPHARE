@@ -2851,6 +2851,10 @@ export const correctionsApi = {
   doublonsClients: async () => (await apiClient.get('/corrections/clients/doublons/')).data,
   apercuFusion: async (garder, fusionner) => (await apiClient.get('/corrections/clients/fusion/', { params: { garder, fusionner } })).data,
   fusionnerClients: async (garder, fusionner, motif) => (await apiClient.post('/corrections/clients/fusion/', { garder, fusionner, motif }, avecMotif(motif))).data,
+  // Statuer sur un doublon (customer/doublons.py) : « pas un doublon », paires écartées, décision annulée
+  doublonsEcartes: async () => (await apiClient.get('/corrections/clients/doublons/ecartes/')).data,
+  ecarterDoublon: async (a, b, motif) => (await apiClient.post('/corrections/clients/doublons/ecartes/', { a, b, motif }, avecMotif(motif))).data,
+  annulerEcartDoublon: async (id, motif) => (await apiClient.post(`/corrections/clients/doublons/ecartes/${Number(id)}/annulation/`, { motif }, avecMotif(motif))).data,
   recalculerSoldeCheque: async (id, motif) => (await apiClient.post(`/corrections/cheques/${id}/solde/`, { motif }, avecMotif(motif))).data,
   realignerContrat: async (id, motif) => (await apiClient.post(`/corrections/contrats/${id}/realignement/`, { motif }, avecMotif(motif))).data,
   // Ayants droit IA « NAN » d'anciens imports : ceux d'un client, ou tous sans idClient

@@ -8,7 +8,9 @@ from unittest import mock
 
 from django.test import SimpleTestCase
 
-from customer import fusion
+from datetime import date
+
+from customer import doublons, fusion
 from . import coherence_contrat
 from .coherence_contrat import ErreurCoherence, propager
 
@@ -161,6 +163,66 @@ class PoliceCorrigee(SimpleTestCase):
 
 def fiche(idclient, particulier=True, statut="V"):
     return {"idclient": idclient, "nom": "KOUASSI", "prenoms": "JEAN", "statut": statut, "particulier": particulier}
+
+
+def fiche_doublon(idclient, nom="KOUASSI JEAN", **valeurs):
+    f = {"id": idclient, "nom": nom, "cle": doublons.cle_nom(nom), "telephone": set(), "naissance": None, "piece": "", "email": "",
+         "adresse": "", "type": None}
+    f.update(valeurs)
+    return f
+
+
+class DoublonsClients(SimpleTestCase):
+    """Comparaison critère par critère des fiches (customer/doublons.py, 2026-12-22)."""
+
+    def niveau(self, a, b, ignores=None):
+        return doublons.comparer(a, b, ignores or {})["Niveau"]
+
+    def test_nom_comparable(self):
+        self.assertEqual(doublons.cle_nom("Koné", "Awa-Marie"), doublons.cle_nom("AWA MARIE", "KONE"))
+
+    def test_meme_date_de_naissance_certain(self):
+        j = date(1984, 5, 12)
+        self.assertEqual(self.niveau(fiche_doublon(1, naissance=j), fiche_doublon(2, naissance=j)), "certain")
+
+    def test_premier_janvier_seulement_probable(self):
+        j = date(1984, 1, 1)
+        self.assertEqual(self.niveau(fiche_doublon(1, naissance=j), fiche_doublon(2, naissance=j)), "probable")
+
+    def test_telephone_seul_probable(self):
+        self.assertEqual(self.niveau(fiche_doublon(1, telephone={"07080910"}), fiche_doublon(2, telephone={"07080910"})), "probable")
+
+    def test_dates_differentes_homonymes(self):
+        a = fiche_doublon(1, naissance=date(1950, 3, 2), telephone={"07080910"})
+        b = fiche_doublon(2, naissance=date(1982, 7, 9), telephone={"07080910"})
+        self.assertEqual(self.niveau(a, b), "homonymes")
+
+    def test_meme_piece_l_emporte_sur_une_date_differente(self):
+        a = fiche_doublon(1, piece="C0012345678", naissance=date(1980, 3, 2))
+        b = fiche_doublon(2, piece="C0012345678", naissance=date(1980, 2, 3))
+        self.assertEqual(self.niveau(a, b), "certain")
+
+    def test_rien_en_commun_a_verifier(self):
+        self.assertEqual(self.niveau(fiche_doublon(1), fiche_doublon(2)), "verifier")
+
+    def test_nom_voisin(self):
+        a = fiche_doublon(1, "KOUASSI JEAN", telephone={"07080910"})
+        b = fiche_doublon(2, "KOUASI JEAN", telephone={"07080910"})
+        self.assertTrue(doublons._noms_voisins(a, b))
+        self.assertEqual(self.niveau(a, b), "probable")
+        self.assertEqual(self.niveau({**a, "email": "jk@exemple.ci"}, {**b, "email": "jk@exemple.ci"}), "certain")
+        self.assertIsNone(self.niveau({**a, "piece": "C001234567"}, {**b, "piece": "C009876543"}))
+        self.assertFalse(doublons._noms_voisins(fiche_doublon(1, "KOUASSI JEAN"), fiche_doublon(2, "TRAORE MOUSSA")))
+
+    def test_valeur_de_remplissage_ignoree(self):
+        a, b = fiche_doublon(1, telephone={"20212223"}), fiche_doublon(2, telephone={"20212223"})
+        self.assertEqual(self.niveau(a, b, {"telephone": {"20212223"}}), "verifier")
+
+    def test_pieces_generees_et_telephones(self):
+        self.assertEqual(doublons._piece("1000004321", 4321), "")
+        self.assertEqual(doublons._piece("C 0012 3456 78", 4321), "C0012345678")
+        self.assertEqual(doublons._telephones("07 08 09 10 11 / 05 06 07 08 09", "00000000"), {"08091011", "06070809"})
+        self.assertEqual(doublons._email("contact@oreole-assurances.ci"), "")
 
 
 class FusionClients(SimpleTestCase):

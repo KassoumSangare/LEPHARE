@@ -251,44 +251,4 @@ def fusionner_fiches(garder, fusionner, motif, utilisateur=None):
     }
 
 
-NOM_NORMALISE = "UPPER(REGEXP_REPLACE(TRIM(COALESCE(cl.nom, '') || ' ' || COALESCE(cl.prenoms, '')), '\\s+', ' ', 'g'))"
-TELEPHONE = "NULLIF(RIGHT(REGEXP_REPLACE(COALESCE(NULLIF(TRIM(cl.mobile), ''), cl.telephone, ''), '\\D', '', 'g'), 8), '')"
-
-
-def doublons_probables(limite=200):
-    """Fiches actives de même nom : « certain » si elles partagent aussi le téléphone, la date de naissance ou la pièce,
-    sinon « à vérifier ». Chaque groupe donne ses fiches avec leurs contrats, pour choisir celle à garder."""
-    with connection.cursor() as cur:
-        cur.execute(f"""
-            WITH actifs AS (
-                SELECT cl.idclient, {NOM_NORMALISE} AS nom, {TELEPHONE} AS tel, cl.datenaissance::date AS naissance,
-                       NULLIF(UPPER(REGEXP_REPLACE(COALESCE(cl.cnipat, ''), '\\s+', '', 'g')), '') AS piece
-                FROM stdclient cl WHERE COALESCE(cl.statut, '') <> 'A' AND LENGTH(TRIM(COALESCE(cl.nom, ''))) > 1
-            ), groupes AS (SELECT nom FROM actifs GROUP BY nom HAVING COUNT(*) > 1)
-            SELECT a.nom, a.idclient, a.tel, a.naissance, a.piece,
-                   (SELECT COUNT(*) FROM stdcontrat ct WHERE ct.idclient = a.idclient) AS contrats,
-                   (SELECT COUNT(*) FROM stddevis d WHERE d.idclient = a.idclient) AS devis,
-                   COALESCE(NULLIF(TRIM(c2.mobile), ''), NULLIF(TRIM(c2.telephone), ''), '') AS telephone_affiche,
-                   c2.datecreation
-            FROM actifs a JOIN groupes g ON g.nom = a.nom JOIN stdclient c2 ON c2.idclient = a.idclient
-            ORDER BY a.nom, a.idclient""")
-        lignes = cur.fetchall()
-    groupes = {}
-    for nom, idc, tel, naissance, piece, contrats, devis, telephone, creation in lignes:
-        groupes.setdefault(nom, []).append({"IdClient": idc, "Telephone": telephone, "Naissance": json_ok(naissance) or "",
-                                            "Piece": piece or "", "Contrats": contrats, "Devis": devis,
-                                            "Creation": json_ok(creation) or "", "_tel": tel, "_naissance": naissance, "_piece": piece})
-    resultat = []
-    for nom, fiches in groupes.items():
-        certain = any(
-            (x["_tel"] and x["_tel"] == y["_tel"]) or (x["_naissance"] and x["_naissance"] == y["_naissance"]) or (x["_piece"] and x["_piece"] == y["_piece"])
-            for i, x in enumerate(fiches) for y in fiches[i + 1:]
-        )
-        for f in fiches:
-            for cle in ("_tel", "_naissance", "_piece"):
-                f.pop(cle)
-        # Fiche proposée à garder : celle qui porte le plus de contrats, puis de devis, puis la plus ancienne
-        fiches.sort(key=lambda f: (-f["Contrats"], -f["Devis"], f["IdClient"]))
-        resultat.append({"Nom": nom, "Certain": certain, "Fiches": fiches})
-    resultat.sort(key=lambda g: (not g["Certain"], g["Nom"]))
-    return {"Groupes": resultat[:limite], "Total": len(resultat), "Certains": sum(1 for g in resultat if g["Certain"])}
+# Recherche des doublons : customer/doublons.py (comparaison critère par critère, décisions « deux clients différents »)

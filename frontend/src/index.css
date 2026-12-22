@@ -5876,6 +5876,24 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 9%, transparent); border: 1px solid color-mix(in srgb, var(--accent-amber) 32%, transparent);
   animation: mouvement-fondu 0.2s ease-out both; }
 .fusion-avertissements li { display: flex; gap: 0.45rem; align-items: baseline; }
+/* Statuer sur un doublon : critères comparés, actions de la paire */
+.fusion-onglets { flex-wrap: wrap; }
+.fusion-groupe.choisie { border-color: color-mix(in srgb, var(--primary-500) 55%, transparent); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary-500) 14%, transparent); }
+.fusion-paire-actions { display: flex; justify-content: flex-end; gap: 0.4rem; flex-wrap: wrap; padding-top: 0.45rem; }
+.fusion-paire-actions .btn { padding: 0.25rem 0.55rem; font-size: 0.75rem; }
+.fusion-verdict { display: flex; align-items: center; gap: 0.5rem; flex-wrap: wrap; padding: 0.55rem 0.7rem; border-radius: var(--radius-md);
+  border: 1px solid var(--border-subtle); background: var(--bg-surface); }
+.doublon-criteres { list-style: none; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 0.3rem; }
+.doublon-criteres.compact { margin-top: 0.35rem; }
+.fusion-groupes ul.doublon-criteres { flex-direction: row; gap: 0.3rem; }
+.doublon-criteres li { display: inline-flex; align-items: center; gap: 0.25rem; padding: 0.12rem 0.5rem; border-radius: 999px; font-size: 0.74rem; font-weight: 600;
+  border: 1px solid var(--border-subtle); color: var(--text-muted); background: var(--bg-surface-elevated); }
+.doublon-criteres li.identique { color: var(--accent-emerald); border-color: color-mix(in srgb, var(--accent-emerald) 35%, transparent);
+  background: color-mix(in srgb, var(--accent-emerald) 9%, transparent); }
+.doublon-criteres li.different { color: var(--accent-rose); border-color: color-mix(in srgb, var(--accent-rose) 35%, transparent);
+  background: color-mix(in srgb, var(--accent-rose) 8%, transparent); }
+.doublon-criteres .doublon-etat { font-weight: 500; opacity: 0.85; }
+.doublon-criteres.compact .doublon-etat { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; }
 @media (prefers-reduced-motion: reduce) { .fusion-avertissements { animation: none; } }
 .fusion-bilan { display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.9rem 1rem; color: var(--text-primary); animation: mouvement-zoom 0.3s ease-out both; }
 .fusion-bilan > svg { color: var(--accent-emerald); flex: none; }
