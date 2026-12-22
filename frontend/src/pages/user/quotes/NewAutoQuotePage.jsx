@@ -259,7 +259,7 @@ const CHAMPS_VEHICULE = [
   'idOptionAssistance', 'idMarque', 'idGenreVehicule', 'typeCommercial', 'remorqueAttelee', 'modeleVehicule',
   'puissanceFiscale', 'chargeUtile', 'nombrePlace', 'valeurNeuf', 'valeurVenale', 'valeurAccessoire', 'immatriculation',
   'numeroCarteBrune', 'numeroChassis', 'numeroMoteur', 'dateMec', 'carburantAutreMatiere', 'transportEleves',
-  'transportEmployes', 'transportPassagerSupplementaire', 'nsiaAutoPlus',
+  'transportEmployes', 'transportPassagerSupplementaire', 'nsiaAutoPlus', 'dateIncorporation',
 ];
 const empreinteVehicule = (v) => JSON.stringify(CHAMPS_VEHICULE.map((champ) => {
   const valeur = v?.[champ];
@@ -360,6 +360,27 @@ export const NewAutoQuotePage = () => {
       .catch(() => { if (actif) setFlotteAssuree([]); });
     return () => { actif = false; };
   }, [idDevisIncorporation, dateIncorporationEnregistree]);
+  // Flotte, véhicules incorporés le même jour à des dates différentes (demande du 2026-12-22) : un devis d'incorporation par date
+  // (un avenant n'a qu'une date d'effet). Chaque véhicule a sa date dans la liste et rejoint à l'enregistrement le devis de sa date ;
+  // les autres devis en cours de la police sont rappelés sous le bandeau
+  const idContratIncorporation = incorporation?.IdContrat;
+  const [devisAutresDates, setDevisAutresDates] = useState([]);
+  const chargerDevisAutresDates = async () => {
+    if (!idContratIncorporation || !idDevisIncorporation) {
+      setDevisAutresDates([]);
+      return;
+    }
+    try {
+      const reponse = await contractApi.preparerIncorporation(idContratIncorporation);
+      setDevisAutresDates((reponse?.DevisEnCours || []).filter((d) => Number(d.IdDevis) !== Number(idDevisIncorporation)));
+    } catch {
+      setDevisAutresDates([]);
+    }
+  };
+  useEffect(() => {
+    chargerDevisAutresDates();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [idContratIncorporation, idDevisIncorporation]);
   const cleImmatriculation = (valeur) => String(valeur || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 
   // Navigation étapes : 1 = CONTRAT, 2 = VÉHICULE, 3 = OFFRE & DÉCOMPTE, 4 = CLIENT/ASSURÉ/CONDUCTEUR
@@ -915,7 +936,8 @@ export const NewAutoQuotePage = () => {
       Puissance: Number(v.puissanceFiscale || 7),
       Tonnage: Number(v.chargeUtile || 0),
       TauxReduction: reductionEffective,
-      DateEffet: toDmy(dateEffet),
+      // Incorporation : date propre au véhicule s'il rejoint le devis d'une autre date
+      DateEffet: toDmy(v.dateIncorporation || dateEffet),
       DateExpiration: toDmy(effectiveDateExpiration),
       DateMec: toDmy(v.dateMec),
       Bns: bnsEffectif,
@@ -1372,6 +1394,46 @@ export const NewAutoQuotePage = () => {
   // (barème selon l'âge du véhicule) ou enregistrées
   const garantiesConnuesFlotte = (v) => garantiesPersonnalisees(v)?.garanties
     || (vehiculeAEnvoyer(v) ? estimationVehicule(v)?.garanties : v.garantiesEnregistrees) || [];
+
+  // Incorporation dans une flotte : une date d'incorporation par véhicule (la date du devis par défaut, vide)
+  const datesParVehicule = typeContrat === 'FLOTTE' && Boolean(incorporation?.IdContrat);
+  const colonnesFlotte = datesParVehicule ? 9 : 8;
+  // Garanties personnalisées du véhicule (import Excel, « Garanties de l'offre ») suivies à sa nouvelle date : affaire forfaitaire,
+  // gardées (pas de prorata) ; au prorata, recalculées au barème de la date avec les mêmes garanties retenues ; primes saisies à
+  // la main : à revoir dans « Garanties de l'offre »
+  const dateGarantiesRef = useRef({});
+  const changerDateIncorporation = async (idx, valeur) => {
+    const avant = flotteVehicules[idx];
+    if (!valeur || !avant) return;
+    const dateIncorporation = valeur === dateEffet ? '' : valeur;
+    setFlotteVehicules((prev) => prev.map((x, i) => (i === idx ? { ...x, dateIncorporation } : x)));
+    const perso = garantiesPersonnalisees(avant);
+    if (!perso) return;
+    const vehicule = { ...(editingFlotteIndex === idx ? { ...avant, ...instantaneVehicule() } : avant), dateIncorporation };
+    const cle = avant.cle;
+    if (forfaitIncorporation) {
+      setGarantiesFlotte((prev) => (prev[cle]?.garanties ? { ...prev, [cle]: { ...prev[cle], signature: signatureTarif(vehicule) } } : prev));
+      return;
+    }
+    const saisies = perso.garanties.some((g) => g.is_new_garantie || g.primeSaisie || (g.primeNetteRef !== undefined && !g.primeAvantRegle
+      && (Number(g.primeNette) !== Number(g.primeNetteRef) || Number(g.primeAnnuelle) !== Number(g.primeAnnuelleRef))));
+    if (saisies) return;
+    const demande = (dateGarantiesRef.current[cle] || 0) + 1;
+    dateGarantiesRef.current[cle] = demande;
+    try {
+      const bareme = await chargerBaremeVehicule(vehicule);
+      if (dateGarantiesRef.current[cle] !== demande) return;
+      const retenues = new Set(perso.garanties.filter((g) => g.acquise).map((g) => Number(g.id_garantie)));
+      setGarantiesFlotte((prev) => (prev[cle]?.garanties ? {
+        ...prev,
+        [cle]: { garanties: bareme.map((g) => ({ ...g, acquise: retenues.has(Number(g.id_garantie)) })), signature: signatureTarif(vehicule) },
+      } : prev));
+    } catch (e) {
+      if (dateGarantiesRef.current[cle] === demande) {
+        toastError(`Garanties du véhicule ${avant.immatriculation} non recalculées à sa date : ${e.message}. Ouvrez « Garanties de l'offre ».`);
+      }
+    }
+  };
 
   // Véhicule à (r)envoyer à sp_creation_devis : nouveau, modifié, en-tête du devis modifié
   // (enteteModifiee, calculé plus bas avec le souscripteur) ou garanties remises au barème
@@ -2866,6 +2928,146 @@ export const NewAutoQuotePage = () => {
   // échoué après l'enregistrement des véhicules, pour qu'un nouvel essai la relance
   const [finalisationFlotteEnAttente, setFinalisationFlotteEnAttente] = useState(false);
 
+  // Incorporation, véhicules datés autrement que le devis affiché (demande du 2026-12-22) : chacun est enregistré dans le devis
+  // d'incorporation en cours à sa date, créé au besoin avec le même mode de tarification, avec ses garanties personnalisées et ses
+  // pièces, puis ce devis est totalisé. Un véhicule déjà enregistré dans le devis affiché en est d'abord retiré.
+  // Rend { ok, deplaces : clés des véhicules passés à un autre devis, maj : véhicules retirés du devis affiché, retiresDuDevis }.
+  const deplacerVersAutresDates = async (newQuote, selectedClient, aDeplacer, selonAge, idDevisCourant) => {
+    const deplaces = new Set();
+    const maj = {};
+    let retiresDuDevis = false;
+    let erreur = '';
+    let enCours = [];
+    try {
+      enCours = (await contractApi.preparerIncorporation(idContratIncorporation))?.DevisEnCours || [];
+    } catch (e) {
+      toastError(`Devis d'incorporation en cours de la police non lus : ${messageEnregistrement(e)}.`);
+      return { ok: false, deplaces, maj, retiresDuDevis };
+    }
+    const annonces = [];
+    for (const date of [...new Set(aDeplacer.map((v) => v.dateIncorporation))].sort()) {
+      let cible = enCours.find((d) => d.DateEffet === date && Number(d.IdDevis) !== Number(idDevisCourant));
+      if (!cible) {
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          cible = await contractApi.creerIncorporation(idContratIncorporation, { DateEffet: date, Forfaitaire: forfaitIncorporation });
+        } catch (e) {
+          erreur = `Devis d'incorporation au ${dateFrIso(date)} non créé : ${messageEnregistrement(e)}.`;
+          break;
+        }
+      }
+      const idCible = Number(cible.IdDevis);
+      const numero = String(cible.NumeroDevis || '').trim();
+      const groupe = [];
+      for (const depart of aDeplacer.filter((x) => x.dateIncorporation === date)) {
+        let v = depart;
+        if (v.enregistre && v.idDevisDetail) {
+          try {
+            // eslint-disable-next-line no-await-in-loop
+            const res = await quoteApi.deleteFlotteVehicle(v.idDevisDetail);
+            const message = (Array.isArray(res?.data) ? res.data[0]?.OutputMessage : res?.data?.OutputMessage) || '';
+            if (!/supprim/i.test(message)) throw new Error(message || 'réponse inattendue du serveur');
+          } catch (e) {
+            erreur = `Le véhicule ${v.immatriculation} n'a pas pu quitter ce devis pour celui du ${dateFrIso(date)} : ${messageEnregistrement(e)}.`;
+            break;
+          }
+          retiresDuDevis = true;
+          v = { ...v, enregistre: false, idDevisDetail: null, origine: null, immatDeplacee: v.immatEnregistree || v.immatriculation };
+          maj[v.cle] = v;
+        }
+        let obj = null;
+        let refus = '';
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          const res = await quoteApi.createAutoQuote({
+            ...newQuote,
+            id: idCible,
+            date_effet: date,
+            details: {
+              ...newQuote.details,
+              ...v,
+              idTypeVehicule: typesVehicules.find((tv) => tv.libelle === v.typeCommercial)?.id ?? v.idTypeVehicule,
+              dateEffet: date,
+              idDevis: idCible,
+              idDevisDetail: 0,
+            },
+          });
+          obj = Array.isArray(res?.data) ? res.data[0] : res?.data;
+          if (!obj?.IdDevis) refus = sansContexteSql(obj?.OutputMessage) || 'réponse inattendue du serveur';
+        } catch (e) {
+          refus = messageEnregistrement(e);
+        }
+        if (refus) {
+          erreur = `Véhicule ${v.immatriculation} non enregistré dans le devis d'incorporation ${numero} du ${dateFrIso(date)} : ${refus}.`;
+          break;
+        }
+        deplaces.add(v.cle);
+        groupe.push({ ...v, idDevisDetail: obj.IdDevisDetail });
+      }
+      if (groupe.length) {
+        // Véhicules enregistrés dans le devis de leur date : ce qui suit ne les ramène plus ici, un échec est signalé à reprendre
+        // dans ce devis
+        const reserves = [];
+        for (const v of groupe) {
+          const perso = garantiesPersonnalisees(v) || selonAge[v.cle];
+          if (perso) {
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              await quoteApi.appliquerGarantiesVehiculeFlotte({
+                id_devis: idCible,
+                id_devis_detail: Number(v.idDevisDetail),
+                liste_garantie: listeGarantiesVehicule(perso.garanties),
+              });
+            } catch (e) {
+              reserves.push(`garanties personnalisées du véhicule ${v.immatriculation} (${messageEnregistrement(e)})`);
+            }
+          }
+          if (v.immatDeplacee && piecesFlotteEnregistrees.some((d) => d.Vehicule === cleImmatriculation(v.immatDeplacee))) {
+            try {
+              // eslint-disable-next-line no-await-in-loop
+              await documentsAutoApi.deplacerVehicule(idDevisCourant, v.immatDeplacee, v.immatriculation, idCible);
+            } catch (e) {
+              reserves.push(`pièces du véhicule ${v.immatriculation} restées dans ce devis (${messageEnregistrement(e)})`);
+            }
+          }
+          const pieces = piecesFlotte[v.cle] || [];
+          if (pieces.length) {
+            // eslint-disable-next-line no-await-in-loop
+            const echecs = await envoyerPiecesEnAttente({ devis: idCible, vehicule: cleImmatriculation(v.immatriculation) }, pieces);
+            if (echecs.length) reserves.push(`pièces du véhicule ${v.immatriculation} non jointes (${echecs[0].erreur})`);
+          }
+        }
+        try {
+          // eslint-disable-next-line no-await-in-loop
+          await quoteApi.finalizeFlotteQuote({
+            IdDevis: idCible,
+            IdClient: Number(selectedClient?.id || 1),
+            IdAssure: Number(assureId || selectedClient?.id || 1),
+            Flotte: true,
+          });
+        } catch (e) {
+          reserves.push(`totaux non calculés, ouvrez-le et enregistrez-le (${messageEnregistrement(e)})`);
+        }
+        annonces.push(`${groupe.map((v) => v.immatriculation).join(', ')} au ${dateFrIso(date)}, devis ${numero}`);
+        if (reserves.length) warning(`Devis d'incorporation ${numero} : ${reserves.join(' ; ')}.`);
+      }
+      if (erreur) break;
+    }
+    if (deplaces.size) {
+      const cles = [...deplaces];
+      cles.forEach((cle) => oublierGarantiesVehicule(cle));
+      setPiecesFlotte((prev) => {
+        const suite = { ...prev };
+        cles.forEach((cle) => { delete suite[cle]; });
+        return suite;
+      });
+      success(`${deplaces.size > 1 ? 'Véhicules enregistrés' : 'Véhicule enregistré'} dans le devis d'incorporation de ${deplaces.size > 1 ? 'leur' : 'sa'} date : ${annonces.join(' ; ')}.`);
+    }
+    await chargerDevisAutresDates();
+    if (erreur) toastError(erreur);
+    return { ok: !erreur, deplaces, maj, retiresDuDevis };
+  };
+
   // Enregistrement d'une flotte comme URANUS : un sp_creation_devis par véhicule nouveau ou
   // modifié (le premier crée le devis), suppression des véhicules retirés, puis
   // sp_finalisation_devis qui totalise le devis. Renvoie l'id du devis, ou null en cas d'échec.
@@ -2935,6 +3137,18 @@ export const NewAutoQuotePage = () => {
         setVehiculesRetires(retires);
       }
     }
+    // Incorporation : véhicules datés autrement que ce devis, enregistrés plus bas dans le devis d'incorporation de leur date
+    const listeComplete = vehicules;
+    const aDeplacer = datesParVehicule ? vehicules.filter((v) => v.dateIncorporation && v.dateIncorporation !== dateEffet) : [];
+    if (aDeplacer.length) {
+      if (aDeplacer.length === vehicules.length) {
+        toastError(`Aucun véhicule n'est au ${dateFrIso(dateEffet)}, date d'incorporation de ce devis : gardez-y au moins un véhicule ou changez la date du devis à l'écran Contrat.`);
+        setStep(2);
+        return null;
+      }
+      const deplacer = new Set(aDeplacer.map((v) => v.cle));
+      vehicules = vehicules.filter((v) => !deplacer.has(v.cle));
+    }
     // Mises à jour avant les ajouts : une immatriculation libérée par un véhicule modifié peut être reprise
     const aEnvoyer = [...vehicules.filter((v) => v.enregistre), ...vehicules.filter((v) => !v.enregistre)].filter(vehiculeAEnvoyer);
 
@@ -2943,7 +3157,7 @@ export const NewAutoQuotePage = () => {
     // hors de l'offre : ajoutée de même. Gardées dans l'état pour qu'un
     // nouvel essai les retire encore d'un véhicule enregistré avant l'échec.
     const selonAge = {};
-    for (const v of aEnvoyer) {
+    for (const v of [...aEnvoyer, ...aDeplacer]) {
       if (garantiesPersonnalisees(v)) continue;
       if (!ageRestreintGaranties(contexteAge(v)) && sansFormuleSecurite(v.codeFormuleSecuriteRoutiere)) continue;
       let garantiesVehicule;
@@ -2959,6 +3173,17 @@ export const NewAutoQuotePage = () => {
       }
     }
     if (Object.keys(selonAge).length) setGarantiesFlotte((prev) => ({ ...prev, ...selonAge }));
+
+    if (aDeplacer.length) {
+      const deplacement = await deplacerVersAutresDates(newQuote, selectedClient, aDeplacer, selonAge, idDevis);
+      if (deplacement.retiresDuDevis) aFinaliser = true;
+      if (!deplacement.ok) {
+        // Véhicules restés à l'écran : ceux qui n'ont pas changé de devis, retirés de ce devis s'ils l'ont quitté
+        setFlotteVehicules(listeComplete.filter((v) => !deplacement.deplaces.has(v.cle)).map((v) => deplacement.maj[v.cle] || v));
+        if (aFinaliser) setFinalisationFlotteEnAttente(true);
+        return null;
+      }
+    }
 
     let enregistres = 0;
     for (const v of aEnvoyer) {
@@ -3481,6 +3706,20 @@ export const NewAutoQuotePage = () => {
               {forfaitIncorporation
                 ? "Affaire à tarif forfaitaire : aucun prorata. Les véhicules importés d'un fichier Excel gardent la prime nette du fichier, les autres la prime annuelle du barème."
                 : incorporation && `Prime du véhicule : prime annuelle du tarif × ${joursCouverts}/${joursAnneeCouverte} (${(prorataIncorporation * 100).toLocaleString('fr-FR', { maximumFractionDigits: 2 })} %).`}
+              {devisAutresDates.length > 0 && (
+                <span style={{ display: 'block', marginTop: '0.35rem' }}>
+                  Autre{devisAutresDates.length > 1 ? 's' : ''} devis d'incorporation en cours :{' '}
+                  {devisAutresDates.map((d, i) => (
+                    <React.Fragment key={d.IdDevis}>
+                      {i > 0 && ' ; '}
+                      <a href={`/user/quotes/auto?edit=${d.IdDevis}&incorporation=1`} style={{ color: '#38bdf8', fontWeight: 700 }}>
+                        {String(d.NumeroDevis || '').trim()}
+                      </a>
+                      {` au ${dateFrIso(d.DateEffet)}, ${Number(d.Objets) || 0} véhicule${Number(d.Objets) > 1 ? 's' : ''}`}
+                    </React.Fragment>
+                  ))}
+                </span>
+              )}
             </p>
           )}
           {avertissementReprise && (
@@ -4287,6 +4526,7 @@ export const NewAutoQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Modèle de véhicule"
+                maxLength={50}
                 value={modeleVehicule}
                 onChange={(e) => setModeleVehicule(e.target.value)}
               />
@@ -4360,6 +4600,7 @@ export const NewAutoQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Ex: 1234 AB 01"
+                maxLength={20}
                 value={immatriculation}
                 onChange={(e) => setImmatriculation(e.target.value.toUpperCase())}
               />
@@ -4374,6 +4615,7 @@ export const NewAutoQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Numéro carte brune physique"
+                maxLength={50}
                 value={numeroCarteBrune}
                 onChange={(e) => setNumeroCarteBrune(e.target.value)}
               />
@@ -4385,6 +4627,7 @@ export const NewAutoQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Numéro du chassis"
+                maxLength={50}
                 value={numeroChassis}
                 onChange={(e) => setNumeroChassis(e.target.value)}
               />
@@ -4396,6 +4639,7 @@ export const NewAutoQuotePage = () => {
                 type="text"
                 className="form-control"
                 placeholder="Numéro du moteur"
+                maxLength={50}
                 value={numeroMoteur}
                 onChange={(e) => setNumeroMoteur(e.target.value)}
               />
@@ -4489,6 +4733,7 @@ export const NewAutoQuotePage = () => {
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'left' }}>Offre</th>
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>Puissance</th>
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'right' }}>Valeur Vénale</th>
+                      {datesParVehicule && <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>Date d'incorporation</th>}
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>État</th>
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>Actions</th>
                     </tr>
@@ -4497,7 +4742,7 @@ export const NewAutoQuotePage = () => {
                     {/* Incorporation : la flotte déjà assurée, puis le ou les véhicules incorporés par ce devis */}
                     {flotteAssuree.length > 0 && (
                       <tr>
-                        <td colSpan={8} style={{ padding: '0.45rem 0.8rem', fontSize: '0.72rem', fontWeight: 700, color: '#e2e8f0', textTransform: 'uppercase', background: 'rgba(15, 23, 42, 0.45)' }}>
+                        <td colSpan={colonnesFlotte} style={{ padding: '0.45rem 0.8rem', fontSize: '0.72rem', fontWeight: 700, color: '#e2e8f0', textTransform: 'uppercase', background: 'rgba(15, 23, 42, 0.45)' }}>
                           Déjà assurés par la police ({flotteAssuree.length})
                         </td>
                       </tr>
@@ -4512,6 +4757,7 @@ export const NewAutoQuotePage = () => {
                         <td style={{ padding: '0.65rem 0.8rem', textAlign: 'right', fontFamily: 'var(--font-mono)', color: '#cbd5e1' }}>
                           {Number(veh.valeur_venale || 0).toLocaleString('fr-FR')} F
                         </td>
+                        {datesParVehicule && <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center', color: 'var(--text-muted)' }}>-</td>}
                         <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center' }}>
                           <StatusBadge label="Assuré" color="slate" />
                         </td>
@@ -4520,14 +4766,14 @@ export const NewAutoQuotePage = () => {
                     ))}
                     {flotteAssuree.length > 0 && (
                       <tr>
-                        <td colSpan={8} style={{ padding: '0.45rem 0.8rem', fontSize: '0.72rem', fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', background: 'rgba(15, 23, 42, 0.45)', borderTop: '1px solid var(--border-subtle)' }}>
+                        <td colSpan={colonnesFlotte} style={{ padding: '0.45rem 0.8rem', fontSize: '0.72rem', fontWeight: 700, color: '#38bdf8', textTransform: 'uppercase', background: 'rgba(15, 23, 42, 0.45)', borderTop: '1px solid var(--border-subtle)' }}>
                           Incorporé{flotteVehicules.length > 1 ? 's' : ''} par ce devis ({flotteVehicules.length})
                         </td>
                       </tr>
                     )}
                     {flotteVehicules.length === 0 && (
                       <tr>
-                        <td colSpan={8} style={{ padding: '1rem 0.8rem', textAlign: 'center', color: 'var(--text-muted)' }}>
+                        <td colSpan={colonnesFlotte} style={{ padding: '1rem 0.8rem', textAlign: 'center', color: 'var(--text-muted)' }}>
                           {enIncorporation
                             ? 'Saisissez le véhicule à incorporer ci-dessus puis « Ajouter le véhicule courant à la flotte », ou importez-le d\'un fichier Excel.'
                             : <>Aucun véhicule : saisissez un véhicule ci-dessus puis « Ajouter le véhicule courant à la flotte »,
@@ -4580,6 +4826,20 @@ export const NewAutoQuotePage = () => {
                           <td style={{ padding: '0.65rem 0.8rem', textAlign: 'right', fontFamily: 'var(--font-mono)', color: '#fff' }}>
                             {Number(veh.valeurVenale || 0).toLocaleString('fr-FR')} F
                           </td>
+                          {datesParVehicule && (
+                            <td style={{ padding: '0.4rem 0.6rem', textAlign: 'center' }}>
+                              <input
+                                type="date"
+                                className="form-control"
+                                aria-label={`Date d'incorporation du véhicule ${veh.immatriculation}`}
+                                value={veh.dateIncorporation || dateEffet}
+                                min={incorporation?.DateEffetContrat || undefined}
+                                max={effectiveDateExpiration || undefined}
+                                onChange={(e) => changerDateIncorporation(idx, e.target.value)}
+                                style={{ minWidth: 140, padding: '0.3rem 0.45rem', fontSize: '0.8rem' }}
+                              />
+                            </td>
+                          )}
                           <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center' }}>
                             <StatusBadge label={etat} color={etat === 'Enregistré' ? 'emerald' : etat === 'Modifié' ? 'amber' : 'blue'} />
                           </td>

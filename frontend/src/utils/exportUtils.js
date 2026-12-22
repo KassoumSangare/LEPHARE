@@ -3,7 +3,7 @@
  * Conforme aux exigences réglementaires du Code CIMA et de la comptabilité générale.
  */
 import { annexeFlotteApi, cashApi, conditionsParticulieresFlotteApi, conditionsParticulieresMonoApi, conditionsParticulieresMrhApi, contractApi, customerApi, dommagesApi, impressionIaApi, impressionRcApi, impressionSanteApi, impressionVoyageApi, quoteApi, transportApi } from '../api/endpoints';
-import { construireModeleAttestation, documentsCompagnie, espaceSignatureManuscrite, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, logoCompagnie, mentionCabinet, modeleAttestationVoyage, nomCabinet, parametre, ttcRetombe, villeSignature } from './parametrage';
+import { construireModeleAttestation, documentsCompagnie, espaceSignatureClient, espaceSignatureManuscrite, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, logoCompagnie, mentionCabinet, modeleAttestationVoyage, nomCabinet, parametre, ttcRetombe, villeSignature } from './parametrage';
 import { cedeaoDansPrimeNette } from './tarificationAuto';
 import { estDevisSante, imprimerDocumentSante } from './impressionsSante';
 import { ouvrirApercuImpression } from './apercuImpression';
@@ -1188,7 +1188,7 @@ const buildConditionsParticulieres = (quote, cp) => {
     </div>
 
     <div class="signatures-deux-colonnes cp-signatures">
-      <div>L'assuré</div>
+      <div>Le souscripteur${espaceSignatureClient({ nom: client.nom })}</div>
       <div>Pour la compagnie</div>
     </div>
   `;
@@ -1411,7 +1411,7 @@ const buildConditionsParticulieresMono = (quote, cp, { contrat = false } = {}) =
       </div>
 
       <div class="cpn-signatures">
-        <div class="cpn-sig-assure">L'assuré</div>
+        <div class="cpn-sig-assure">Le souscripteur${espaceSignatureClient({ nom: q.NomClient, hauteur: '18mm' })}</div>
         <div class="cpn-sig-compagnie">Pour la compagnie</div>
       </div>
       </div>
@@ -1490,7 +1490,10 @@ const CP_FLOTTE_STYLES = `
   tr.cpf-total td { border-top: 1px solid #000; font-weight: 700; font-size: 6.5pt; padding: 3px 2px; vertical-align: middle; }
   tr.cpf-total td.l { font-size: 7.5pt; white-space: nowrap; }
   tr.cpf-general td { border-top: 1.5px solid #000; }
-  .cpf-bas { display: flex; justify-content: flex-end; margin-top: 10px; break-inside: avoid; }
+  .cpf-bas { display: flex; justify-content: flex-end; margin-top: 10px; break-inside: avoid; break-after: avoid; }
+  .cpf-signatures { display: flex; justify-content: space-between; margin-top: 3mm; padding: 0 30mm 0 8mm; font-weight: 700; font-style: italic; font-size: 10pt; text-decoration: underline; break-inside: avoid; }
+  .cpf-signatures > div { width: 70mm; }
+  .cpf-signatures > div + div { text-align: right; }
   .cpf-recap { border: 1px solid #000; padding: 4px 12px 0; min-width: 72mm; }
   .cpf-recap table { border-collapse: collapse; margin-left: auto; }
   .cpf-recap td { padding: 1px 0; font-size: 9pt; font-weight: 700; white-space: nowrap; }
@@ -1704,6 +1707,10 @@ const buildConditionsParticulieresFlotte = (quote, { quittance, vehicules, perio
             .join(' ; ')}.</div>` : ''}
         </div>
       </div>
+      <div class="cpf-signatures">
+        <div>Le souscripteur${espaceSignatureClient({ nom: [q.TitreClient, q.NomClient].filter((x) => x && String(x).trim()).join(' '), hauteur: '20mm' })}</div>
+        <div>Pour la compagnie</div>
+      </div>
     </div>`;
 };
 
@@ -1754,7 +1761,7 @@ const CP_MRH_STYLES = `
   .cpm-recap b { font-size: 10.5pt; }
   .cpm-ttc { width: 61mm; margin: 1.5mm 0 0 auto; border: 1px solid #000; background: #e6e6e6; padding: 3.5mm 4mm; font-size: 11.5pt; }
   .cpm-ttc b { font-size: 12.5pt; }
-  .cpm-signatures { display: flex; justify-content: space-between; min-height: 42mm; padding: 13mm 20mm 0 8mm; font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-style: italic; font-size: 11pt; text-decoration: underline; }
+  .cpm-signatures { display: flex; justify-content: space-between; min-height: 42mm; padding: 8mm 20mm 0 8mm; font-family: Arial, Helvetica, sans-serif; font-weight: 700; font-style: italic; font-size: 11pt; text-decoration: underline; }
   .cpm-signatures div + div { margin-top: -3mm; }
 `;
 
@@ -1896,7 +1903,7 @@ const buildConditionsParticulieresMrh = (quote, { quittance, cp }, { contrat = f
         </div>
         <div class="cpm-ttc"><b>PRIME TTC :</b> ${fcfa(primeTtc)}</div>
         <div class="cpm-signatures">
-          <div>L'Assuré(e)</div>
+          <div>Le souscripteur${espaceSignatureClient({ nom: q.NomClient || client.nom })}</div>
           <div>Pour la Compagnie</div>
         </div>
       </div>
@@ -2075,7 +2082,7 @@ const buildPropositionIaGroupe = (quote, donnees) => {
       ${estCategorieGroupe(q) ? '' : tableauGarantiesIa(donnees.garanties, { capitalTexte: true })}
       ${decompteIa(q, quote)}
       <div class="ia-fait">Fait à ${echapperHtml(villeSignature())}, le ${dateTiret(estAvenantIncorporation(quote) ? q.DateEffet : q.DateEmission)}</div>
-      <div class="ia-signatures"><div>LE SOUSCRIPTEUR</div><div>POUR LA COMPAGNIE</div></div>
+      <div class="ia-signatures"><div>LE SOUSCRIPTEUR${espaceSignatureClient({ nom: q.NomClient, hauteur: '16mm' })}</div><div>POUR LA COMPAGNIE</div></div>
     </div>`;
 };
 
@@ -2135,7 +2142,7 @@ const buildConditionsParticulieresIa = (quote, donnees) => {
       ${tableauGarantiesIa(donnees.garanties)}`}
       ${decompteIa(q, quote)}
       <div class="ia-fait">Fait à ${echapperHtml(villeSignature())} le ${dateBarre(estAvenantIncorporation(quote) ? q.DateEffet : q.DateEmission)}</div>
-      <div class="ia-signatures"><div>Le Souscripteur</div><div>Pour la Compagnie</div></div>
+      <div class="ia-signatures"><div>Le Souscripteur${espaceSignatureClient({ nom: q.NomClient, hauteur: '16mm' })}</div><div>Pour la Compagnie</div></div>
     </div>`;
 };
 
@@ -3285,7 +3292,9 @@ const CP_RC_MINENE_STYLES = `
   .crm-rubrique { text-align: center; font-weight: 700; margin: 3mm 0 1mm; text-transform: uppercase; }
   .crm-exclusions { font-weight: 700; text-transform: uppercase; margin: 2mm 2mm 1mm; }
   .crm-fait { text-align: right; margin: 4mm 2mm 0; }
-  .crm-signatures { display: flex; justify-content: space-between; margin: 12mm 2mm 0; font-weight: 700; text-decoration: underline; }
+  .crm-signatures { display: flex; justify-content: space-between; margin: 8mm 2mm 0; font-weight: 700; text-decoration: underline; break-inside: avoid; }
+  .crm-signatures > span { width: 45%; }
+  .crm-signatures > span + span { text-align: right; }
   .crm-pied { margin-top: auto; padding-top: 10mm; display: flex; gap: 3mm; align-items: flex-end; }
   .crm-pied img { height: 8mm; }
   .crm-pied div { font-size: 5.5pt; line-height: 1.35; white-space: pre-line; }
@@ -3350,7 +3359,7 @@ const buildCpRcMinene = (quote, cp) => {
     <p class="crm-texte">Le présent contrat est délivré sans prime ni frais, la prime ayant été préalablement réglée au titre du contrat MINENE Santé numéro <b>${e(connexe)}</b>.</p>
     <p class="crm-texte">L’assuré reconnait avoir reçu un exemplaire des présentes conditions particulières et des conditions générales RC Chef de famille.</p>
     <div class="crm-fait">Fait à ${e(villeSignature())}, le <b>${jma(q.date_emission)}</b>.</div>
-    <div class="crm-signatures"><span>LE SOUSCRIPTEUR</span><span>LA COMPAGNIE</span></div>
+    <div class="crm-signatures"><span>LE SOUSCRIPTEUR${espaceSignatureClient({ nom: c.nom })}</span><span>LA COMPAGNIE</span></div>
     ${marque ? `<div class="crm-marque">${e(marque)}</div>` : ''}
     <div class="crm-pied"><img src="${e(logoCabinetPied())}" alt="" />${mentions ? `<div>${e(mentions)}</div>` : ''}</div>
   </div>`;
@@ -4298,8 +4307,8 @@ const PRINT_STYLES = `
   .cpn-pied-depuis { text-align: right; font-size: 6pt; color: #666; margin-top: -2px; }
   /* IA (Individuelle Accidents) : proposition / CP / facture, modèles URANUS */
   .ia { font-family: 'Arial Narrow', Arial, Helvetica, sans-serif; font-size: 10pt; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
-  .ia-logo { width: 150px; display: block; margin-bottom: 10px; }
-  .ia-titre { text-align: center; font-weight: 700; font-size: 13pt; margin: 6px 0 14px; }
+  .ia-logo { width: 150px; display: block; margin-bottom: 6px; }
+  .ia-titre { text-align: center; font-weight: 700; font-size: 13pt; margin: 4px 0 10px; }
   .ia-refs { display: flex; gap: 6px; margin-top: 8px; }
   .ia-boite { flex: 1; border: 1px solid #000; border-radius: 12px; padding-bottom: 6px; }
   .ia-boite-titre { font-weight: 700; font-size: 11pt; text-align: center; border-bottom: 0.8px solid #000; padding: 8px 0; }
@@ -4310,27 +4319,29 @@ const PRINT_STYLES = `
   .ia-proposition { margin-top: 18px; border: 1.2px solid #000; border-radius: 10px; padding: 12px 20px; }
   .ia-proposition-titre { font-weight: 700; font-size: 12pt; text-align: center; margin-bottom: 4px; }
   .ia-proposition p { font-size: 11pt; line-height: 1.4; margin: 8px 0 0; }
-  .ia-cp-titre { margin-top: 14px; border: 1px solid #000; border-radius: 8px; text-align: center; font-weight: 700; padding: 5px; }
+  .ia-cp-titre { margin-top: 10px; border: 1px solid #000; border-radius: 8px; text-align: center; font-weight: 700; padding: 5px; }
   .ia-rubrique { font-weight: 700; font-size: 9.5pt; text-align: center; border-bottom: 0.8px solid #000; padding: 6px 0; }
   .ia-separateur { border-top: 1px dashed #64748b; margin: 2px 6px; }
   table.ia-beneficiaires { width: 100%; border-collapse: collapse; }
   table.ia-beneficiaires td { font-size: 9pt; padding: 3px 6px; }
   table.ia-beneficiaires tr.entete td { font-weight: 700; border-bottom: 1px solid #000; }
   table.ia-beneficiaires td.n { text-align: right; }
-  .ia-garanties-titre { margin-top: 18px; border: 1px solid #000; border-bottom: none; border-radius: 8px 8px 0 0; text-align: center; font-weight: 700; padding: 4px; }
+  .ia-garanties-titre { margin-top: 12px; border: 1px solid #000; border-bottom: none; border-radius: 8px 8px 0 0; text-align: center; font-weight: 700; padding: 4px; }
   table.ia-garanties { width: 100%; border-collapse: collapse; border: 1px solid #000; }
   table.ia-garanties td { border: 1px solid #000; font-size: 8pt; padding: 4px 3px; text-align: center; }
   table.ia-garanties tr.entete td { font-weight: 700; }
   table.ia-garanties td.g { text-align: left; }
   table.ia-garanties td.n { text-align: right; }
-  .ia-decompte { margin-top: 26px; font-size: 10pt; }
-  .ia-decompte p { margin: 0 0 12px; line-height: 1.4; }
-  table.ia-montants { margin: 18px 0 12px 90px; width: 55%; border-collapse: collapse; }
+  .ia-decompte { margin-top: 14px; font-size: 10pt; }
+  .ia-decompte p { margin: 0 0 6px; line-height: 1.4; }
+  table.ia-montants { margin: 8px 0 6px 90px; width: 55%; border-collapse: collapse; }
   table.ia-montants td { font-size: 10pt; padding: 2px 0; }
   table.ia-montants td:first-child { font-weight: 700; }
   table.ia-montants td + td { text-align: right; }
-  .ia-fait { text-align: center; font-weight: 700; font-size: 9.5pt; margin: 24px 0 26px; }
-  .ia-signatures { display: flex; justify-content: space-between; font-weight: 700; font-size: 9.5pt; }
+  .ia-fait { text-align: center; font-weight: 700; font-size: 9.5pt; margin: 8px 0 6px; break-after: avoid; }
+  .ia-signatures { display: flex; justify-content: space-between; font-weight: 700; font-size: 9.5pt; break-inside: avoid; }
+  .ia-signatures > div { width: 45%; }
+  .ia-signatures > div + div { text-align: right; }
   .iaa-corps { margin: 12px 36px 0; }
   .iaa-bandeau { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; background: #74747b; border-radius: 3px; }
   .iaa-bandeau-titre { font-size: 11pt; font-weight: 700; color: #fff; text-transform: uppercase; }
@@ -4353,7 +4364,9 @@ const PRINT_STYLES = `
   .alerte-ecart { border: 2px solid #dc2626; background: #fef2f2; color: #7f1d1d; padding: 8px 12px; margin-bottom: 12px; font-size: 9pt; border-radius: 4px; }
   .facture-montants td { white-space: nowrap; }
   .barcode-svg { display: block; }
-  .cp-signatures { margin-top: 36px; padding: 0 20px; min-height: 90px; }
+  .cp-signatures { margin-top: 28px; padding: 0 20px; min-height: 90px; break-inside: avoid; }
+  .cp-signatures > div { width: 45%; }
+  .cp-signatures > div + div { text-align: right; }
   @media print {
     .no-print { display: none !important; }
     body { max-width: none; margin: 0; padding: 14mm 16mm; }

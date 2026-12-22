@@ -3,7 +3,7 @@
    (conditions particulières, effectif assuré, cotisation annuelle par collège, honoraires, barème en annexe), lettre d'appel de fonds et
    facture de commission ou d'honoraires. Aperçu dans l'application (apercuImpression.js).
    ========================================================================= */
-import { espaceSignatureManuscrite, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
+import { espaceSignatureClient, espaceSignatureManuscrite, imageSignatureCabinet, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 
@@ -137,7 +137,7 @@ export const imprimerConditions = (convention, exercice) => {
   <ul><li>Pour ${echapper(convention.gestionnaire)} : ${taux(exercice.taux_honoraires)} des cotisations ci-dessus sur l'ensemble des familles bénéficiant des prestations.</li>
     <li>Pour ${echapper(cabinet)} : commission de courtage de ${taux(exercice.taux_commission)} des cotisations ci-dessus sur l'ensemble des familles bénéficiant des prestations.</li></ul>
   <p style="text-align:right">Fait à ${echapper(villeSignature())}, le ${dateFr(exercice.date_signature || exercice.date_effet)}</p>
-  <div class="signatures"><div>Pour ${echapper(convention.souscripteur)}</div><div>Pour ${echapper(cabinet)}${espaceSignatureManuscrite()}</div></div>
+  <div class="signatures"><div>Pour ${echapper(convention.souscripteur)}${espaceSignatureClient()}</div><div>Pour ${echapper(cabinet)}${espaceSignatureManuscrite()}</div></div>
   ${exercice.colleges.map((c) => `<div class="saut"></div>${bareme(c)}`).join('')}`;
   imprimer(`${avenant ? `Avenant ${exercice.rang}` : 'Convention'} RAFAS ${convention.souscripteur}`, corps);
 };
@@ -333,7 +333,7 @@ export const imprimerMouvement = (convention, fonds, m) => {
   </table>
   ${m.Motif ? `<p>Motif : ${echapper(m.Motif)}</p>` : ''}
   <p>Les autres conditions de la convention restent inchangées.</p>
-  <div class="signatures"><div>Le souscripteur</div><div>Pour ${echapper(cabinet)}${espaceSignatureManuscrite()}</div></div>`;
+  <div class="signatures"><div>Le souscripteur${espaceSignatureClient({ nom: convention.souscripteur })}</div><div>Pour ${echapper(cabinet)}${espaceSignatureManuscrite()}</div></div>`;
   imprimer(`Avenant ${m.Numero}`, corps);
 };
 

@@ -1,7 +1,7 @@
 import { contractApi } from '../api/endpoints';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { estDevisDommages, numberToFrenchWords, printContratConditionsParticulieres, printContratFacture, printPieceDommages } from './exportUtils';
-import { espaceSignatureManuscrite, logoCabinetEntete, nomCabinet, villeSignature } from './parametrage';
+import { espaceSignatureClient, espaceSignatureManuscrite, logoCabinetEntete, nomCabinet, villeSignature } from './parametrage';
 
 /* =========================================================================
    AVENANT IMPRIMÉ : RETRAIT, RÉSILIATION, CHANGEMENT D'IMMATRICULATION (production/avenants.py, 2026-11-19)
@@ -105,7 +105,7 @@ const corps = (d) => {
   </table>
   ${d.PrimeTtc ? `<p class="av-lettres">Arrêté ${ristourne ? 'la ristourne' : 'la prime'} à la somme de ${e(numberToFrenchWords(Math.round(Math.abs(d.PrimeTtc))))} francs CFA.</p>` : ''}
   <p class="av-fait">Fait à ${e(villeSignature())}, le ${jma(d.DateEmission)}.</p>
-  <div class="av-signatures"><div>LE SOUSCRIPTEUR</div><div>LE COURTIER<br />${e(nomCabinet())}${espaceSignatureManuscrite({ hauteur: '24mm' })}</div><div>LA COMPAGNIE</div></div>
+  <div class="av-signatures"><div>LE SOUSCRIPTEUR${espaceSignatureClient({ nom: d.Client })}</div><div>LE COURTIER<br />${e(nomCabinet())}${espaceSignatureManuscrite({ hauteur: '24mm' })}</div><div>LA COMPAGNIE</div></div>
   <p class="av-pied">Le présent avenant fait partie intégrante de la police n° ${e(d.NumeroPolice)}.</p>
 </div>`;
 };

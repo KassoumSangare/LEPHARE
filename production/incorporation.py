@@ -15,6 +15,11 @@ jusqu'à son échéance, sans toucher au renouvellement émis (renouvellement.co
 (jours / 365 ou 366), ou, pour une affaire à tarif forfaitaire, prime annuelle entière sans prorata et prime
 nette du fichier Excel reprise telle quelle par l'écran Auto. Le mode est gardé dans lephare_incorporation et
 transmis aux moteurs NSIA par le réglage de session lephare.incorporation (fn_calcul_taux_prime_fractionnee v3).
+
+Flotte Automobile, plusieurs véhicules à des dates différentes (demande du 2026-12-22) : un devis d'incorporation par date
+d'incorporation, en cours en même temps (un avenant n'a qu'une date d'effet, dont dépendent le prorata, l'accessoire, la taxe,
+la liste de la flotte à une date et les documents). L'écran Auto range chaque véhicule dans le devis de sa date. Un véhicule ne
+figure que dans un seul devis en cours, et la confirmation refuse un véhicule devenu assuré entre-temps.
 """
 
 import logging
@@ -73,6 +78,24 @@ def _verifier_periode_devis(code_avenant, debut_contrat, expiration_stockee, eff
         raise ValueError(
             f"La date d'incorporation doit être comprise dans la période du contrat, du {debut_contrat:%d/%m/%Y} "
             f"au {expiration_stockee:%d/%m/%Y}."
+        )
+
+
+def _verifier_devis_en_cours(en_cours, effet, id_produit):
+    """Flotte Automobile : un devis d'incorporation en cours par date d'incorporation (demande du 2026-12-22 : véhicules incorporés
+    le même jour à des dates différentes). IA, MRH, Vie : un seul devis en cours, comme avant."""
+    if id_produit == ID_PRODUIT_AUTO:
+        meme_date = next((d for d in en_cours if d["DateEffet"] == effet), None)
+        if meme_date:
+            raise ErreurRenouvellement(
+                f"Un devis d'incorporation au {effet:%d/%m/%Y} est déjà en cours ({str(meme_date['NumeroDevis']).strip()}) : "
+                "ouvrez-le pour y ajouter les véhicules de cette date."
+            )
+        return
+    if en_cours:
+        raise ErreurRenouvellement(
+            f"Un devis d'incorporation est déjà en cours ({str(en_cours[0]['NumeroDevis']).strip()}) : "
+            "terminez-le ou supprimez-le d'abord."
         )
 
 
@@ -136,7 +159,8 @@ def _devis_en_cours(cursor, id_devis_base):
     return _lignes(cursor, """
         SELECT d.iddevis AS "IdDevis", d.numerodevis AS "NumeroDevis",
                d.dateeffet::date AS "DateEffet", d.dateexpiration::date AS "DateExpiration",
-               COALESCE(i.forfaitaire, FALSE) AS "Forfaitaire"
+               COALESCE(i.forfaitaire, FALSE) AS "Forfaitaire",
+               (SELECT COUNT(*) FROM stddevisdetail x WHERE x.iddevis = d.iddevis) AS "Objets"
         FROM stddevis d
         JOIN stdavenant a ON a.idavenant = d.idavenant
         LEFT JOIN lephare_incorporation i ON i.iddevis = d.iddevis
@@ -205,6 +229,45 @@ def controler_vehicule_incorpore(cursor, id_devis, matricule):
     cle = _cle_immatriculation(matricule)
     if cle and any(_cle_immatriculation(m) == cle for m in objets_de_la_periode(cursor, devis["police"], devis["debut"], devis["dateexpiration"])):
         raise ValueError(f"Le véhicule {matricule} est déjà assuré dans la flotte {devis['police']} : il ne peut pas être incorporé.")
+    # Devis d'incorporation en cours à une autre date pour la même police (un devis par date) : le véhicule n'est que dans l'un d'eux
+    autre = _devis_en_cours_avec_vehicule(cursor, devis["idoldhist"], id_devis, cle) if cle else None
+    if autre:
+        raise ValueError(
+            f"Le véhicule {matricule} figure déjà dans le devis d'incorporation {autre[0]} du {autre[1]:%d/%m/%Y} : "
+            "il ne peut pas être incorporé deux fois."
+        )
+
+
+def _devis_en_cours_avec_vehicule(cursor, id_devis_base, id_devis, cle):
+    """(numéro, date d'incorporation) de l'autre devis d'incorporation en cours de la police qui contient ce véhicule, sinon None."""
+    cursor.execute(
+        """SELECT TRIM(d.numerodevis), d.dateeffet::date, x.matricule
+           FROM stddevis d
+           JOIN stdavenant a ON a.idavenant = d.idavenant
+           JOIN stddevisdetail x ON x.iddevis = d.iddevis
+           WHERE a.codeavenant = 'INC' AND d.idoldhist = %s AND d.iddevis <> %s
+             AND NOT COALESCE(d.confirme, FALSE) AND NOT COALESCE(d.archive, FALSE)
+           ORDER BY d.iddevis""",
+        [id_devis_base, id_devis],
+    )
+    return next(((numero, effet) for numero, effet, m in cursor.fetchall() if _cle_immatriculation(m) == cle), None)
+
+
+def verifier_vehicules_incorpores(cursor, id_devis):
+    """Confirmation d'un devis d'incorporation Automobile : aucun de ses véhicules n'est entre-temps devenu assuré dans la flotte
+    (autre devis d'incorporation confirmé avant lui, plusieurs pouvant être en cours, un par date)."""
+    devis = _devis_incorporation(cursor, id_devis)
+    if not devis or devis["idproduit"] != ID_PRODUIT_AUTO or not devis["police"]:
+        return
+    assures = {_cle_immatriculation(m) for m in objets_de_la_periode(cursor, devis["police"], devis["debut"], devis["dateexpiration"])}
+    cursor.execute("SELECT matricule FROM stddevisdetail WHERE iddevis = %s ORDER BY iddevisdetail", [id_devis])
+    deja = [str(m).strip() for (m,) in cursor.fetchall() if _cle_immatriculation(m) in assures]
+    if deja:
+        raise ValueError(
+            f"{'Les véhicules' if len(deja) > 1 else 'Le véhicule'} {', '.join(deja)} "
+            f"{'sont' if len(deja) > 1 else 'est'} déjà assuré{'s' if len(deja) > 1 else ''} dans la flotte {devis['police']} : "
+            "retirez-les de ce devis d'incorporation avant de le confirmer."
+        )
 
 
 def controler_assure_incorpore(cursor, id_devis, id_assure, nom):
@@ -283,14 +346,9 @@ def incorporation(request, pk):
         with transaction.atomic(), connection.cursor() as cursor:
             base = _contrat_flottant(cursor, pk)
             forfaitaire = base["idproduit"] == ID_PRODUIT_AUTO and request.data.get("Forfaitaire") in (True, "true", "1", 1)
-            en_cours = _devis_en_cours(cursor, base["iddevis"])
-            if en_cours:
-                raise ErreurRenouvellement(
-                    f"Un devis d'incorporation est déjà en cours ({en_cours[0]['NumeroDevis']}) : "
-                    "terminez-le ou supprimez-le d'abord."
-                )
             effet = _date(request.data.get("DateEffet"))
             _verifier_periode(effet, base["dateeffet"], base["dateexpiration"])
+            _verifier_devis_en_cours(_devis_en_cours(cursor, base["iddevis"]), effet, base["idproduit"])
             cursor.execute("SELECT idavenant FROM stdavenant WHERE codeavenant = 'INC'")
             avenant = cursor.fetchone()
             if not avenant:

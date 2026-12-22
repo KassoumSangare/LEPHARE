@@ -1940,6 +1940,10 @@ export const documentsAutoApi = {
   },
   // Flotte : immatriculation d'un véhicule corrigée dans le devis, ses pièces la suivent
   renommerVehicule: async (idDevis, ancien, nouveau) => (await apiClient.post(`/auto/documents/devis/${idDevis}/vehicule/`, { Ancien: ancien, Nouveau: nouveau })).data,
+  // Incorporation : véhicule passé au devis d'incorporation de sa date (même police), ses pièces le suivent
+  deplacerVehicule: async (idDevis, ancien, nouveau, idDevisCible) => (await apiClient.post(
+    `/auto/documents/devis/${idDevis}/vehicule/`, { Ancien: ancien, Nouveau: nouveau, IdDevisCible: idDevisCible },
+  )).data,
   fichier: async (id) => (await apiClient.get(`/auto/documents/${id}/fichier/`, { responseType: 'blob', timeout: 120000 })).data,
   telecharger: async (id, nom) => enregistrerFichier(await documentsAutoApi.fichier(id), nom),
   retirer: async (id) => (await apiClient.delete(`/auto/documents/${id}/`)).data,

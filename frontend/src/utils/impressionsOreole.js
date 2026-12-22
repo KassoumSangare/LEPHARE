@@ -4,7 +4,7 @@
    Conditions particulières, convention, barème de soins, liste des adhérents, quittance et facture du package, état des cotisations.
    ========================================================================= */
 import { oreoleApi } from '../api/endpoints';
-import { espaceSignatureManuscrite, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
+import { espaceSignatureClient, espaceSignatureManuscrite, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 import { documentFactureHtml, valeurRenseignee } from './impressionsSante';
@@ -134,7 +134,7 @@ const documentCP = (d, offres, r) => documentHtml('Conditions particulières Ore
   ${offresDu(d, offres).map((o, i) => `<div class="${i === 0 ? 'saut' : ''}">${bareme(o, r, d)}</div>`).join('')}
   ${clause(r.TexteAnnexes, 'margin-top:14px')}
   <p>Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission)}</p>
-  <div class="signatures"><span>Le Souscripteur</span><span>Pour ${echapper(nomCabinet())}${espaceSignatureManuscrite()}</span></div>
+  <div class="signatures"><span>Le Souscripteur${espaceSignatureClient({ nom: d.Client })}</span><span>Pour ${echapper(nomCabinet())}${espaceSignatureManuscrite()}</span></div>
 `);
 
 const documentBareme = (d, offres, r) => documentHtml('Barème de soins Oreole Santé', `
@@ -381,7 +381,7 @@ const documentConvention = (d, offres, r) => {
   ${tablePrime}
   ${section('reglement')}
   <p style="margin-top:12px">Fait à ${echapper(villeSignature())}, le ${dateFr(d.DateEmission) || new Date().toLocaleDateString('fr-FR')}</p>
-  <div class="signatures"><span>Le Souscripteur</span><span>Pour ${echapper(nomCabinet())}${espaceSignatureManuscrite()}</span></div>
+  <div class="signatures"><span>Le Souscripteur${espaceSignatureClient({ nom: d.Client })}</span><span>Pour ${echapper(nomCabinet())}${espaceSignatureManuscrite()}</span></div>
 
   <div class="annexe"><h1>ANNEXE I : TAUX, PLAFOND ET BASE DE REMBOURSEMENT</h1>
   ${formules.map((o) => bareme(o, r, d)).join('')}

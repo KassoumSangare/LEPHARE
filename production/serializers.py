@@ -1643,11 +1643,15 @@ class EnregistrementDevisAutoSerializer(EnregistrementDevisBaseSerializer):
             gender_number="fs",
         ),
     )
+    # Numéros de moteur et de châssis, modèle : 50 caractères, taille des colonnes de stddevisdetail et stdcontratdetail
+    # (20 refusait des véhicules à incorporer, signalé le 2026-12-22) ; le message nomme le champ trop long
     NumMoteur = serializers.CharField(
-        max_length=20, required=False, default="", allow_null=True
+        max_length=50, required=False, default="", allow_null=True,
+        error_messages={"max_length": "Le numéro de moteur ne doit pas dépasser {max_length} caractères."},
     )
     NumChassis = serializers.CharField(
-        max_length=20, required=False, default="", allow_null=True
+        max_length=50, required=False, default="", allow_null=True,
+        error_messages={"max_length": "Le numéro de châssis ne doit pas dépasser {max_length} caractères."},
     )
     IdTypeVehicule = serializers.IntegerField(
         error_messages=ErrorMessage.generate_error_messages(
@@ -1667,14 +1671,18 @@ class EnregistrementDevisAutoSerializer(EnregistrementDevisBaseSerializer):
     )
     Matricule = serializers.CharField(
         max_length=20,
-        error_messages=ErrorMessage.generate_error_messages(
-            field_name="Le numéro d'immatriculation",
-            field_type="str",
-            gender_number="ms",
-        ),
+        error_messages={
+            **ErrorMessage.generate_error_messages(
+                field_name="Le numéro d'immatriculation",
+                field_type="str",
+                gender_number="ms",
+            ),
+            "max_length": "Le numéro d'immatriculation ne doit pas dépasser {max_length} caractères.",
+        },
     )
     NumPermisConduire = serializers.CharField(
-        max_length=30, required=False, default="", allow_null=True
+        max_length=30, required=False, default="", allow_null=True,
+        error_messages={"max_length": "Le numéro de permis ne doit pas dépasser {max_length} caractères."},
     )
     IdGenreVehicule = serializers.IntegerField(
         error_messages=ErrorMessage.generate_error_messages(
@@ -1685,10 +1693,12 @@ class EnregistrementDevisAutoSerializer(EnregistrementDevisBaseSerializer):
         ),
     )
     NumCarteBrunePhysique = serializers.CharField(
-        max_length=50, required=False, default="", allow_null=True
+        max_length=50, required=False, default="", allow_null=True,
+        error_messages={"max_length": "Le numéro de carte brune ne doit pas dépasser {max_length} caractères."},
     )
     ModeleVehicule = serializers.CharField(
-        max_length=20, required=False, default="", allow_null=True
+        max_length=50, required=False, default="", allow_null=True,
+        error_messages={"max_length": "Le modèle du véhicule ne doit pas dépasser {max_length} caractères."},
     )
     IdDevis = serializers.IntegerField(
         default=0,

@@ -8,7 +8,7 @@
    adhérents, affiliés) et, pour un contrat, ayants droit de l'IA MINENE rattachée à la police.
    ========================================================================= */
 import { courrierRenouvellementApi, impressionSanteApi } from '../api/endpoints';
-import { espaceSignatureManuscrite, formuleSante, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
+import { espaceSignatureClient, espaceSignatureManuscrite, formuleSante, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 import { assuresDocument, assuresFamilles } from './assuresDocument';
@@ -125,7 +125,9 @@ const STYLES = `
   p { margin: 6px 0; text-align: justify; line-height: 1.35; }
   p.mention-avenants { font-size: 8.5pt; font-style: italic; margin: 5px 0 8px; }
   .ajustement td { border: 1px solid #555; padding: 3px 8px; font-weight: 700; font-size: 9pt; }
-  .signatures { display: flex; justify-content: space-between; margin-top: 46px; font-weight: 700; text-decoration: underline; }
+  .signatures { display: flex; justify-content: space-between; margin-top: 30px; font-weight: 700; text-decoration: underline; break-inside: avoid; }
+  .signatures > div { width: 45%; }
+  .signatures > div + div { text-align: right; }
   .bareme td { border: 1px solid #777; padding: 5px 8px; vertical-align: top; font-weight: 700; font-size: 9pt; }
   .bareme td:first-child { width: 50%; }
   .bareme .section td { background: #1e3a5f; color: #fff; text-align: center; font-size: 10pt; }
@@ -285,7 +287,7 @@ const pagesCp = (d) => {
     - L’assuré ne sera pas à jour du paiement de ses primes. Il ne pourra dans ce cas prétendre au remboursement des frais engagés qu’après paiement intégrale de la prime.</p>
     <p>Les demandes de remboursement doivent être adressées à OREOLE ASSUANCES dans un délai maximum de trois (3) mois après le dépôt des pièces justificatives. Ou alors directement sur la plateforme de ${texte(d.detail.gestionnairesante || 'VITALIS SANTÉ')} pour remboursement dans un délai de 72H.</p>
     <p>Les frais médicaux exposés par l'Assuré hors les centres conventionnés seront remboursés à hauteur du taux de couverture de l'assuré et dans la limite des plafonds définis dans la présente police et ce sur présentation des justificatifs acquittés (note d'honoraires, factures acquittées normalisées, tickets de caisse, etc.) dans un délai maximum de trois (3) jours (72 h) ouvrés après le dépôt des pièces justificatives.</p>
-    <div class="signatures"><div>LE SOUSCRIPTEUR</div><div>LA COMPAGNIE</div></div>`;
+    <div class="signatures"><div>LE SOUSCRIPTEUR${espaceSignatureClient({ nom: q.NomClient })}</div><div>LA COMPAGNIE</div></div>`;
   return [page(page1), page(page2), page(page3)];
 };
 

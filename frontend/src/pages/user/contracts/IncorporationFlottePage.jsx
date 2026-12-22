@@ -47,7 +47,7 @@ export const IncorporationFlottePage = () => {
   const restant = joursInclusifs(dateEffet, contrat?.DateExpiration);
   const annee = joursAnneeDepuis(dateEffet);
   const prorata = Math.min(1, restant / annee);
-  const enCours = donnees?.DevisEnCours?.[0];
+  const devisEnCours = donnees?.DevisEnCours || [];
   // Individuelle Accidents : une personne s'ajoute, sa prime est le tarif de l'offre (ni prorata à choisir ni fichier forfaitaire)
   // Vie AFA : une personne s'ajoute, sa prime est saisie ou importée telle quelle, sans prorata
   const afa = contrat?.Module === 'afa';
@@ -57,6 +57,10 @@ export const IncorporationFlottePage = () => {
   const Icone = mrh ? Home : ia ? UserPlus : Car;
   const ecran = ia || mrh ? contrat.Module : 'auto';
   const objet = mrh ? 'la maison' : ia ? 'la personne' : 'le véhicule';
+  // Flotte Automobile (demande du 2026-12-22) : un devis d'incorporation par date, plusieurs en cours ; IA, MRH, Vie : un seul
+  const flotteAuto = ecran === 'auto';
+  const enCours = flotteAuto ? null : devisEnCours[0];
+  const memeDate = flotteAuto ? devisEnCours.find((d) => d.DateEffet === dateEffet) : null;
 
   const creer = async () => {
     if (!dateEffet) {
@@ -118,6 +122,20 @@ export const IncorporationFlottePage = () => {
             </div>
           ) : (
             <>
+              {flotteAuto && devisEnCours.length > 0 && (
+                <div style={{ padding: '0.9rem', border: '1px solid rgba(245, 158, 11, 0.45)', borderRadius: 8, background: 'rgba(245, 158, 11, 0.08)', marginTop: '1rem' }}>
+                  <strong>Devis d’incorporation en cours</strong>
+                  <ul style={{ margin: '0.5rem 0 0', paddingLeft: '1.1rem', display: 'grid', gap: '0.4rem' }}>
+                    {devisEnCours.map((d) => (
+                      <li key={d.IdDevis}>
+                        <strong>{String(d.NumeroDevis || '').trim()}</strong> au {dateFr(d.DateEffet)}, {Number(d.Objets) || 0} véhicule{Number(d.Objets) > 1 ? 's' : ''}
+                        {d.Forfaitaire ? ', affaire forfaitaire' : ''}
+                        {' '}<Link to={`/user/quotes/auto?edit=${d.IdDevis}&incorporation=1`}>Ouvrir</Link>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: '0.8rem', margin: '1rem 0' }}>
                 <label style={champDate}>
                   <span style={{ fontWeight: 700 }}>Date d’émission</span>
@@ -178,11 +196,18 @@ export const IncorporationFlottePage = () => {
               <div style={{ fontSize: '0.85rem', color: 'var(--text-muted)', marginBottom: '1rem' }}>
                 Durée couverte : {restant} jour{restant > 1 ? 's' : ''}. Échéance maintenue au {dateFr(contrat.DateExpiration)}.
               </div>
-              <button type="button" className="btn btn-primary" disabled={envoi || !dateEffet || dateEffet < contrat.DateEffet || dateEffet > contrat.DateExpiration}
-                onClick={creer} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
-                {envoi ? <Loader2 size={15} className="spin" /> : <Icone size={15} />}
-                {envoi ? 'Création du devis…' : `Continuer et ajouter ${objet}`}
-              </button>
+              {memeDate ? (
+                <Link className="btn btn-primary" to={`/user/quotes/auto?edit=${memeDate.IdDevis}&incorporation=1`}
+                  style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                  <Icone size={15} /> Ouvrir le devis {String(memeDate.NumeroDevis || '').trim()} du {dateFr(memeDate.DateEffet)}
+                </Link>
+              ) : (
+                <button type="button" className="btn btn-primary" disabled={envoi || !dateEffet || dateEffet < contrat.DateEffet || dateEffet > contrat.DateExpiration}
+                  onClick={creer} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>
+                  {envoi ? <Loader2 size={15} className="spin" /> : <Icone size={15} />}
+                  {envoi ? 'Création du devis…' : `Continuer et ajouter ${objet}`}
+                </button>
+              )}
             </>
           )}
         </section>

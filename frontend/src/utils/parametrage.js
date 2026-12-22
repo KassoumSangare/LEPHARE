@@ -190,6 +190,20 @@ export const imageSignatureCabinet = ({ hauteur = '28mm', position = 'centre' } 
  * hauteur que l'image qu'il remplace.
  */
 export const espaceSignatureManuscrite = ({ hauteur = '28mm' } = {}) => `<div class="signature-manuscrite" style="height:${hauteur};"></div>`;
+/**
+ * Signature du client sous le libellé « Le souscripteur » des conditions particulières (demande du 2026-12-22 : « le
+ * client doit signer sur la CP ») : son nom, « Lu et approuvé » et l'espace laissé à sa signature. Bloc inline-block :
+ * le soulignement et l'italique du libellé ne le gagnent pas ; styles en ligne remis à zéro, les règles « .signatures div »
+ * des documents ne s'y appliquent pas.
+ */
+export const espaceSignatureClient = ({ nom = '', hauteur = '22mm' } = {}) => {
+  const texte = String(nom ?? '').trim().replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+  const neutre = 'margin:0;padding:0;min-height:0;width:auto;border:0;text-decoration:none;';
+  return `<div class="signature-client" style="${neutre}display:inline-block;width:100%;margin-top:1mm;font-size:8.5pt;`
+    + 'font-weight:400;font-style:normal;text-transform:none;letter-spacing:0;line-height:1.3;">'
+    + `${texte ? `<div style="${neutre}font-weight:700;">${texte}</div>` : ''}<div style="${neutre}font-style:italic;">Lu et approuvé</div>`
+    + `<div style="${neutre}height:${hauteur};"></div></div>`;
+};
 
 // ------------------------------------------------------------------ compagnies
 // Logos livrés avec l'application : seulement si la compagnie n'a aucun réglage de documents

@@ -591,7 +591,8 @@ export const PARTIES_GUIDE = [
           'Sur la fiche : « Incorporer un véhicule », « Incorporer une maison », « Incorporer une personne ».',
           'En Santé : « Incorporer ou retirer un membre ».',
           'Indiquez la date d\'incorporation ; l\'échéance de la police ne change pas.',
-          'Complétez le devis d\'incorporation, puis confirmez-le.',
+          'Flotte : plusieurs véhicules à des dates différentes ? Changez la date de chacun dans la liste ; à l\'enregistrement, chaque date a son devis d\'incorporation.',
+          'Complétez le devis d\'incorporation, puis confirmez-le (un devis par date).',
         ],
       },
       {

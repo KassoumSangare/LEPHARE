@@ -27,6 +27,7 @@ from .incorporation import (
     mode_incorporation,
     tarification_incorporation,
     verifier_incorporation_non_vide,
+    verifier_vehicules_incorpores,
 )
 from .models import (
     AssureIaInfo,
@@ -283,6 +284,8 @@ def save_contract(input_data):
                 contrat_renouvele_ailleurs = preparer_confirmation(cursor, IdDevis)
                 verifier_categorie_police(cursor, IdDevis)
                 verifier_incorporation_non_vide(cursor, IdDevis)
+                # Flotte Automobile : plusieurs devis d'incorporation en cours (un par date), véhicule assuré entre-temps refusé
+                verifier_vehicules_incorpores(cursor, IdDevis)
                 verifier_ia_tarifee(cursor, IdDevis)
                 # Automobile : BNS + réduction commerciale, 40 % au plus
                 from .plafond_reductions import verifier_confirmation

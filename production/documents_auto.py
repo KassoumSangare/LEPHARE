@@ -295,6 +295,15 @@ def retirer_document(request, pk):
     return Response(status=status.HTTP_204_NO_CONTENT)
 
 
+def _meme_police(iddevis, iddevis_cible):
+    """Deux devis d'incorporation de la même police (même contrat de base), plusieurs pouvant être en cours, un par date."""
+    with connection.cursor() as cur:
+        cur.execute("""SELECT a.idoldhist IS NOT NULL AND a.idoldhist = b.idoldhist
+                       FROM stddevis a, stddevis b WHERE a.iddevis = %s AND b.iddevis = %s""", [iddevis, iddevis_cible])
+        ligne = cur.fetchone()
+    return bool(ligne and ligne[0])
+
+
 @api_view(["POST"])
 @authentication_classes(AUTHENTIFICATION)
 @permission_classes([permissions.IsAuthenticated])
@@ -302,7 +311,9 @@ def retirer_document(request, pk):
 def renommer_vehicule(request, iddevis):
     """POST /api/auto/documents/devis/<iddevis>/vehicule/ {"Ancien", "Nouveau"} : immatriculation d'un véhicule de flotte corrigée
     dans le devis (avant sa confirmation) ; ses pièces la suivent. Nouveau : véhicule enregistré dans le devis. Sans le droit de
-    modifier les devis, seules les pièces envoyées par l'utilisateur lui-même sont déplacées. Rend le nombre de pièces déplacées."""
+    modifier les devis, seules les pièces envoyées par l'utilisateur lui-même sont déplacées. Rend le nombre de pièces déplacées.
+    IdDevisCible (demande du 2026-12-22) : véhicule passé au devis d'incorporation de sa date, de la même police ; ses pièces y
+    passent avec lui."""
     devis = _devis(iddevis)
     ancien, nouveau = cle_vehicule(request.data.get("Ancien")), cle_vehicule(request.data.get("Nouveau"))
     if devis["idproduit"] != ID_PRODUIT_AUTO or not devis["flotte"] or not ancien or not nouveau:
@@ -310,13 +321,26 @@ def renommer_vehicule(request, iddevis):
     if devis["confirme"] or devis["contrat"]:
         return Response({"detail": "Contrat émis : les pièces gardent l'immatriculation du contrat."}, status=status.HTTP_400_BAD_REQUEST)
     try:
-        if nouveau not in {v["Vehicule"] for v in _vehicules(devis["iddevis"])}:
+        cible = devis
+        if request.data.get("IdDevisCible") not in (None, ""):
+            try:
+                cible = _devis(int(request.data.get("IdDevisCible")))
+            except (TypeError, ValueError):
+                return Response({"detail": "Devis de destination invalide."}, status=status.HTTP_400_BAD_REQUEST)
+            if cible["idproduit"] != ID_PRODUIT_AUTO or not cible["flotte"] or cible["confirme"] or cible["contrat"] \
+                    or not _meme_police(devis["iddevis"], cible["iddevis"]):
+                return Response({"detail": "Les pièces ne passent qu'à un devis d'incorporation en cours de la même police."},
+                                status=status.HTTP_400_BAD_REQUEST)
+        if nouveau not in {v["Vehicule"] for v in _vehicules(cible["iddevis"])}:
             return Response({"detail": "Ce véhicule n'est pas dans la flotte de ce devis."}, status=status.HTTP_400_BAD_REQUEST)
         documents = DocumentAuto.objects.filter(iddevis=devis["iddevis"], matricule=ancien)
         if not a_le_droit(request.user, "devis.update"):
             documents = documents.filter(idoperateur=request.user.id)
         with transaction.atomic():
-            deplaces = documents.update(matricule=nouveau) if ancien != nouveau else 0
+            if cible["iddevis"] != devis["iddevis"]:
+                deplaces = documents.update(iddevis=cible["iddevis"], matricule=nouveau)
+            else:
+                deplaces = documents.update(matricule=nouveau) if ancien != nouveau else 0
     except DatabaseError:
         return _indisponible()
-    return Response({"IdDevis": devis["iddevis"], "Vehicule": nouveau, "Deplaces": deplaces})
+    return Response({"IdDevis": cible["iddevis"], "Vehicule": nouveau, "Deplaces": deplaces})

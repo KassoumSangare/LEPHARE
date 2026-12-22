@@ -168,3 +168,78 @@ class PeriodeRenouveleeTests(SimpleTestCase):
         with mock.patch.object(r, "avenants_par_periode", return_value=False):
             r.objets_de_la_periode(curseur, "P1", date(2026, 1, 1), date(2026, 12, 31))
         self.assertIn("fn_liste_objets_assures(%s)", curseur.execute.call_args.args[0])
+
+
+class IncorporationParDateTests(SimpleTestCase):
+    """Flotte Automobile, véhicules incorporés le même jour à des dates différentes (demande du 2026-12-22) : un devis
+    d'incorporation par date, un véhicule dans un seul devis en cours, refusé à la confirmation s'il est devenu assuré."""
+
+    DEVIS = {"iddevis": 7, "idoldhist": 3, "idproduit": 1, "police": "P1", "debut": date(2026, 1, 1),
+             "dateexpiration": date(2026, 12, 31), "dateeffet": date(2026, 12, 10), "forfaitaire": False, "idcontrat": 9}
+
+    def en_cours(self, *dates):
+        return [{"IdDevis": i + 20, "NumeroDevis": f"D{i} ", "DateEffet": jour} for i, jour in enumerate(dates)]
+
+    def test_flotte_un_devis_par_date(self):
+        from .incorporation import ID_PRODUIT_AUTO, _verifier_devis_en_cours
+
+        _verifier_devis_en_cours(self.en_cours(date(2026, 12, 1)), date(2026, 12, 10), ID_PRODUIT_AUTO)
+        _verifier_devis_en_cours([], date(2026, 12, 10), ID_PRODUIT_AUTO)
+        with self.assertRaisesRegex(ErreurRenouvellement, r"au 10/12/2026 est déjà en cours \(D1\)"):
+            _verifier_devis_en_cours(self.en_cours(date(2026, 12, 1), date(2026, 12, 10)), date(2026, 12, 10), ID_PRODUIT_AUTO)
+
+    def test_autres_branches_un_seul_devis_en_cours(self):
+        from .incorporation import ID_PRODUIT_IA, ID_PRODUIT_MRH, _verifier_devis_en_cours
+
+        _verifier_devis_en_cours([], date(2026, 12, 10), ID_PRODUIT_IA)
+        for produit in (ID_PRODUIT_IA, ID_PRODUIT_MRH):
+            with self.assertRaisesRegex(ErreurRenouvellement, r"déjà en cours \(D0\)"):
+                _verifier_devis_en_cours(self.en_cours(date(2026, 12, 1)), date(2026, 12, 10), produit)
+
+    def test_vehicule_deja_dans_un_autre_devis_en_cours(self):
+        from . import incorporation as inc
+
+        curseur = mock.Mock()
+        curseur.fetchall.return_value = [("D5", date(2026, 12, 1), "AA 249 KS 01")]
+        with mock.patch.object(inc, "_devis_incorporation", return_value=self.DEVIS), \
+                mock.patch.object(inc, "objets_de_la_periode", return_value=["1234AB01"]):
+            with self.assertRaisesRegex(ValueError, "figure déjà dans le devis d'incorporation D5 du 01/12/2026"):
+                inc.controler_vehicule_incorpore(curseur, 7, "AA249KS01")
+            inc.controler_vehicule_incorpore(curseur, 7, "BB100KS01")
+        requete, parametres = curseur.execute.call_args.args
+        self.assertIn("d.iddevis <> %s", requete)
+        self.assertEqual(parametres, [3, 7])
+
+    def test_confirmation_refuse_un_vehicule_devenu_assure(self):
+        from . import incorporation as inc
+
+        curseur = mock.Mock()
+        curseur.fetchall.return_value = [("AA249KS01 ",), ("BB100KS01",)]
+        with mock.patch.object(inc, "_devis_incorporation", return_value=self.DEVIS), \
+                mock.patch.object(inc, "objets_de_la_periode", return_value=["AA 249 KS-01"]):
+            with self.assertRaisesRegex(ValueError, "Le véhicule AA249KS01 est déjà assuré dans la flotte P1"):
+                inc.verifier_vehicules_incorpores(curseur, 7)
+        with mock.patch.object(inc, "_devis_incorporation", return_value=self.DEVIS), \
+                mock.patch.object(inc, "objets_de_la_periode", return_value=["1234AB01"]):
+            inc.verifier_vehicules_incorpores(curseur, 7)
+        with mock.patch.object(inc, "_devis_incorporation", return_value={**self.DEVIS, "idproduit": inc.ID_PRODUIT_IA}), \
+                mock.patch.object(inc, "objets_de_la_periode") as objets:
+            inc.verifier_vehicules_incorpores(curseur, 7)
+        objets.assert_not_called()
+
+
+class LongueurChampsVehiculeTests(SimpleTestCase):
+    """Numéros de moteur et de châssis, modèle : 50 caractères comme en base (20 refusait des véhicules, 2026-12-22)."""
+
+    def test_cinquante_caracteres_admis_au_dela_message_du_champ(self):
+        from rest_framework.exceptions import ValidationError
+
+        from .serializers import EnregistrementDevisAutoSerializer
+
+        champs = EnregistrementDevisAutoSerializer().fields
+        for nom, libelle in (("NumChassis", "numéro de châssis"), ("NumMoteur", "numéro de moteur"), ("ModeleVehicule", "modèle")):
+            self.assertEqual(champs[nom].run_validation("X" * 50), "X" * 50)
+            with self.assertRaises(ValidationError) as refus:
+                champs[nom].run_validation("X" * 51)
+            self.assertIn(f"{libelle}", str(refus.exception.detail[0]))
+            self.assertIn("50 caractères", str(refus.exception.detail[0]))
