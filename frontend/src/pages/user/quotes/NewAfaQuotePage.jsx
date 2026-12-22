@@ -10,6 +10,7 @@ import {
 import { afaApi, contractApi, quoteApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { Champ, FichePersonne, RechercheClient, personneDepuisClient } from '../../../components/common/RechercheClient';
+import RoleContrat from '../../../components/common/RoleContrat';
 import { EtapesDevis, ResumeDevis } from '../../../components/common/ParcoursDevis';
 import { BoutonBrouillon, useBrouillon } from '../../../utils/brouillons';
 import { AmountInput } from '../../../components/common/AmountInput';
@@ -668,12 +669,12 @@ export const NewAfaQuotePage = () => {
                 </Champ>
                 <div style={{ gridColumn: '1 / -1' }}>
                   {enIncorporation ? (
-                    <Champ label="Souscripteur de la police" aide="Repris de la police, non modifiable.">
+                    <Champ label={<>Souscripteur de la police<RoleContrat role="souscripteur" /></>} aide="Repris de la police, non modifiable.">
                       {souscripteur ? <FichePersonne personne={souscripteur} /> : <div className="form-control" aria-readonly="true">-</div>}
                     </Champ>
                   ) : (
                     <>
-                      <RechercheClient label={cotisation ? 'Souscripteur, employeur' : 'Souscripteur, client'} personne={souscripteur} onChoisir={choisirSouscripteur}
+                      <RechercheClient label={<>{cotisation ? 'Souscripteur, employeur' : 'Souscripteur, client'}<RoleContrat role="souscripteur" /></>} personne={souscripteur} onChoisir={choisirSouscripteur}
                         onNouveau={() => setNouveauClient(true)} />
                       {souscripteur && <div style={{ marginTop: '0.75rem' }}><FichePersonne personne={souscripteur} /></div>}
                     </>
@@ -761,7 +762,7 @@ export const NewAfaQuotePage = () => {
 
           {etape === 2 && !cotisation && (
             <section className="glass-panel" style={carte}>
-              <h2 style={titreCarte}><Users size={18} color={COULEUR} /> Assurés · {lignesSaisies.length}</h2>
+              <h2 style={titreCarte}><Users size={18} color={COULEUR} /> Assurés · {lignesSaisies.length}<RoleContrat role="assures" /></h2>
               {!lectureSeule && (
                 <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.6rem', marginBottom: '1rem' }}>
                   <button type="button" className="btn btn-secondary" onClick={() => setAssures((l) => [...l, ligneVide(enIncorporation ? { Acte: 'Incorporation' } : {})])} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.4rem' }}>

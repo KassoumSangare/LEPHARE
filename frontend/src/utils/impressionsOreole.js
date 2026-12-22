@@ -8,6 +8,7 @@ import { espaceSignatureManuscrite, logoCabinetEntete, logoCabinetPied, nomCabin
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
 import { documentFactureHtml, valeurRenseignee } from './impressionsSante';
+import { assuresFamilles } from './assuresDocument';
 import { champsCourrier, courrierHtml } from './courrierRenouvellement';
 
 const echapper = (x) => String(x ?? '').replace(/[&<>"]/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
@@ -213,7 +214,12 @@ const documentFacture = (d, offres, r) => {
   const adherents = familles ? familles.length : d.Adherents.length;
   const personnes = familles ? familles.reduce((s, x) => s + x.personnes, 0) : d.Adherents.reduce((s, a) => s + (Number(a.Personnes) || 1), 0);
   const souscripteur = coordonnees(f.Souscripteur) || `<b>${echapper(d.Client)}</b>`;
-  const assure = coordonnees(f.Assure) || souscripteur;
+  // Assuré de l'en-tête, sinon les familles facturées quand elles ne sont pas celle du souscripteur (contrat de groupe)
+  const couverts = f.Assure ? null : assuresFamilles(familles
+    ? familles.map((x) => ({ nom: x.nom, personnes: x.personnes }))
+    : d.Adherents.map((a) => ({ nom: `${a.Nom} ${a.Prenoms || ''}`.trim(), personnes: Number(a.Personnes) || 1 })), d.Client || f.Souscripteur?.Nom);
+  const assure = coordonnees(f.Assure)
+    || (couverts ? [`<b>${echapper(couverts.nom)}</b>`, couverts.detail && echapper(couverts.detail)].filter(Boolean).join('<br/>') : souscripteur);
   const numero = f.Numero || sante.NumeroPolice || d.NumeroDevis;
   const police = (produit) => (!produit ? 'Non souscrite' : echapper(produit.NumeroPolice || 'À émettre'));
   const effectif = `${adherents} adhérent${adherents > 1 ? 's' : ''}, ${personnes} assuré${personnes > 1 ? 's' : ''}`;
@@ -231,7 +237,7 @@ const documentFacture = (d, offres, r) => {
     <table class="fm-table">
       <colgroup><col style="width:20%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/></colgroup>
       <tr><td class="cie" colspan="6">Gestionnaire Santé : <b>${echapper(r?.Gestionnaire || sante.Compagnie)}</b>${ia ? ` &nbsp;·&nbsp; IA : <b>${echapper(ia.Compagnie)}</b>` : ''}${afa ? ` &nbsp;·&nbsp; AFA : <b>${echapper(afa.Compagnie)}</b>` : ''} &nbsp;·&nbsp; Intermédiaire : <b>${echapper(nomCabinet())}</b></td></tr>
-      <tr><th colspan="3">SOUSCRIPTEUR</th><th colspan="3">ASSURÉ PRINCIPAL</th></tr>
+      <tr><th colspan="3">SOUSCRIPTEUR</th><th colspan="3">${couverts?.groupe ? 'ASSURÉS' : 'ASSURÉ PRINCIPAL'}</th></tr>
       <tr><td class="pers" colspan="3">${souscripteur}</td><td class="pers" colspan="3">${assure}</td></tr>
       <tr><th>${contrat ? 'Police Santé' : 'Devis Santé'}</th><th>Police IA</th><th>Police AFA</th><th>Effet</th><th>Échéance</th><th>Effectif</th></tr>
       <tr><td class="v">${echapper(sante.NumeroPolice || d.NumeroDevis)}</td><td class="v">${police(ia)}</td><td class="v">${police(afa)}</td>

@@ -383,9 +383,9 @@ export const PARTIES_GUIDE = [
         ecran: 'Devis Santé',
         lien: '/user/quotes/sante',
         etapes: [
-          '« Contrat » : souscripteur, offre commerciale et dates.',
+          '« Contrat » : type de contrat, compagnie, offre commerciale et dates.',
           '« Couvertures souscrites » : formules et collèges.',
-          '« Affiliation & primes » : adhérents et affiliés, saisis ou importés en Excel.',
+          '« Souscripteur, assurés & primes » : le souscripteur signe et paie ; les assurés sont les adhérents et affiliés, saisis ou importés en Excel.',
           'Contrôlez les primes par famille, puis « Enregistrer le devis ».',
         ],
       },

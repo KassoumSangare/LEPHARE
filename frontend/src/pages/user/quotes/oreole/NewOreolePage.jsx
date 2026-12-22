@@ -7,6 +7,7 @@ import {
 import { apporteurApi, oreoleApi } from '../../../../api/endpoints';
 import { useToast } from '../../../../context/ToastContext';
 import { Champ, FichePersonne, RechercheClient, personneDepuisClient } from '../../../../components/common/RechercheClient';
+import RoleContrat from '../../../../components/common/RoleContrat';
 import { EtapesDevis, ResumeDevis } from '../../../../components/common/ParcoursDevis';
 import { BoutonBrouillon, useBrouillon } from '../../../../utils/brouillons';
 import { AmountInput } from '../../../../components/common/AmountInput';
@@ -696,7 +697,7 @@ export default function NewOreolePage() {
         <div style={{ flex: '999 1 620px', minWidth: 0, display: 'flex', flexDirection: 'column', gap: '1.1rem' }}>
           {etape === 1 && (
             <section className="glass-panel" style={carte}>
-              <h2 style={titreCarte}>{particulier ? <User size={18} color={COULEUR} /> : <Building2 size={18} color={COULEUR} />} {incorporation ? 'La police et la date' : 'Qui souscrit ?'}</h2>
+              <h2 style={titreCarte}>{particulier ? <User size={18} color={COULEUR} /> : <Building2 size={18} color={COULEUR} />} {incorporation ? 'La police et la date' : <>Qui souscrit ?<RoleContrat role="souscripteur" /></>}</h2>
               {cibleModifiable && <div style={{ marginBottom: '1rem' }}>{choixCible()}</div>}
               <div style={grille}>
                 <div style={{ gridColumn: '1 / -1' }}>
@@ -704,7 +705,8 @@ export default function NewOreolePage() {
                     <Champ label="Souscripteur"><div className="form-control" aria-readonly="true">{souscripteur?.Nom}</div></Champ>
                   ) : (
                     <>
-                      <RechercheClient label={particulier ? 'Assuré principal (client)' : 'Entreprise (client)'} personne={souscripteur} onChoisir={setSouscripteur} onNouveau={() => setNouveauClient(true)} />
+                      {/* Une famille : le souscripteur en est l'assuré principal ; un groupe : l'entreprise, qui n'est pas assurée */}
+                      <RechercheClient label={particulier ? 'Souscripteur, assuré principal' : 'Souscripteur, entreprise'} personne={souscripteur} onChoisir={setSouscripteur} onNouveau={() => setNouveauClient(true)} />
                       {souscripteur?.Telephone !== undefined && <div style={{ marginTop: '0.7rem' }}><FichePersonne personne={souscripteur} /></div>}
                     </>
                   )}
@@ -760,7 +762,7 @@ export default function NewOreolePage() {
 
           {etape === 3 && particulier && !incorporation && (
             <section className="glass-panel" style={carte}>
-              <h2 style={titreCarte}><Users size={18} color={COULEUR} /> La famille</h2>
+              <h2 style={titreCarte}><Users size={18} color={COULEUR} /> La famille<RoleContrat role="assures" /></h2>
               <div style={grille}>
                 {lignes[0] && (
                   <>
@@ -817,7 +819,7 @@ export default function NewOreolePage() {
           {etape === 3 && (!particulier || incorporation) && (
             <section className="glass-panel" style={carte}>
               <div style={{ display: 'flex', justifyContent: 'space-between', gap: '0.75rem', flexWrap: 'wrap', marginBottom: '0.9rem' }}>
-                <h2 style={{ ...titreCarte, margin: 0 }}><Users size={18} color={COULEUR} /> {incorporation ? 'Personnes à incorporer' : 'Les adhérents'} · {lignesServeur.length}</h2>
+                <h2 style={{ ...titreCarte, margin: 0 }}><Users size={18} color={COULEUR} /> {incorporation ? 'Personnes à incorporer' : 'Les adhérents'} · {lignesServeur.length}<RoleContrat role="assures" /></h2>
                 {!lectureSeule && (
                   <div style={{ display: 'flex', flexWrap: 'wrap', gap: '0.45rem' }}>
                     <button type="button" className="btn btn-secondary" onClick={ajouterLigne} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.35rem', fontSize: '0.82rem' }}><Plus size={14} /> {incorporation ? 'Nouvel adhérent' : 'Ajouter'}</button>

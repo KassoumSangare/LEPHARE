@@ -86,7 +86,8 @@ export const FusionClientsPage = () => {
     const ok = await confirmer({
       ton: 'danger',
       titre: 'Fusionner les deux fiches ?',
-      message: `La fiche n° ${apercu.Fusionner.IdClient} (${apercu.Fusionner.Nom}) sera archivée ; tout ce qu'elle porte passe sur la fiche n° ${apercu.Garder.IdClient}.`,
+      message: [`La fiche n° ${apercu.Fusionner.IdClient} (${apercu.Fusionner.Nom}) sera archivée ; tout ce qu'elle porte passe sur la fiche n° ${apercu.Garder.IdClient}.`,
+        ...(apercu.Avertissements || [])].join(' '),
       confirmer: 'Fusionner',
       annuler: 'Revenir',
     });
@@ -187,6 +188,11 @@ export const FusionClientsPage = () => {
                 <Fiche titre="Fiche fusionnée puis archivée" fiche={apercu.Fusionner} />
               </div>
               {apercu.Completes.length > 0 && <p className="corr-muet">Reprises sur la fiche gardée : {apercu.Completes.join(', ')}.</p>}
+              {apercu.Avertissements?.length > 0 && (
+                <ul className="fusion-avertissements" role="note">
+                  {apercu.Avertissements.map((a) => <li key={a}><AlertTriangle size={13} aria-hidden="true" /> {a}</li>)}
+                </ul>
+              )}
               {apercu.Refus.length > 0 ? (
                 <ul className="guichet-erreurs" role="alert">{apercu.Refus.map((r) => <li key={r}>{r}</li>)}</ul>
               ) : (

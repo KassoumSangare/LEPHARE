@@ -8,7 +8,15 @@ que le dédoublonnage du fichier clients (commande nettoyer_clients) :
 - la fiche en double est archivée (statut « A ») et inscrite dans lephare_client_nettoyage (décision « regroupé », lignes
   rattachées par table, montants transférés, champs complétés) : la fusion reste lisible et réversible fiche par fiche.
 
-Refus : même fiche, fiche inconnue, fiche à garder archivée, fiche déjà regroupée, une personne et une entreprise.
+Refus : même fiche, fiche inconnue, fiche à garder archivée, fiche déjà regroupée.
+
+Personne ou entreprise (2026-12-22, « permet la fusion des clients qui ont été identifiés comme des doublons ») : le type
+était lu comme un booléen sur stdclient.particulier, un texte (« V » personne, « F » entreprise, vide pour les fiches
+reprises d'URANUS) : une fiche au type vide passait pour une entreprise et la fusion était refusée (62 paires de doublons
+sur 142 en base locale, aucune de types vraiment différents). Le type est désormais celui des documents (idtypeassure :
+1 personne physique, 2 personne morale), à défaut la case particulier puis la civilité. Deux fiches de types différents
+se fusionnent aussi : la fiche gardée garde son type, un avertissement le dit, et les coordonnées propres à l'autre type
+(civilité, naissance, profession, statut juridique…) ne sont pas reprises.
 """
 
 import re
@@ -84,12 +92,54 @@ def liens_presents(cur):
 
 def lire_fiche(cur, idclient):
     cur.execute("SELECT idclient, TRIM(COALESCE(nom, '')), TRIM(COALESCE(prenoms, '')), statut, solde, avoir, particulier, cle_unique, cnipat, "
+                "idtypeassure, (SELECT q.typepersonne FROM stdqualite q WHERE q.idqualite = stdclient.idqualite), "
                 + ", ".join(f'"{c}"' for c in CHAMPS) + " FROM stdclient WHERE idclient = %s", [idclient])
     v = cur.fetchone()
     if not v:
         return None
     return {"idclient": v[0], "nom": v[1], "prenoms": v[2], "statut": (v[3] or "").strip(), "solde": v[4], "avoir": v[5],
-            "particulier": v[6], "cle_unique": v[7], "cnipat": v[8], **dict(zip(CHAMPS, v[9:]))}
+            "particulier": v[6], "cle_unique": v[7], "cnipat": v[8], "idtypeassure": v[9], "typepersonne": v[10],
+            **dict(zip(CHAMPS, v[11:]))}
+
+
+ENTREPRISE, PERSONNE = "entreprise", "personne"
+# Coordonnées propres à un type de fiche : pas reprises d'une fiche de l'autre type
+CHAMPS_DU_TYPE = {"datenaissance", "lieunaissance", "idqualite", "idprofession", "Fonction",
+                  "idsecteuractivite", "responsable", "idstatutjuridique"}
+
+
+def type_fiche(f):
+    """Personne ou entreprise : type d'assuré (celui des documents), à défaut la case particulier (« V » / « 1 »
+    personne, « F » / « 0 » entreprise), puis la civilité (stdqualite.typepersonne) ; None si rien ne le dit."""
+    particulier = str(f.get("particulier") or "").strip().upper()
+    for valeur, personne, entreprise in ((f.get("idtypeassure"), (1,), (2,)), (particulier, ("V", "1"), ("F", "0")),
+                                         (f.get("typepersonne"), (1,), (2,))):
+        if valeur in personne:
+            return PERSONNE
+        if valeur in entreprise:
+            return ENTREPRISE
+    return None
+
+
+def _types_differents(a, b):
+    ta, tb = type_fiche(a), type_fiche(b)
+    return bool(ta and tb and ta != tb)
+
+
+def _avertissements(a, b):
+    if not _types_differents(a, b):
+        return []
+    return [f"La fiche n° {b['idclient']} est enregistrée comme {type_fiche(b)}, la fiche gardée n° {a['idclient']} comme "
+            f"{type_fiche(a)} : elle reste une {type_fiche(a)}. La civilité, la naissance, la profession et le statut "
+            "juridique de l'autre fiche ne sont pas repris."]
+
+
+def _champs_repris(a, b):
+    """Coordonnées de la fiche en double reprises sur la fiche gardée : celles qui lui manquent, hors adresse e-mail du
+    cabinet, hors coordonnées propres à un autre type de fiche."""
+    autre_type = _types_differents(a, b)
+    return [c for c in CHAMPS if vide(c, a[c]) and not vide(c, b[c])
+            and not (c == "email" and "oreole" in str(b[c]).lower()) and not (autre_type and c in CHAMPS_DU_TYPE)]
 
 
 def _refus(garder, fusionner, a, b):
@@ -107,8 +157,6 @@ def _refus(garder, fusionner, a, b):
     deja = ClientNettoyage.objects.filter(idclient=fusionner, decision=ClientNettoyage.REGROUPE).first()
     if deja and b["statut"] == STATUT_ARCHIVE:
         refus.append(f"La fiche n° {fusionner} est déjà regroupée sur la fiche n° {deja.idclient_reference}.")
-    if a["particulier"] is not None and b["particulier"] is not None and bool(a["particulier"]) != bool(b["particulier"]):
-        refus.append("L'une des fiches est une personne, l'autre une entreprise : corrigez d'abord la fiche erronée.")
     return refus
 
 
@@ -124,7 +172,7 @@ def _resume(cur, f, liens):
         if n:
             compteurs[f"{table}.{colonne}"] = n
     return {
-        "IdClient": f["idclient"], "Nom": _nom(f), "Statut": f["statut"], "Particulier": bool(f["particulier"]),
+        "IdClient": f["idclient"], "Nom": _nom(f), "Statut": f["statut"], "Particulier": type_fiche(f) != ENTREPRISE,
         "Solde": float(f["solde"] or 0), "Avoir": float(f["avoir"] or 0), "Piece": (f["cnipat"] or "").strip(),
         "Coordonnees": {LIBELLES_CHAMPS[c]: json_ok(f[c]) for c in CHAMPS if not vide(c, f[c])},
         "Rattachements": [{"Cle": cle, "Libelle": LIBELLES_LIENS.get(cle, cle), "Nombre": n} for cle, n in compteurs.items()],
@@ -133,16 +181,16 @@ def _resume(cur, f, liens):
 
 def apercu(garder, fusionner):
     """Ce que la fusion ferait, sans rien écrire : les deux fiches, les lignes qui changeront de fiche, les coordonnées
-    complétées, les refus."""
+    complétées, les refus, les avertissements (fiches de types différents)."""
     with connection.cursor() as cur:
         a, b = lire_fiche(cur, garder), lire_fiche(cur, fusionner)
         refus = _refus(garder, fusionner, a, b)
         if not a or not b:
             return {"Refus": refus}
         liens = liens_presents(cur)
-        completes = [LIBELLES_CHAMPS[c] for c in CHAMPS if vide(c, a[c]) and not vide(c, b[c])
-                     and not (c == "email" and "oreole" in str(b[c]).lower())]
-        return {"Garder": _resume(cur, a, liens), "Fusionner": _resume(cur, b, liens), "Completes": completes, "Refus": refus}
+        completes = [LIBELLES_CHAMPS[c] for c in _champs_repris(a, b)]
+        return {"Garder": _resume(cur, a, liens), "Fusionner": _resume(cur, b, liens), "Completes": completes, "Refus": refus,
+                "Avertissements": _avertissements(a, b)}
 
 
 def fusionner_fiches(garder, fusionner, motif, utilisateur=None):
@@ -168,11 +216,9 @@ def fusionner_fiches(garder, fusionner, motif, utilisateur=None):
             if ids:
                 deplaces[f"{table}.{colonne}"] = ids
         completes = {}
-        for champ in CHAMPS:
-            source = b[champ]
-            if vide(champ, a[champ]) and not vide(champ, source) and not (champ == "email" and "oreole" in str(source).lower()):
-                completes[champ] = json_ok(a[champ])
-                cur.execute(f'UPDATE stdclient SET "{champ}" = %s WHERE idclient = %s', [source, garder])
+        for champ in _champs_repris(a, b):
+            completes[champ] = json_ok(a[champ])
+            cur.execute(f'UPDATE stdclient SET "{champ}" = %s WHERE idclient = %s', [b[champ], garder])
         montants = {}
         for champ in ("solde", "avoir"):
             if b[champ]:

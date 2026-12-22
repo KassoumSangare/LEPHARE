@@ -7,6 +7,7 @@ import { construireModeleAttestation, documentsCompagnie, espaceSignatureManuscr
 import { cedeaoDansPrimeNette } from './tarificationAuto';
 import { estDevisSante, imprimerDocumentSante } from './impressionsSante';
 import { ouvrirApercuImpression } from './apercuImpression';
+import { assuresDocument, assuresFamilles } from './assuresDocument';
 import QRCode from 'qrcode';
 
 export const downloadBlob = (blob, filename) => {
@@ -1036,6 +1037,8 @@ const buildConditionsParticulieres = (quote, cp) => {
   const client = cp.client || {};
   const q = cp.quittance || {};
   const m = cp.montants || {};
+  // Contrat de groupe : souscripteur à gauche, personnes couvertes à la rubrique « Assuré(e) »
+  const couverts = assuresDocument(cp.assures);
   // Détail par véhicule renvoyé en annexe dès qu'il y a plusieurs véhicules
   const enAnnexe = cp.flotte || cp.nb_vehicules > 1;
   // Dommages : la catégorie (Tous Risques Chantiers, Caution…) nomme l'assurance
@@ -1120,7 +1123,7 @@ const buildConditionsParticulieres = (quote, cp) => {
 
     <div class="cp-deux-blocs">
       <div class="cp-colonne">
-        <div class="cp-section-bar">Références du client</div>
+        <div class="cp-section-bar">${couverts ? 'Références du souscripteur' : 'Références du client'}</div>
         <table class="cadre-unique cp-bloc">
           <tr><td class="label">Titre</td><td>${val(client.titre)}</td></tr>
           <tr><td class="label">Nom</td><td><strong>${val(client.nom)}</strong></td></tr>
@@ -1137,8 +1140,12 @@ const buildConditionsParticulieres = (quote, cp) => {
         <div class="cp-section-bar">Références de la quittance</div>
         <table class="cadre-unique cp-bloc">
           <tr><td class="label">N° Police</td><td><strong>${val(q.numero_police)}</strong></td></tr>
-          <tr><td class="label">Assuré(e)</td><td>${val(q.assure)}</td></tr>
-          <tr><td class="label">Adresse</td><td>${val(q.adresse_assure)}</td></tr>
+          ${couverts?.groupe
+            ? `<tr><td class="label">Assurés</td><td><strong>${echapperHtml(couverts.nom)}</strong>, ${echapperHtml(couverts.detail.toLowerCase())}</td></tr>`
+            : couverts
+              ? `<tr><td class="label">Assuré(e)</td><td>${echapperHtml([couverts.nom, couverts.detail].filter(Boolean).join(' '))}</td></tr>`
+              : `<tr><td class="label">Assuré(e)</td><td>${val(q.assure)}</td></tr>
+          <tr><td class="label">Adresse</td><td>${val(q.adresse_assure)}</td></tr>`}
           <tr><td class="label">Effet</td><td>${date(q.date_effet)}</td></tr>
           <tr><td class="label">Expiration</td><td>${date(q.date_expiration)}</td></tr>
           <tr><td class="label">Offre</td><td>${q.offre ? String(q.offre).toUpperCase() : VIDE}</td></tr>
@@ -2948,7 +2955,7 @@ const montantsFacture = (q, { idProduit, nsia, primeImposee = false, fraisGestio
 // primeImposee, fraisGestion : voir montantsFacture ; colleges : Santé à prime par collège, [[libellé, assurés, prime nette]]
 export const buildFacturePrime = (q, {
   contrat = true, idProduit = null, flotte = false, nsia = false, dateFait = null, objet: objetImpose = null, effetPolice = null,
-  primeImposee = false, fraisGestion = null, colleges = null,
+  primeImposee = false, fraisGestion = null, colleges = null, assures: assuresImposes,
 } = {}) => {
   const e = echapperHtml;
   const f = (v) => Math.round(Number(v) || 0).toLocaleString('fr-FR').replace(/ /g, ' ');
@@ -2960,7 +2967,10 @@ export const buildFacturePrime = (q, {
   const telephone = renseigne(q.TelephoneClient) || renseigne(q.MobileClient);
   const souscripteur = bloc(q.NomClient, renseigne(q.AdresseClient) || q.AdresseGeographique, telephone);
   const memePersonne = !renseigne(q.NomAssure) || String(q.NomAssure).trim() === String(q.NomClient || '').trim();
-  const assure = memePersonne ? souscripteur : bloc(q.NomAssure, q.AdresseAssure);
+  // Contrat de groupe : les personnes couvertes, pas le souscripteur répété (production/assures_documents.py ; assures :
+  // celles de l'état des cotisations, null s'il n'y en a pas)
+  const couverts = assuresImposes !== undefined ? assuresImposes : assuresDocument(q.Assures);
+  const assure = couverts ? bloc(couverts.nom, couverts.detail) : memePersonne ? souscripteur : bloc(q.NomAssure, q.AdresseAssure);
   const objet = objetImpose || objetFacture(q, { idProduit, flotte });
   const compagnie = String(documentsCompagnie(q.RaisonSociale)?.OrdreCheque || '').trim() || q.RaisonSociale || '';
   const acte = String(q.NumeroAvenant || '').trim().replace(/^0+(?=\d)/, '');
@@ -2993,7 +3003,7 @@ export const buildFacturePrime = (q, {
         ? '<colgroup><col style="width:18%"/><col style="width:20%"/><col style="width:17%"/><col style="width:11%"/><col style="width:17%"/><col style="width:17%"/></colgroup>'
         : '<colgroup><col style="width:30%"/><col style="width:20%"/><col style="width:12%"/><col style="width:19%"/><col style="width:19%"/></colgroup>'}
       <tr><td class="cie" colspan="${colonnes}">Compagnie : ${e(compagnie)}</td></tr>
-      <tr><th colspan="${colonnes - 3}">SOUSCRIPTEUR</th><th colspan="3">ASSURE</th></tr>
+      <tr><th colspan="${colonnes - 3}">SOUSCRIPTEUR</th><th colspan="3">${couverts?.groupe ? 'ASSURES' : 'ASSURE'}</th></tr>
       <tr><td class="pers" colspan="${colonnes - 3}">${souscripteur}</td><td class="pers" colspan="3">${assure}</td></tr>
       <tr>${contrat ? '<th>Id. Police</th>' : ''}<th>${contrat ? 'N° Police' : 'N° Devis'}</th><th>Effet</th><th>N° Acte</th><th>Effet Acte</th><th>Expiration</th></tr>
       <tr>${contrat ? `<td class="v">${e(q.IdContrat ?? '')}</td>` : ''}<td class="v">${e((contrat ? q.NumeroPolice : q.NumeroDevis) || '')}</td>
@@ -3134,6 +3144,8 @@ export const printFactureOreoleMinene = async ({ iddevis, idcontrat }) => {
       effetPolice: etat.DateEffet,
       dateFait: avenant ? q.DateEffet : null,
       fraisGestion: 0,
+      // Familles de la période (incorporations comprises), celles de l'état des cotisations
+      assures: assuresFamilles(familles.map((x) => ({ nom: x.Souscripteur, personnes: x.Assures?.length || x.Effectif })), q.NomClient),
     }), fenetre);
   } catch (err) {
     console.error('Erreur Facture Oréole MINENE :', err);

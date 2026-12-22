@@ -5872,6 +5872,11 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   color: var(--text-secondary); background: var(--bg-surface-elevated); border: 1px solid var(--border-subtle); transition: transform 0.2s ease, color 0.2s ease; }
 .fusion-inverser:hover { color: var(--primary-500); transform: rotate(180deg); }
 .fusion-actions { display: flex; justify-content: flex-end; }
+.fusion-avertissements { list-style: none; margin: 0; padding: 0.6rem 0.9rem; border-radius: var(--radius-md); font-size: 0.84rem; line-height: 1.55;
+  color: var(--accent-amber); background: color-mix(in srgb, var(--accent-amber) 9%, transparent); border: 1px solid color-mix(in srgb, var(--accent-amber) 32%, transparent);
+  animation: mouvement-fondu 0.2s ease-out both; }
+.fusion-avertissements li { display: flex; gap: 0.45rem; align-items: baseline; }
+@media (prefers-reduced-motion: reduce) { .fusion-avertissements { animation: none; } }
 .fusion-bilan { display: flex; gap: 0.8rem; align-items: flex-start; padding: 0.9rem 1rem; color: var(--text-primary); animation: mouvement-zoom 0.3s ease-out both; }
 .fusion-bilan > svg { color: var(--accent-emerald); flex: none; }
 .fusion-bilan > div { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; }
@@ -5897,6 +5902,10 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 /* Package Oreole Santé : badge de la ligne du registre des devis */
 .badge-package-oreole { display: inline-flex; align-items: center; gap: 0.25rem; font-size: 0.66rem; font-weight: 700; padding: 0.1rem 0.4rem; border-radius: 999px;
   color: var(--accent-cyan); background: color-mix(in srgb, var(--accent-cyan) 14%, transparent); border: 1px solid color-mix(in srgb, var(--accent-cyan) 45%, transparent); }
+
+/* Saisie d'un devis : rôle du bloc à côté de son titre, souscripteur ou assurés (components/common/RoleContrat.jsx) */
+.role-contrat { margin-left: 0.6rem; vertical-align: middle; text-transform: none; letter-spacing: 0; font-size: 0.72rem; font-weight: 600; border-radius: 999px;
+  padding: 0.15rem 0.55rem; white-space: nowrap; }
 
 /* Pièces du véhicule Automobile mono : carte grise, visite technique, preuve de paiement (pages/user/quotes/PiecesVehiculeAuto.jsx) */
 .pieces-auto { display: flex; flex-direction: column; gap: 0.6rem; margin-bottom: 1.5rem; }

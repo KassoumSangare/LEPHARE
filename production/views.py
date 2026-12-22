@@ -121,6 +121,7 @@ from .database import (
     unarchive_quote,
 )
 from autorisations.journal import completer_audit
+from .assures_documents import assures_document
 from .auteurs_saisie import signer_devis
 from .ayants_droit_minene import ayants_droit_police
 from .decaissements import SQL_REVERSE
@@ -724,6 +725,8 @@ def donnees_conditions_particulieres(objet, contrat=False):
             f"SELECT count(*) FROM {t['detail']} WHERE {t['cle']} = %s", [objet.pk]
         )
         nb_vehicules = cursor.fetchone()[0]
+        # Contrats de groupe : personnes couvertes, distinctes du souscripteur (rubrique « Assuré(e) »)
+        assures = assures_document(cursor, **({"idcontrat": objet.pk} if contrat else {"iddevis": objet.pk}))
 
     def montant(value):
         return f"{int(value):,}".replace(",", " ")
@@ -808,6 +811,7 @@ def donnees_conditions_particulieres(objet, contrat=False):
                 "duree_jours": objet.duree_terme_jours,
                 "date_emission": objet.dateemission,
             },
+            "assures": assures,
             "flotte": bool(objet.flotte),
             "nb_vehicules": nb_vehicules,
             # Capitaux / franchises distincts entre véhicules (1 seule valeur en mono) ;
@@ -3672,6 +3676,16 @@ class ContratDetailInfoView(APIView):
         )
 
 
+def _avec_assures(lignes, **objet):
+    """Quittance d'un devis ou d'un contrat : assurés couverts (production/assures_documents.py) pour la rubrique
+    « Assuré » des factures et des documents d'un contrat de groupe."""
+    if not lignes:
+        return lignes
+    with connection.cursor() as cursor:
+        assures = assures_document(cursor, **objet)
+    return [{**ligne, "Assures": assures} for ligne in lignes]
+
+
 class QuittancePropositionView(APIView):
     permission_classes = [
         permissions.IsAuthenticated,
@@ -3681,9 +3695,8 @@ class QuittancePropositionView(APIView):
         (msg, item) = get_quotation_info(iddevis=iddevis)
         if not msg:
             serializer = QuittancePropositionSerializer(item, many=True)
-            # print(serializer.data)
             return Response(
-                {"status": "succès", "data": serializer.data},
+                {"status": "succès", "data": _avec_assures(serializer.data, iddevis=iddevis)},
                 status=status.HTTP_200_OK,
             )
         else:
@@ -3704,9 +3717,8 @@ class QuittanceContratView(APIView):
         (msg, item) = get_contract_info(idcontrat=idcontrat)
         if not msg:
             serializer = QuittanceContratSerializer(item, many=True)
-            # print(serializer.data)
             return Response(
-                {"status": "succès", "data": serializer.data},
+                {"status": "succès", "data": _avec_assures(serializer.data, idcontrat=idcontrat)},
                 status=status.HTTP_200_OK,
             )
         else:

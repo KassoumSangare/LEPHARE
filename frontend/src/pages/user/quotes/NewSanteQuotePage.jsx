@@ -5,6 +5,7 @@ import { useSearchParams } from 'react-router-dom';
 import { useNavigate } from '../../../utils/navigationDevis';
 import { quoteApi, customerApi, settingsApi, contractApi, santeApi, mineneApi } from '../../../api/endpoints';
 import BlocPackageMinene from './BlocPackageMinene';
+import RoleContrat from '../../../components/common/RoleContrat';
 import { useToast } from '../../../context/ToastContext';
 import { aLeDroit } from '../../../utils/droits';
 import {
@@ -341,6 +342,8 @@ export const NewSanteQuotePage = () => {
   const zoneImposee = estMinene || contientCoteIvoire(formuleChoisie?.LibelleOffre);
   const client = clients.find((c) => String(c.id) === String(clientId));
   const tauxMax = Number(typeContrat) === TYPE_CONTRAT_SOCIETE ? 35 : 100;
+  // Contrat de groupe : le souscripteur est une entreprise ou un organisme, les assurés sont les adhérents et leurs affiliés
+  const contratGroupe = Number(typeContrat) === TYPE_CONTRAT_SOCIETE || estMinene;
   const primesSaisies = [primeFamille, primeAffilie, primeGlobale].filter((p) => Number(p) > 0).length;
   // Prime de chaque collège : une prime par couverture (collège, formule, zone) hors MINENE, que la base additionne
   // (sp_creation_devis_sante v17) ; proposée dès que le devis a plusieurs couvertures
@@ -645,8 +648,9 @@ export const NewSanteQuotePage = () => {
   const ouvrirNouvelAdherent = () => {
     if (!filiales.length) { toastError('Enregistrez d\'abord une couverture (étape 2).'); setStep(2); return; }
     setFormAffilie(null);
-    // Comme URANUS, le premier adhérent reprend la fiche du client
-    setFormAdherent(adherentVide(adherents.length ? null : client, filiales[0].idfiliale));
+    // Comme URANUS, le premier adhérent reprend la fiche du client ; pas en contrat de groupe, où le souscripteur (entreprise,
+    // organisme) n'est pas un des adhérents
+    setFormAdherent(adherentVide(adherents.length || contratGroupe ? null : client, filiales[0].idfiliale));
   };
 
   const editerAdherent = (a) => {
@@ -905,9 +909,9 @@ export const NewSanteQuotePage = () => {
   };
 
   const enregistrerDevis = () => executer(async () => {
-    if (!clientId) { toastError('Choisissez le client.'); return; }
+    if (!clientId) { toastError('Choisissez le souscripteur.'); return; }
     if (client && rechercheClient.trim() !== (client.nomcomplet || '').trim()) {
-      toastError('Le client n\'a pas été choisi dans la liste : cliquez sur le client voulu sous le champ de recherche.');
+      toastError('Le souscripteur n\'a pas été choisi dans la liste : cliquez sur le client voulu sous le champ de recherche.');
       return;
     }
     if (!filiales.length) { toastError('Enregistrez au moins une couverture (étape 2).'); setStep(2); return; }
@@ -1081,7 +1085,7 @@ export const NewSanteQuotePage = () => {
   const etapes = [
     { n: 1, label: '1. CONTRAT' },
     { n: 2, label: '2. COUVERTURES SOUSCRITES' },
-    { n: 3, label: '3. AFFILIATION & PRIMES' },
+    { n: 3, label: '3. SOUSCRIPTEUR, ASSURÉS & PRIMES' },
   ];
 
   return (
@@ -1387,20 +1391,20 @@ export const NewSanteQuotePage = () => {
               <ArrowLeft size={16} /> Précédent
             </button>
             <button type="button" className="btn btn-primary" onClick={() => setStep(3)} style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', background: '#db2777' }}>
-              Suivant : Affiliation <ArrowRight size={16} />
+              Suivant : Souscripteur et assurés <ArrowRight size={16} />
             </button>
           </div>
         </div>
       )}
 
-      {/* 3. AFFILIATION & PRIMES */}
+      {/* 3. SOUSCRIPTEUR, ASSURÉS & PRIMES */}
       {step === 3 && (
         <div style={{ display: 'flex', flexDirection: 'column', gap: '1.5rem' }}>
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
-            <h3 style={titreSection}>Client</h3>
+            <h3 style={titreSection}>Souscripteur<RoleContrat role="souscripteur" /></h3>
             <div className="form-group" style={{ position: 'relative', maxWidth: '560px', margin: 0 }}>
               <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
-                <span>Nom du client (* requis)</span>
+                <span>{contratGroupe ? 'Souscripteur, entreprise ou organisme (* requis)' : 'Nom du souscripteur (* requis)'}</span>
                 {!lectureSeule && (
                   <button type="button" onClick={() => setIsQuickAddClientOpen(true)} style={{ background: 'transparent', border: 'none', color: '#db2777', cursor: 'pointer', fontSize: '0.75rem', display: 'flex', alignItems: 'center', gap: '0.2rem' }}>
                     <Plus size={14} /> Nouveau client
@@ -1432,7 +1436,6 @@ export const NewSanteQuotePage = () => {
                   ))}
                 </div>
               )}
-              <span style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>Souscripteur et assuré du contrat.</span>
             </div>
           </div>
 
@@ -1440,9 +1443,9 @@ export const NewSanteQuotePage = () => {
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
               <h3 style={{ ...titreSection, margin: 0 }}>
-                Adhérents ({adherents.length}) et affiliés ({nombreAffilies})
+                Assurés<RoleContrat role="assures" />
                 <span style={{ fontWeight: 500, fontSize: '0.8em', color: 'var(--text-muted)', textTransform: 'none' }}>
-                  {' '}- {nombrePersonnes} personne{nombrePersonnes > 1 ? 's' : ''} assurée{nombrePersonnes > 1 ? 's' : ''}
+                  {' '}{adherents.length} adhérent{adherents.length > 1 ? 's' : ''} et {nombreAffilies} affilié{nombreAffilies > 1 ? 's' : ''}, {nombrePersonnes} personne{nombrePersonnes > 1 ? 's' : ''}
                 </span>
               </h3>
               <div style={{ display: 'flex', gap: '0.5rem', flexWrap: 'wrap' }}>

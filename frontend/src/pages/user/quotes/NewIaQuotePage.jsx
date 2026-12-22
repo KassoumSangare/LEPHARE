@@ -7,6 +7,7 @@ import { dataStore } from '../../../api/dataStore';
 import { joursInclusifs } from '../../../utils/dateUtils';
 import { quoteApi, customerApi, settingsApi, contractApi, iaApi, brouillonApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
+import RoleContrat from '../../../components/common/RoleContrat';
 import {
   UserPlus,
   ArrowLeft,
@@ -1474,7 +1475,7 @@ export const NewIaQuotePage = () => {
           )}
           {!creationMinene && (<>
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
-            <h3 style={titreSection}>Souscripteur</h3>
+            <h3 style={titreSection}>Souscripteur<RoleContrat role="souscripteur" /></h3>
             <div className="form-group" style={{ position: 'relative', maxWidth: '560px' }}>
               <label className="form-label" style={{ display: 'flex', justifyContent: 'space-between' }}>
                 <span>Nom du souscripteur (* requis)</span>
@@ -1542,7 +1543,8 @@ export const NewIaQuotePage = () => {
                       if (c) { setModeAssure('existant'); choisirClientAssure(c); }
                     }}
                   >
-                    Assuré = souscripteur
+                    {/* Groupe : le souscripteur peut être l'un des assurés (chef de famille), jamais d'office */}
+                    {flotte ? 'Ajouter le souscripteur aux assurés' : 'Assuré = souscripteur'}
                   </button>
                 )}
               </div>
@@ -1737,7 +1739,7 @@ export const NewIaQuotePage = () => {
           {/* Liste des assurés du devis */}
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '0.75rem', marginBottom: '1.25rem' }}>
-              <h3 style={{ ...titreSection, margin: 0 }}>Assurés du devis ({assures.length})</h3>
+              <h3 style={{ ...titreSection, margin: 0 }}>Assurés du devis ({assures.length})<RoleContrat role="assures" /></h3>
               {assures.length > 10 && (
                 <input type="search" className="form-control" style={{ maxWidth: '280px' }} placeholder="Rechercher un assuré" aria-label="Rechercher un assuré du devis"
                   value={rechercheListe} onChange={(e) => setRechercheListe(e.target.value)} />
@@ -1869,6 +1871,12 @@ export const NewIaQuotePage = () => {
             <h3 style={{ ...titreSection, margin: 0 }}>Récapitulatif des primes</h3>
             {calculEnCours && <span style={{ color: 'var(--accent-purple)', fontSize: '0.85rem', display: 'flex', alignItems: 'center', gap: '0.35rem' }}><Calculator size={15} /> Calcul des primes…</span>}
           </div>
+          {!creationMinene && (
+            <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '0.6rem 2rem', marginBottom: '1.25rem', fontSize: '0.88rem' }}>
+              <div><span style={{ color: 'var(--text-muted)' }}>Souscripteur : </span><strong>{rechercheSouscripteur || '-'}</strong><RoleContrat role="souscripteur" /></div>
+              <div><span style={{ color: 'var(--text-muted)' }}>Assurés : </span><strong>{assures.length}</strong><RoleContrat role="assures" /></div>
+            </div>
+          )}
           <table className="table" style={{ width: '100%', fontSize: '0.85rem', marginBottom: '1.5rem' }}>
             <thead>
               <tr style={{ color: 'var(--text-muted)', fontSize: '0.75rem', borderBottom: '1px solid var(--border-subtle)' }}>

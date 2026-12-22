@@ -178,8 +178,23 @@ class FusionClients(SimpleTestCase):
     def test_fiche_inconnue(self):
         self.assertTrue(any("n'existe pas" in r for r in self.refus(1, 2, fiche(1), None)))
 
-    def test_personne_et_entreprise(self):
-        self.assertTrue(any("une personne, l'autre une entreprise" in r for r in self.refus(1, 2, fiche(1, True), fiche(2, False))))
+    def test_type_vide_n_est_pas_une_entreprise(self):
+        # Fiches reprises : particulier vide, type d'assuré renseigné (2026-12-22 : la fusion était refusée à tort)
+        a = {**fiche(1, "V"), "idtypeassure": 1}
+        b = {**fiche(2, ""), "idtypeassure": 1}
+        self.assertEqual(self.refus(1, 2, a, b), [])
+        self.assertEqual(fusion._avertissements(a, b), [])
+        self.assertEqual(fusion.type_fiche({"particulier": "", "idtypeassure": None, "typepersonne": None}), None)
+        self.assertEqual(fusion.type_fiche({"particulier": "F"}), fusion.ENTREPRISE)
+        self.assertEqual(fusion.type_fiche({"particulier": "", "typepersonne": 2}), fusion.ENTREPRISE)
+
+    def test_personne_et_entreprise_fusionnables_avec_avertissement(self):
+        a = {**fiche(1, "V"), "idtypeassure": 1, "datenaissance": None, "idstatutjuridique": None, "telephone": None}
+        b = {**fiche(2, "F"), "idtypeassure": 2, "datenaissance": "1980-01-01", "idstatutjuridique": 3, "telephone": "0707080910"}
+        self.assertEqual(self.refus(1, 2, a, b), [])
+        self.assertTrue(any("reste une personne" in r for r in fusion._avertissements(a, b)))
+        repris = fusion._champs_repris({**{c: None for c in fusion.CHAMPS}, **a}, {**{c: None for c in fusion.CHAMPS}, **b})
+        self.assertEqual(repris, ["telephone"])
 
     def test_fiche_a_garder_archivee(self):
         self.assertTrue(any("restaurez-la" in r for r in self.refus(1, 2, fiche(1, statut="A"), fiche(2))))

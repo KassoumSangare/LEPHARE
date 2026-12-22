@@ -11,6 +11,7 @@ import { courrierRenouvellementApi, impressionSanteApi } from '../api/endpoints'
 import { espaceSignatureManuscrite, formuleSante, logoCabinetEntete, logoCabinetPied, nomCabinet, parametre, reglagesMinene, villeSignature } from './parametrage';
 import { ouvrirApercuImpression } from './apercuImpression';
 import { numberToFrenchWords } from './exportUtils';
+import { assuresDocument, assuresFamilles } from './assuresDocument';
 import { champsCourrier, courrierHtml } from './courrierRenouvellement';
 
 const TARIFS_MINENE = [87, 102, 153];
@@ -173,11 +174,20 @@ const mentionAvenants = (periode, debut = 'Primes de la période, avenants compr
   return `<p class="mention-avenants">${debut} : ${avenants.join(' ; ')}.</p>`;
 };
 
+// Assurés d'un contrat de groupe (assuresDocument.js) : familles de l'état des cotisations, sinon celles du devis
+const familleAssures = (familles, nomSouscripteur) => assuresFamilles(
+  (familles || []).map((f) => ({ nom: f.Souscripteur, personnes: f.Assures?.length || f.Effectif })), nomSouscripteur,
+);
+
 const pagesCp = (d) => {
   const q = d.quittance || {};
+  const couverts = d.bordereau?.Etat?.Familles?.length ? familleAssures(d.bordereau.Etat.Familles, q.NomClient) : assuresDocument(q.Assures);
   const r = reglagesMinene();
   const physique = String(q.TypeAssure || 'Personne Physique').toLowerCase().includes('physique');
-  const naissance = [date(q.DateNaissanceAssure), q.LieuNaissanceAssure].filter(Boolean).join(' à ');
+  // Naissance de l'assuré : celle de l'en-tête (le souscripteur), sauf pour un groupe (rien) ou une autre famille (son
+  // assuré principal)
+  const naissance = !couverts ? [date(q.DateNaissanceAssure), q.LieuNaissanceAssure].filter(Boolean).join(' à ')
+    : couverts.groupe ? '' : date(d.bordereau?.Etat?.Familles?.[0]?.Assures?.[0]?.DateNaissance);
   const duree = Number(q.Duree) ? Math.max(1, Math.round(Number(q.Duree) / 30.42)) : 12;
   const ligne = (l1, v1, l2, v2) => `<tr><td><b>${l1} :</b> ${v1}</td><td><b>${l2} :</b> ${v2}</td></tr>`;
   const numero = q.NumeroPolice || q.NumeroDevis || '';
@@ -192,7 +202,11 @@ const pagesCp = (d) => {
   const page1 = `
     <div class="bandeau">${q.NumeroPolice ? `CONDITIONS PARTICULIERES${avenant ? ` - AVENANT N° ${texte(q.NumeroAvenant)} -` : ''} POLICE` : 'DEVIS'} N° ${texte(numero)}</div>
     <table class="cadre entete">
-      ${ligne('Compagnie', texte(q.RaisonSociale), physique ? 'Nom et Prénoms assuré' : 'Raison Sociale', texte(q.NomAssure || q.NomClient))}
+      ${couverts?.groupe
+        ? ligne('Compagnie', texte(q.RaisonSociale), 'Assurés', `${texte(couverts.nom)}, liste en annexe`)
+        : couverts
+          ? ligne('Compagnie', texte(q.RaisonSociale), 'Nom et Prénoms assuré', texte([couverts.nom, couverts.detail].filter(Boolean).join(' ')))
+          : ligne('Compagnie', texte(q.RaisonSociale), physique ? 'Nom et Prénoms assuré' : 'Raison Sociale', texte(q.NomAssure || q.NomClient))}
       ${ligne('Nature du risque', 'MINENE SANTE', physique ? 'Date et lieu de naissance' : 'Numéro registre de commerce', texte(naissance))}
       ${ligne('Souscripteur', texte(q.NomClient), physique ? 'Profession' : 'Activité', texte(q.ProfessionClient))}
       ${ligne('Intermédiaire', texte(q.LibelleIntermediaire || 'OREOLE ASSURANCES'), 'Adresse Postale', texte(q.AdresseClient))}
@@ -579,7 +593,10 @@ const pageFactureMinene = (d) => {
   const souscripteur = coordonnees(q.NomClient, renseigne(q.AdresseClient) || renseigne(q.AdresseGeographique), telephoneClient, q.EmailClient,
     [renseigne(q.ProfessionClient) && texte(q.ProfessionClient)]);
   const memePersonne = !renseigne(q.NomAssure) || String(q.NomAssure).trim() === String(q.NomClient || '').trim();
-  const assure = memePersonne ? souscripteur : coordonnees(q.NomAssure, q.AdresseAssure, '', '');
+  // Plusieurs familles, ou une famille qui n'est pas celle du souscripteur : les assurés, pas le souscripteur répété
+  const couverts = familleAssures(e.Familles, q.NomClient);
+  const assure = couverts ? coordonnees(couverts.nom, '', '', '', [couverts.detail && texte(couverts.detail)])
+    : memePersonne ? souscripteur : coordonnees(q.NomAssure, q.AdresseAssure, '', '');
   const polices = (liste, prevue) => (liste?.length ? liste.map(texte).join(', ') : prevue);
   const numero = q.NumeroFacture || q.NumeroPolice || q.NumeroDevis || d.bordereau.NumeroDevis || '';
   const lettres = numberToFrenchWords(Math.round(total));
@@ -597,7 +614,7 @@ const pageFactureMinene = (d) => {
     <table class="fm-table">
       <colgroup><col style="width:20%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/><col style="width:16%"/></colgroup>
       <tr><td class="cie" colspan="6">Compagnie : <b>${texte(q.RaisonSociale)}</b> &nbsp;·&nbsp; Intermédiaire : <b>${texte(q.LibelleIntermediaire || nomCabinet())}</b></td></tr>
-      <tr><th colspan="3">SOUSCRIPTEUR</th><th colspan="3">ASSURÉ PRINCIPAL</th></tr>
+      <tr><th colspan="3">SOUSCRIPTEUR</th><th colspan="3">${couverts?.groupe ? 'ASSURÉS' : 'ASSURÉ PRINCIPAL'}</th></tr>
       <tr><td class="pers" colspan="3">${souscripteur}</td><td class="pers" colspan="3">${assure}</td></tr>
       <tr><th>${contrat ? 'Police Santé' : 'Devis Santé'}</th><th>Police IA</th><th>Police RC</th><th>Effet</th><th>Échéance</th><th>Effectif</th></tr>
       <tr><td class="v">${texte(e.Contrat || q.NumeroDevis || d.bordereau.NumeroDevis)}</td>
