@@ -100,6 +100,13 @@ const BRANCHE_AUTOMOBILE = '200';
 // dans « Catégorie »
 const estTarifSpecifique = (cat) => /^TARIF\b/i.test(String(cat?.libelle || '').trim());
 
+// Usages « tracteur routier » (017, 020, 021, 022, 032) : RC du tracteur au moteur NSIA, sans tranche de charge utile
+const USAGES_TRACTEUR_ROUTIER = ['017', '020', '021', '022', '032'];
+// Genres d'un véhicule conçu pour le transport de marchandises (manuel NSIA v4, annexe : catégories 2 et 3)
+const GENRES_UTILITAIRES = /camion|fourgon|tracteur\s*routier|semi-remorque/i;
+// Moteur NSIA de la catégorie, à défaut de celui renvoyé avec le tarif (/api/tarif/, MoteurCalcul)
+const MOTEUR_PAR_CATEGORIE = { 201: 'cat1', 212: 'cat1', 202: 'cat2', 203: 'cat3', 209: 'cat3', 205: 'cat5', 204: 'tpv' };
+
 const DEFAULT_CATEGORIES = [
   { id: 13, code: '201', libelle: 'PROMENADE & AFFAIRES' },
   { id: 14, code: '202', libelle: 'TRANSPORT POUR PROPRE COMPTE' },
@@ -468,9 +475,6 @@ export const NewAutoQuotePage = () => {
     return Boolean(categorieContrat && (categorieContrat.toUpperCase().includes('TRANSPORT PUBLIC DE MARCHANDISES') || categorieContrat.toUpperCase().includes('TPM')));
   }, [categorieContrat]);
 
-  // Les options spécifiques de transport s'affichent si la catégorie le requiert (conforme OREOLE)
-  const showTransportOptions = transportCompteAssure || transportPublicMarchandise;
-
   const todayStr = useMemo(() => new Date().toISOString().split('T')[0], []);
   // Date d'émission : toujours la date du jour, jamais saisie (le serveur l'impose aussi)
   const dateEmission = todayStr;
@@ -810,6 +814,42 @@ export const NewAutoQuotePage = () => {
     ? categories.find((cat) => Number(cat.id) === Number(categorieId))
     : null;
   const idTarifCalcul = categorieSelectionnee?.id || offreSelectionneeObj?.idTarif || 1;
+  // Manuel tarifaire NSIA v4 : RC à la charge utile (catégories 202, 203, utilitaires des 207, 208 et 210), à la puissance
+  // (tourisme) ou à la cylindrée (205), d'après les lignes RC du barème (/api/tarif/, CritereRc)
+  const codeCategorieTarif = String(categorieSelectionnee?.code || '');
+  const critereRc = categorieSelectionnee?.critereRc || (['202', '203'].includes(codeCategorieTarif) ? 'CHARGE_UTILE' : '');
+  const moteurTarif = categorieSelectionnee?.moteur || MOTEUR_PAR_CATEGORIE[codeCategorieTarif] || '';
+  const usageTracteur = USAGES_TRACTEUR_ROUTIER.includes(String(usages.find((u) => Number(u.id) === Number(usageId))?.code || ''));
+  const chargeUtileRequise = critereRc === 'CHARGE_UTILE' && !usageTracteur;
+  // NSIA : un tracteur routier n'a la RC du tracteur qu'avec un usage « tracteur routier » (moteurs des catégories 2 et 3)
+  const tracteurSansUsage = Boolean(isNsiaCompany) && ['cat2', 'cat3'].includes(moteurTarif) && codeCategorieTarif !== '209'
+    && /tracteur\s*routier/i.test(String(genreVehicule || '')) && !usageTracteur;
+  // Utilitaire (charge utile, genre ou type) dans une catégorie de tourisme, tarifée à la puissance : à confirmer
+  const vehiculeUtilitaire = Number(chargeUtile) > 0 || GENRES_UTILITAIRES.test(String(genreVehicule || ''))
+    || /utilitaire/i.test(String(typeCommercial || ''));
+  const utilitaireEnTourisme = vehiculeUtilitaire && moteurTarif === 'cat1' && critereRc === 'PUISSANCE';
+  // Assist'Car, catégorie 202 : jusqu'à 3,5 tonnes de charge utile (réglage « Montants du moteur »)
+  const chargeUtileMaxAssistance = Number(parametre('auto.moteur.1.cat2.assistance_charge_utile_max', 3500)) || 3500;
+  const assistanceExclue = Boolean(isNsiaCompany) && codeCategorieTarif === '202' && Number(chargeUtile) > chargeUtileMaxAssistance;
+  // Options de transport : NSIA, catégories calculées par les moteurs 2 et 3 (hors engins de chantier) ; surprimes par
+  // personne transportée (élèves, employés, passagers hors cabine) de la seule catégorie 202. Autres compagnies : libellé.
+  const showTransportOptions = isNsiaCompany
+    ? ['cat2', 'cat3'].includes(moteurTarif) && codeCategorieTarif !== '209'
+    : transportCompteAssure || transportPublicMarchandise;
+  const surprimesParPersonne = isNsiaCompany ? codeCategorieTarif === '202' : showTransportOptions;
+  // Choix devenus sans objet pour le véhicule (assistance au-delà de la charge utile, options de transport masquées) : retirés
+  useEffect(() => {
+    if (assistanceExclue && Number(formuleAssistanceId)) setFormuleAssistanceId(0);
+  }, [assistanceExclue]); // eslint-disable-line react-hooks/exhaustive-deps
+  useEffect(() => {
+    if (!categorieSelectionnee) return;
+    if (!showTransportOptions && carburantAutreMatiere) setCarburantAutreMatiere(false);
+    if (!surprimesParPersonne) {
+      if (transportEleves) setTransportEleves(false);
+      if (transportEmployes) setTransportEmployes(false);
+      if (transportPassagerSupplementaire) setTransportPassagerSupplementaire(false);
+    }
+  }, [categorieSelectionnee?.id, showTransportOptions, surprimesParPersonne]); // eslint-disable-line react-hooks/exhaustive-deps
   // Catégorie 204 : offre « POOL TPV (CAT 204) » (tarif du Pool, Administration > Réglages Automobile > Pool TPV)
   const idOffrePool = Number(parametre('auto.pool_tpv.offre', 0)) || 0;
   const grilleOffre = categories.find((cat) => Number(cat.id) === Number(offreSelectionneeObj?.idTarif));
@@ -1468,12 +1508,27 @@ export const NewAutoQuotePage = () => {
     [!marqueVehicule, 'la marque'],
     [!genreVehicule, 'le genre'],
     [!energie, "l'énergie"],
-    [!(Number(puissanceFiscale) > 0), 'la puissance fiscale'],
+    [!(Number(puissanceFiscale) > 0), codeCategorieTarif === '205' ? 'la cylindrée' : 'la puissance fiscale'],
+    [chargeUtileRequise && !(Number(chargeUtile) > 0), 'la charge utile'],
     [!(Number(nombrePlace) > 0), 'le nombre de places'],
     [!dateMec, 'la date de 1re mise en circulation'],
   ].filter(([manque]) => manque).map(([, libelle]) => libelle);
 
-  const handleAjouterOuMajVehicule = () => {
+  // Manuel NSIA v4 : RC selon la charge utile ou celle du tracteur routier ; utilitaire en catégorie de tourisme à confirmer
+  const MESSAGE_CHARGE_UTILE = 'Renseignez la charge utile du véhicule : la RC de cette catégorie en dépend.';
+  const MESSAGE_TRACTEUR = 'Tracteur routier : choisissez un usage « tracteur routier » pour lui appliquer la RC du tracteur.';
+  const confirmerCategorieUtilitaire = async () => !utilitaireEnTourisme || confirmer({
+    ton: 'attention',
+    titre: `Véhicule utilitaire en catégorie ${codeCategorieTarif} ?`,
+    message: `${Number(chargeUtile) > 0 ? `Charge utile de ${Number(chargeUtile).toLocaleString('fr-FR')} kg` : `Genre « ${genreVehicule} »`} : `
+      + `la catégorie ${codeCategorieTarif} est tarifée à la puissance, comme un véhicule de tourisme.`,
+    consequences: "Un véhicule de transport de marchandises relève de la catégorie 202 (biens de l'assuré) ou 203 (biens de tiers), "
+      + 'dont la RC suit la charge utile.',
+    confirmer: 'Garder la catégorie',
+    annuler: 'Changer de catégorie',
+  });
+
+  const handleAjouterOuMajVehicule = async () => {
     const v = instantaneVehicule();
     if (!v.immatriculation) {
       toastError('Saisissez l\'immatriculation du véhicule.');
@@ -1484,6 +1539,11 @@ export const NewAutoQuotePage = () => {
       toastError(`Renseignez ${manquants.join(', ').replace(/, ([^,]*)$/, ' et $1')} du véhicule ${v.immatriculation}.`);
       return;
     }
+    if (tracteurSansUsage) {
+      toastError(`${v.immatriculation} : ${MESSAGE_TRACTEUR}`);
+      return;
+    }
+    if (editingFlotteIndex === null && !(await confirmerCategorieUtilitaire())) return;
     if (flotteVehicules.some((x, i) => i !== editingFlotteIndex && x.immatriculation === v.immatriculation)) {
       toastError(`Le véhicule ${v.immatriculation} est déjà dans la flotte.`);
       return;
@@ -2511,7 +2571,10 @@ export const NewAutoQuotePage = () => {
             // BAOBAB, EBENE, EBENE PRISME, VTC...) absents de stdcategorie. On garde
             // "categorieId" = IdTarif, exactement l'id attendu par le calcul CIMA.
             const mappedCats = cats
-              .map((t) => ({ id: t.id || t.IdTarif, code: t.CodeCategorie || '', libelle: t.Libelle || t.libelle }))
+              .map((t) => ({
+                id: t.id || t.IdTarif, code: t.CodeCategorie || '', libelle: t.Libelle || t.libelle,
+                critereRc: t.CritereRc || '', moteur: t.MoteurCalcul || '',
+              }))
               .filter((t) => !t.code || t.code.startsWith(BRANCHE_AUTOMOBILE[0]));
             if (mappedCats.length > 0) setCategories(mappedCats);
           }
@@ -3406,6 +3469,12 @@ export const NewAutoQuotePage = () => {
     if (typeContrat !== 'FLOTTE' && sansFormuleSecurite(formuleSecuriteCode) && formulesSecurite.length > 1
       && garanties.some((g) => g.acquise && estSecuriteRoutiere(g) && Number(g.primeNette) > 0 && !aDesSommes(g))) {
       toastError('Choisissez la formule de sécurité routière du véhicule.');
+      setStep(2);
+      return;
+    }
+    // Manuel NSIA v4 : RC selon la charge utile, ou celle du tracteur routier à son usage
+    if (typeContrat !== 'FLOTTE' && ((chargeUtileRequise && !(Number(chargeUtile) > 0)) || tracteurSansUsage)) {
+      toastError(tracteurSansUsage ? MESSAGE_TRACTEUR : MESSAGE_CHARGE_UTILE);
       setStep(2);
       return;
     }
@@ -4395,8 +4464,10 @@ export const NewAutoQuotePage = () => {
               <label className="form-label">Formule d'assistance automobile</label>
               <select
                 className="form-control"
-                value={formuleAssistanceId}
+                value={assistanceExclue ? 0 : formuleAssistanceId}
                 onChange={(e) => setFormuleAssistanceId(Number(e.target.value))}
+                disabled={assistanceExclue}
+                title={assistanceExclue ? `Assist'Car : charge utile jusqu'à ${chargeUtileMaxAssistance.toLocaleString('fr-FR')} kg` : undefined}
               >
                 {sortUniqueBy(formulesAssistance, (a) => a.libelle).map((a) => (
                   <option key={a.id} value={a.id}>
@@ -4533,7 +4604,7 @@ export const NewAutoQuotePage = () => {
             </div>
 
             <div className="form-group">
-              <label className="form-label">Puissance fiscale (CV) (* requis)</label>
+              <label className="form-label">{codeCategorieTarif === '205' ? 'Cylindrée (cm³)' : 'Puissance fiscale (CV)'} (* requis)</label>
               <input
                 type="number"
                 min="1"
@@ -4544,7 +4615,7 @@ export const NewAutoQuotePage = () => {
             </div>
 
             <div className="form-group">
-              <label className="form-label">Charge utile (kg) (* requis)</label>
+              <label className="form-label">Charge utile (kg){chargeUtileRequise ? ' (* requis)' : ''}</label>
               <input
                 type="number"
                 min="0"
@@ -4669,35 +4740,39 @@ export const NewAutoQuotePage = () => {
                     checked={carburantAutreMatiere}
                     onChange={(e) => setCarburantAutreMatiere(e.target.checked)}
                   />
-                  Carburant Autre Matière
+                  {isNsiaCompany ? 'Matières inflammables, explosives ou hydrocarbures' : 'Carburant Autre Matière'}
                 </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#e2e8f0', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={transportEleves}
-                    onChange={(e) => setTransportEleves(e.target.checked)}
-                  />
-                  Transport d'Élèves
-                </label>
+                {surprimesParPersonne && (
+                  <>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#e2e8f0', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={transportEleves}
+                        onChange={(e) => setTransportEleves(e.target.checked)}
+                      />
+                      Transport d'Élèves
+                    </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#e2e8f0', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={transportEmployes}
-                    onChange={(e) => setTransportEmployes(e.target.checked)}
-                  />
-                  Transport d'Employés
-                </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#e2e8f0', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={transportEmployes}
+                        onChange={(e) => setTransportEmployes(e.target.checked)}
+                      />
+                      Transport d'Employés
+                    </label>
 
-                <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#e2e8f0', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={transportPassagerSupplementaire}
-                    onChange={(e) => setTransportPassagerSupplementaire(e.target.checked)}
-                  />
-                  Passager Supplémentaire
-                </label>
+                    <label style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontSize: '0.85rem', color: '#e2e8f0', cursor: 'pointer' }}>
+                      <input
+                        type="checkbox"
+                        checked={transportPassagerSupplementaire}
+                        onChange={(e) => setTransportPassagerSupplementaire(e.target.checked)}
+                      />
+                      {isNsiaCompany ? 'Passagers supplémentaires hors cabine' : 'Passager Supplémentaire'}
+                    </label>
+                  </>
+                )}
               </div>
             </div>
           )}
@@ -4731,7 +4806,7 @@ export const NewAutoQuotePage = () => {
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'left' }}>Marque & Modèle</th>
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'left' }}>Genre</th>
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'left' }}>Offre</th>
-                      <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>Puissance</th>
+                      <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>Puissance, charge utile</th>
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'right' }}>Valeur Vénale</th>
                       {datesParVehicule && <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>Date d'incorporation</th>}
                       <th style={{ padding: '0.6rem 0.8rem', textAlign: 'center' }}>État</th>
@@ -4822,7 +4897,7 @@ export const NewAutoQuotePage = () => {
                               </div>
                             )}
                           </td>
-                          <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center', color: '#cbd5e1' }}>{veh.puissanceFiscale} CV</td>
+                          <td style={{ padding: '0.65rem 0.8rem', textAlign: 'center', color: '#cbd5e1' }}>{veh.puissanceFiscale} CV{Number(veh.chargeUtile) > 0 ? ` · ${Number(veh.chargeUtile).toLocaleString('fr-FR')} kg` : ''}</td>
                           <td style={{ padding: '0.65rem 0.8rem', textAlign: 'right', fontFamily: 'var(--font-mono)', color: '#fff' }}>
                             {Number(veh.valeurVenale || 0).toLocaleString('fr-FR')} F
                           </td>
@@ -4903,7 +4978,15 @@ export const NewAutoQuotePage = () => {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => setStep(3)}
+              onClick={async () => {
+                // Véhicule unique : RC selon la charge utile ou celle du tracteur ; utilitaire en catégorie de tourisme confirmé
+                if (typeContrat !== 'FLOTTE') {
+                  if (chargeUtileRequise && !(Number(chargeUtile) > 0)) { toastError(MESSAGE_CHARGE_UTILE); return; }
+                  if (tracteurSansUsage) { toastError(MESSAGE_TRACTEUR); return; }
+                  if (!(await confirmerCategorieUtilitaire())) { setStep(1); return; }
+                }
+                setStep(3);
+              }}
               style={{ padding: '0.65rem 1.75rem', fontWeight: 700, borderRadius: '8px', background: '#2563eb' }}
             >
               Suivant →

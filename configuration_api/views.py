@@ -1,5 +1,6 @@
 from django.db import connection
 from django.db.models import Count, F, Q, Subquery
+from django.db.models.expressions import RawSQL
 from django.http.response import JsonResponse
 from django_celery_beat.models import (
     ClockedSchedule,
@@ -420,8 +421,24 @@ class CategorieViewSet(viewsets.ModelViewSet):
         return queryset.order_by("CodeCategorie")
 
 
+# Critère de la RC dans les lignes du barème (stdtarifdetail, garantie 1) : tranches de charge utile (catégories 202, 203,
+# 207, 208, 210 utilitaires) ou de puissance (catégories de tourisme, cylindrée en 205)
+CRITERE_RC_TARIF = """
+    CASE WHEN EXISTS (SELECT 1 FROM stdtarifdetail AS d WHERE d.idtarif = stdtarif.idtarif AND d.idgarantie = 1 AND d.tonnagemin > 0)
+              THEN 'CHARGE_UTILE'
+         WHEN EXISTS (SELECT 1 FROM stdtarifdetail AS d WHERE d.idtarif = stdtarif.idtarif AND d.idgarantie = 1 AND d.puissancemin > 0)
+              THEN 'PUISSANCE'
+         ELSE '' END"""
+# Moteur NSIA du tarif (fn_garantie_offre v3) : désigné pour les catégories 207, 208 et 210, sinon celui de la catégorie
+MOTEUR_CALCUL_TARIF = """
+    COALESCE((SELECT m.moteur FROM lephare_auto_tarif_moteur AS m WHERE m.idtarif = stdtarif.idtarif),
+             CASE TRIM(stdtarif.codecategorie) WHEN '201' THEN 'cat1' WHEN '212' THEN 'cat1' WHEN '202' THEN 'cat2'
+                  WHEN '203' THEN 'cat3' WHEN '209' THEN 'cat3' WHEN '205' THEN 'cat5' WHEN '204' THEN 'tpv' ELSE '' END)"""
+
+
 class TarifViewSet(viewsets.ModelViewSet):
-    queryset = Tarif.objects.filter(~Q(IdTarif=0))
+    queryset = Tarif.objects.filter(~Q(IdTarif=0)).annotate(
+        critere_rc=RawSQL(CRITERE_RC_TARIF, []), moteur_calcul=RawSQL(MOTEUR_CALCUL_TARIF, []))
     serializer_class = TarifSerializer
     permission_classes = [
         permissions.IsAuthenticated,

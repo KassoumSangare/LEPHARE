@@ -213,9 +213,20 @@ class CategorieSerializer(serializers.ModelSerializer):
 
 
 class TarifSerializer(serializers.ModelSerializer):
+    # Lus des annotations de TarifViewSet (vides pour un tarif créé ou modifié par cette API) : critère de la RC du barème
+    # (CHARGE_UTILE, PUISSANCE) et moteur de calcul NSIA (cat1, cat2, cat3, cat5, tpv), pour l'écran du devis Automobile
+    CritereRc = serializers.SerializerMethodField()
+    MoteurCalcul = serializers.SerializerMethodField()
+
     class Meta:
         model = Tarif
         fields = "__all__"
+
+    def get_CritereRc(self, obj):
+        return getattr(obj, "critere_rc", None) or ""
+
+    def get_MoteurCalcul(self, obj):
+        return getattr(obj, "moteur_calcul", None) or ""
 
 
 class TarifDetailSerializer(serializers.ModelSerializer):
