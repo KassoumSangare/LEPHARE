@@ -238,6 +238,19 @@ def _carte_client(request, view):
     return "clients.update" if a_le_droit(request.user, "clients.update") else "clients.create"
 
 
+def _image_cheque(request, view):
+    """Image d'un chèque (production/images_cheques.py) : droits du circuit nommé par la route (caisse, commissions, reversements,
+    apporteurs, RAFAS) ; consultation avec le droit de lecture, ajout et retrait avec celui de la saisie (la vue réserve le retrait
+    de l'image d'un autre au responsable du circuit). Circuit inconnu : lecture laissée à la vue (404), écriture fermée."""
+    from production.images_cheques import droits_origine
+
+    trouve = re.match(r"images-cheques/([a-z-]+)/", _chemin(request) or "")
+    droits = droits_origine(trouve.group(1) if trouve else "")
+    if not droits:
+        return CONNECTE if request.method in LECTURES else "parametrage.technique"
+    return droits["lecture"] if request.method in LECTURES else droits["ajout"]
+
+
 def _modification_devis_ou_contrat(request, view):
     """Pièce retirée d'un devis ou d'un contrat (la vue vérifie le droit selon que le contrat est émis ou non)."""
     for droit in ("devis.update", "contrats.update"):
@@ -502,6 +515,10 @@ REGLES = [
     R("GET", r"(contrat|contratdetail|garantiecontrat|garantiesouscritecontrat|quittancecontrat|listevehiculecontrat|"
              r"infovehicule|assureiaparcontrat|listecontratclient|listecontratperiode|contratvoyage|transport/|"
              r"certificattransport|quittance|contratdetgarantie)(/|$)", "contrats.view"),
+    # ---- image des chèques, tous circuits (production/images_cheques.py) : droits du circuit nommé par la route
+    R("GET", r"images-cheques/", _image_cheque),
+    R("POST", r"images-cheques/[a-z-]+/(?P<idobjet>\d+)/?$", _image_cheque, objet="image_cheque", cles=("idobjet",)),
+    R("DELETE", r"images-cheques/[a-z-]+/fichiers/(?P<pk>\d+)/?$", _image_cheque, objet="image_cheque", cles=("pk",)),
     # ---- caisse
     R("POST", r"(contratpourencaissement/|encaissementrecherche/)", "encaissements.view", lecture=True),
     R("POST", r"(encaissement/(?P<pk>\d+)/annuler/|cheques/(?P<id_cheque>\d+)/decaissement/)", "encaissements.cancel",

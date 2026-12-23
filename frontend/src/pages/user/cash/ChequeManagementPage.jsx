@@ -22,6 +22,9 @@ import { ChoixBanque } from '../../../components/cash/BanqueModal';
 import { HistoriqueDecaissements, ReglementsDecaissables } from '../../../components/cash/DecaissementsReglements';
 import { SuiteAnnulation } from '../../../components/cash/SuiteAnnulation';
 import { ChequesUtilises, FicheCheque, estUtilise } from '../../../components/cash/GestionChequesUtilises';
+import {
+  BoutonImagesCheque, ChoixImagesCheque, envoyerImagesCheque, ImagesCheque, useComptesImagesCheque,
+} from '../../../components/cash/ImagesCheque';
 import { aLeDroit } from '../../../utils/droits';
 
 const fcfa = (v) => `${Math.round(Number(v) || 0).toLocaleString('fr-FR')} F`;
@@ -66,8 +69,9 @@ const messageErreur = (err, defaut) => {
   return defaut;
 };
 
-// Ligne d'échéancier : chaque chèque a sa banque (un client peut remettre des chèques de plusieurs banques)
-const ligneVide = (banque = '') => ({ numero: '', montant: 0, date: '', banque });
+// Ligne d'échéancier : chaque chèque a sa banque (un client peut remettre des chèques de plusieurs banques) et, s'il le faut, son
+// image (photo ou PDF), jointe une fois l'échéancier enregistré
+const ligneVide = (banque = '') => ({ numero: '', montant: 0, date: '', banque, images: [] });
 
 // Portefeuille des chèques (stdcheque) : chèques reçus en caisse et chèques remis d'avance par
 // un client avec un échéancier de dépôt ; suivi des chèques annulés (annulation puis réencaissement ; « Annuler » à la place de « Impayé » depuis le 2026-11-11).
@@ -135,6 +139,8 @@ export const ChequeManagementPage = () => {
     [cheques],
   );
   const chequesAffiches = filtre === 'TOUS' ? cheques : cheques.filter((c) => c.statut === filtre);
+  // Nombre d'images jointes à chaque chèque (bouton « Image » de la liste)
+  const [comptesImages, rechargerComptesImages] = useComptesImagesCheque('prime', useMemo(() => cheques.map((c) => c.id), [cheques]));
   const soldeTotal = cheques.filter((c) => c.statut === 'ENCAISSE').reduce((s, c) => s + c.solde, 0);
 
   // ---------------------------------------------------------------------------------------------
@@ -221,6 +227,10 @@ export const ChequeManagementPage = () => {
       });
       success(res.data?.message || 'Échéancier enregistré.');
       setEcheancierOuvert(false);
+      // Images des chèques : le serveur rend les chèques dans l'ordre des lignes ; un échec n'annule pas l'échéancier
+      const ids = res.data?.ids || [];
+      const echecs = (await Promise.all(lignesSaisies.map((l, i) => (l.images?.length ? envoyerImagesCheque('prime', ids[i], l.images) : [])))).flat();
+      if (echecs.length) toastError(`${echecs.length} image(s) de chèque non enregistrée(s) : joignez-les depuis la liste (bouton « Image »).`);
       chargerCheques();
     } catch (err) {
       toastError(messageErreur(err, "L'échéancier n'a pas pu être enregistré."));
@@ -328,6 +338,7 @@ export const ChequeManagementPage = () => {
         references: '',
         date: aujourdhui(),
         reglement: { ...reglementVide(String(cheque.client_nom || '').slice(0, 50)), idMode: String((especes || modes[0])?.idmodeencaissement || '') },
+        images: [],
       };
       setReencaissement(memeCheque ? avecMemeCheque(preparation) : preparation);
     } catch (err) {
@@ -359,7 +370,12 @@ export const ChequeManagementPage = () => {
         id_cheque_impaye: reencaissement.cheque.id,
       });
       success(`${res.data?.message || 'Réencaissement enregistré.'}${res.data?.cheque_reutilise ? ' Le chèque est de nouveau en service.' : ''}`);
+      const images = natureMode(mode).cheque ? reencaissement.images || [] : [];
       setReencaissement(null);
+      if (images.length) {
+        const echecs = await envoyerImagesCheque('prime', res.data?.id_cheque, images);
+        if (echecs.length) toastError(`Image du chèque non enregistrée (${echecs.map((x) => x.erreur).join(', ')}) : joignez-la depuis la liste (bouton « Image »).`);
+      }
       chargerCheques();
       const [ligne] = await cashApi.getDetailsEncaissement(res.data?.id_encaissement);
       await printRecuEncaissement(ligne?.iddetailencaissement, fenetre);
@@ -429,6 +445,8 @@ export const ChequeManagementPage = () => {
       header: 'Actions',
       render: (row) => (
         <div style={{ display: 'flex', gap: '0.35rem', flexWrap: 'wrap' }}>
+          <BoutonImagesCheque origine="prime" idObjet={row.id} nombre={comptesImages[row.id]} onChange={rechargerComptesImages}
+            sousTitre={`Chèque n° ${row.numero_cheque}${row.nom_banque ? ` · ${String(row.nom_banque).trim()}` : ''}${row.client_nom ? ` · ${row.client_nom}` : ''}`} />
           {estUtilise(row) && (
             <button type="button" className="btn btn-secondary" style={{ padding: '0.3rem 0.55rem', fontSize: '0.75rem' }}
               title="Fiche du chèque et suite à donner" onClick={() => setFicheCheque(row.id)}>
@@ -650,13 +668,14 @@ export const ChequeManagementPage = () => {
           </div>
 
           <div style={{ overflowX: 'auto' }}>
-          <table style={{ width: '100%', minWidth: 640, borderCollapse: 'collapse', fontSize: '0.85rem', margin: '0.5rem 0 0.75rem' }}>
+          <table style={{ width: '100%', minWidth: 760, borderCollapse: 'collapse', fontSize: '0.85rem', margin: '0.5rem 0 0.75rem' }}>
             <thead>
               <tr style={{ color: 'var(--text-muted)', textAlign: 'left' }}>
                 <th style={{ padding: '0.35rem' }}>Banque</th>
                 <th style={{ padding: '0.35rem' }}>N° du chèque</th>
                 <th style={{ padding: '0.35rem' }}>Montant</th>
                 <th style={{ padding: '0.35rem' }}>Date de dépôt</th>
+                <th style={{ padding: '0.35rem' }}>Image</th>
                 <th />
               </tr>
             </thead>
@@ -677,6 +696,9 @@ export const ChequeManagementPage = () => {
                   </td>
                   <td style={{ padding: '0.25rem' }}>
                     <input type="date" className="form-control" value={l.date} onChange={(e) => changerLigne(i, 'date', e.target.value)} />
+                  </td>
+                  <td style={{ padding: '0.25rem', whiteSpace: 'nowrap' }}>
+                    <ChoixImagesCheque fichiers={l.images} onChange={(images) => changerLigne(i, 'images', images)} />
                   </td>
                   <td style={{ padding: '0.25rem', width: '1%' }}>
                     <button
@@ -857,6 +879,10 @@ export const ChequeManagementPage = () => {
               valeurs={reencaissement.reglement}
               onChange={(champ, valeur) => setReencaissement((prev) => ({ ...prev, reglement: { ...prev.reglement, [champ]: valeur } }))}
             />
+            {natureMode(modes.find((m) => String(m.idmodeencaissement) === String(reencaissement.reglement.idMode))).cheque && (
+              <ImagesCheque origine="prime" enAttente={reencaissement.images || []}
+                setEnAttente={(maj) => setReencaissement((prev) => ({ ...prev, images: typeof maj === 'function' ? maj(prev.images || []) : maj }))} />
+            )}
             <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.75rem', marginTop: '1rem' }}>
               <button type="button" className="btn btn-secondary" onClick={() => setReencaissement(null)}>Annuler</button>
               <button type="submit" className="btn btn-primary" disabled={envoi}>{envoi ? 'Enregistrement…' : 'Valider le réencaissement'}</button>

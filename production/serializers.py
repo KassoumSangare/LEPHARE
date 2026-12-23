@@ -3010,6 +3010,8 @@ class EncaissementResponseSerializer(serializers.Serializer):
     )
     # Chèque annulé remis en service par cet encaissement : trace écrite sur le chèque (database.reutiliser_cheque_annule)
     cheque_reutilise = serializers.CharField(required=False)
+    # Chèque du portefeuille utilisé (stdcheque), pour y joindre son image
+    id_cheque = serializers.IntegerField(required=False)
 
 
 class ReversementGroupePrimeSerializer(DynamicFieldsSerializer):

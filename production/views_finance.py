@@ -451,7 +451,7 @@ def rechercher_reglements(parametres):
                    COALESCE(NULLIF(TRIM(u.name), ''), NULLIF(TRIM(u.email), ''), 'Compte n° ' || u.id) AS operateur, e.datecheque, e.datereceptioncheque
             FROM stdencaissement e LEFT JOIN account_uranususer u ON u.id = e.idutilisateur WHERE e.idencaissement = ANY(%s)""", [ids])}
     cheques = {c["idencaissement"]: c for c in _lignes(
-        """SELECT op.idencaissement, c.montantinitial, c.soldedisponible, c.statut, c.datedepot
+        """SELECT op.idencaissement, c.idcheque, c.montantinitial, c.soldedisponible, c.statut, c.datedepot
            FROM stdchequeoperation op JOIN stdcheque c ON c.idcheque = op.idcheque WHERE op.idencaissement = ANY(%s)""", [ids])}
     encaisses = {q["numeroquittance"]: q["encaisse"] for q in _lignes(
         "SELECT numeroquittance, COALESCE(mt_encaisse, 0) AS encaisse FROM stdquittance WHERE numeroquittance = ANY(%s)", [list({l["numeroquittance"] for l in brutes})])}
@@ -471,7 +471,8 @@ def rechercher_reglements(parametres):
             }
         cheque = cheques.get(brute["idencaissement"])
         if cheque and not groupe["Cheque"]:
-            groupe["Cheque"] = {"MontantInitial": _nombre(cheque["montantinitial"]), "SoldeDisponible": _nombre(cheque["soldedisponible"]), "Statut": cheque["statut"],
+            groupe["Cheque"] = {"IdCheque": cheque["idcheque"], "MontantInitial": _nombre(cheque["montantinitial"]),
+                                "SoldeDisponible": _nombre(cheque["soldedisponible"]), "Statut": cheque["statut"],
                                 "LibelleStatut": libelles_cheque.get(cheque["statut"], cheque["statut"] or ""), "DateDepot": _iso(cheque["datedepot"])}
         ligne = _ligne_encaissement(brute, restes)
         ligne.update({"IdContrat": brute["idcontrat"], "Operateur": complement["operateur"] or "",
@@ -1742,8 +1743,10 @@ def encaisser_commission(request, id_reclamation):
     from commissions.models import ReclamationCommission
 
     try:
-        enregistrer_reglement(request.data, request.user, id_reclamation=id_reclamation)
+        paiement = enregistrer_reglement(request.data, request.user, id_reclamation=id_reclamation)
     except (ErreurFinance, ValueError) as erreur:  # ValueError : contrôles de DetailPaiementCommission.save
         return _erreur(erreur)
     objet = ReclamationCommission.objects.select_related("compagnie").get(pk=id_reclamation)
-    return Response(_reclamation_json(objet, avec_lignes=True), status=status.HTTP_201_CREATED)
+    # Règlement enregistré et chèque préenregistré débité : l'écran y joint l'image du chèque (production/images_cheques.py)
+    return Response({**_reclamation_json(objet, avec_lignes=True), "IdPaiement": paiement.id,
+                     "IdChequeCommission": paiement.cheque_commission_id}, status=status.HTTP_201_CREATED)

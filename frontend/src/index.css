@@ -5757,6 +5757,9 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
 .guichet-termine-montant { font-size: 2.1rem; font-weight: 900; letter-spacing: -0.02em; color: var(--text-primary); font-variant-numeric: tabular-nums; }
 .guichet-termine-quittances { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; color: var(--text-secondary); }
 .guichet-termine-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 0.6rem; margin-top: 0.4rem; }
+.guichet-termine-images { width: 100%; max-width: 680px; margin: 0.4rem auto 0; text-align: left; }
+.guichet-champs .image-cheque { margin-bottom: 0.8rem; }
+.guichet-info-cheque .bouton-image-cheque { margin-left: auto; }
 
 @media (max-width: 760px) {
   .guichet-etapes { grid-template-columns: repeat(2, minmax(0, 1fr)); }
@@ -5998,6 +6001,18 @@ button.chq-carte:hover .chq-ouvrir svg { transform: translateX(4px); }
   .carte-id-vignette { animation: none; }
   .carte-id-apercu, .carte-id { transition: none; }
   .carte-id-apercu:hover { transform: none; }
+}
+
+/* Image du chèque (components/cash/ImagesCheque.jsx) : vignette au format d'un chèque, bouton des listes avec le nombre d'images */
+.image-cheque-apercu { aspect-ratio: 2.2 / 1; }
+/* Une seule image par chèque : vignette large, sans dépasser la place disponible */
+.image-cheque .carte-id-grille { grid-template-columns: minmax(0, 460px); }
+.bouton-image-cheque { display: inline-flex; align-items: center; gap: 0.3rem; padding: 0.25rem 0.5rem; font-size: 0.78rem; }
+.bouton-image-cheque.avec-images { border-color: var(--primary-500); color: var(--primary-400, #60a5fa); }
+.choix-image-cheque { display: inline-flex; align-items: center; gap: 0.3rem; }
+.bouton-image-cheque-nombre {
+  display: inline-flex; align-items: center; justify-content: center; width: 1.05rem; height: 1.05rem; border-radius: 999px;
+  background: var(--primary-500); color: #fff;
 }
 .pieces-flotte-vehicule.actif { border-color: var(--primary-500); background: rgba(59, 130, 246, 0.12); }
 .pieces-flotte-vehicule:focus-visible { outline: 2px solid var(--border-focus); outline-offset: 1px; }

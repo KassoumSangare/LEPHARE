@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ExternalLink, Loader2, Printer, Search, SearchX, X } from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
 import { StatusBadge } from '../../../components/common/StatusBadge';
+import { BoutonImagesCheque } from '../../../components/cash/ImagesCheque';
 import { useToast } from '../../../context/ToastContext';
 import { printRecuEncaissement } from '../../../utils/exportUtils';
 import { dateFr, fcfa, messageErreurApi } from '../../../utils/financeUtils';
@@ -45,6 +46,9 @@ const CarteReglement = ({ reglement: r }) => {
         <div style={{ display: 'flex', gap: '0.4rem', alignItems: 'center', flexWrap: 'wrap' }}>
           {r.Cheque && <StatusBadge label={`Chèque ${r.Cheque.LibelleStatut.toLowerCase()}`} color={COULEURS_CHEQUE[r.Cheque.Statut] || 'amber'} />}
           {r.Annule && !r.Cheque && <StatusBadge label="Annulé" color="rose" />}
+          {r.Cheque?.IdCheque && (
+            <BoutonImagesCheque origine="prime" idObjet={r.Cheque.IdCheque} libelle="Image" sousTitre={titre} />
+          )}
           <strong style={{ fontSize: '1.1rem', whiteSpace: 'nowrap' }}>{fcfa(r.Montant)} F</strong>
         </div>
       </div>

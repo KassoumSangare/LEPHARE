@@ -6,6 +6,7 @@ import { rafasApi } from '../../../api/endpoints';
 import { useToast } from '../../../context/ToastContext';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import Modal from '../../../components/common/Modal';
+import { envoyerImagesCheque, ImagesCheque } from '../../../components/cash/ImagesCheque';
 import { RechercheClient } from '../../../components/common/RechercheClient';
 import {
   Champ, ChampMontant, EditeurColleges, RepartitionEffectif, budgetColleges, dateFr, entier, entiteCollege, francs, libelleRang, memeNom, montantsFonds, nombre, periode, taux,
@@ -161,7 +162,7 @@ const PointDeDepart = ({ proposition, lecture, onFichier, onOuvrirExistante }) =
 // Premier versement d'une entité : montant reçu (par défaut le montant de son appel de fonds, comme le 1er appel des courriers d'OREOLE :
 // 40 000 000 F pour EXAT AGRICULTURE, 1 200 000 F pour CLUB SAINT MICHEL ; sans montant fixé, ses cotisations annuelles), date, mode,
 // référence ; honoraires de gestion prélevés et fonds des sinistres qui en reste, face au seuil d'alerte de l'entité
-const PremierVersement = ({ v, b, defaut, seuil, appel, prelever, plusieurs, onChange }) => {
+const PremierVersement = ({ v, b, defaut, seuil, appel, prelever, plusieurs, onChange, onImages }) => {
   const frais = prelever ? b.Honoraires + b.Commission : 0;
   const fonds = (Number(v.montant ?? defaut) || 0) - frais;
   return (
@@ -178,6 +179,7 @@ const PremierVersement = ({ v, b, defaut, seuil, appel, prelever, plusieurs, onC
             <Champ libelle="Mode"><select className="form-control" value={v.mode} onChange={(ev) => onChange({ mode: ev.target.value })}>{MODES.map(([x, l]) => <option key={x} value={x}>{l}</option>)}</select></Champ>
             <Champ libelle="Référence"><input className="form-control" value={v.reference || ''} placeholder="N° de virement ou de chèque" onChange={(ev) => onChange({ reference: ev.target.value })} /></Champ>
           </div>
+          {v.mode === 'CHEQUE' && <ImagesCheque origine="rafas" enAttente={v.images || []} setEnAttente={onImages} />}
           <dl className="rafas-versement-calcul">
             <div><dt>Honoraires du gestionnaire</dt><dd>{prelever ? `- ${francs(b.Honoraires)}` : '-'}</dd></div>
             <div><dt>Commission de courtage</dt><dd>{prelever ? `- ${francs(b.Commission)}` : '-'}</dd></div>
@@ -260,6 +262,7 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [etape]);
   const changerVersement = (i, champs) => setVersements((vs) => vs.map((v, j) => (j === i ? { ...v, ...champs } : v)));
+  const changerImages = (i, f) => setVersements((vs) => vs.map((v, j) => (j === i ? { ...v, images: typeof f === 'function' ? f(v.images || []) : f } : v)));
   const verses = versements.filter((v) => v.recu).map((v) => ({ ...v, montant: v.montant ?? versementDefaut(v.entite) }));
   const totalVerse = verses.reduce((s, v) => s + (Number(v.montant) || 0), 0);
   const fraisPreleves = prelever ? verses.reduce((s, v) => { const x = budgetEntite(v.entite); return s + x.Honoraires + x.Commission; }, 0) : 0;
@@ -294,6 +297,13 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
         Versements: verses.map((v) => ({ entite: v.entite, montant: v.montant, date_versement: v.date_versement, mode: v.mode, reference: v.reference, prelever_frais: prelever })),
       });
       const id = r.Convention.idconvention;
+      // Image du chèque de chaque premier versement, rattachée au versement créé ; un échec n'annule pas la convention
+      for (const cree of r.PremiersVersements || []) {
+        const v = verses.find((x) => (x.entite || '') === cree.Entite);
+        if (v?.mode !== 'CHEQUE' || !v.images?.length) continue;
+        const echecs = await envoyerImagesCheque('rafas', cree.IdVersement, v.images);
+        if (echecs.length) toastError(`Image du chèque${verses.length > 1 ? ` de ${v.entite}` : ''} non enregistrée : ${echecs.map((x) => x.erreur).join(', ')}`);
+      }
       // Effectif importé d'office (la convention commence par lui), relevé du même fichier au choix
       const feuilles = [...effectifs, ...(importerReleve ? releves : [])];
       let importe = false;
@@ -388,7 +398,7 @@ const AssistantConvention = ({ ouvert, onFermer, modeles, onCree, onOuvrirExista
             {versements.map((v, i) => (
               <PremierVersement key={v.entite} v={v} b={budgetEntite(v.entite)} defaut={versementDefaut(v.entite)} seuil={montantsEntite(v.entite).seuil}
                 appel={montantsEntite(v.entite).appel} prelever={prelever} plusieurs={versements.length > 1}
-                onChange={(champs) => changerVersement(i, champs)} />
+                onChange={(champs) => changerVersement(i, champs)} onImages={(f) => changerImages(i, f)} />
             ))}
           </div>
         )}

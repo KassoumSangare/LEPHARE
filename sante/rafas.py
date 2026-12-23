@@ -1287,6 +1287,7 @@ def enregistrer_convention(donnees, user, idconvention=None):
         raise ErreurRafas("Statut inconnu.")
     if v.get("code_garant") is not None:
         v["code_garant"] = v["code_garant"].upper()
+    premiers = []
     with transaction.atomic(), connection.cursor() as cursor:
         if idconvention:
             if not _une(cursor, "SELECT 1 AS x FROM lephare_rafas_convention WHERE idconvention = %s", [idconvention]):
@@ -1308,16 +1309,21 @@ def enregistrer_convention(donnees, user, idconvention=None):
             idconvention = cursor.fetchone()[0]
             idexercice = _ecrire_exercice(cursor, idconvention, donnees["Exercice"])
             _liens_proposes(cursor, idconvention, donnees.get("Liens") or [])
-            _premiers_versements(cursor, idexercice, donnees.get("Versements") or [], user)
-    return lire_convention(idconvention)
+            premiers = _premiers_versements(cursor, idexercice, donnees.get("Versements") or [], user)
+    r = lire_convention(idconvention)
+    if premiers:
+        # Versements créés, par entité : l'image du chèque s'y rattache après l'enregistrement (images_cheques, origine rafas)
+        r["PremiersVersements"] = premiers
+    return r
 
 
 def _premiers_versements(cursor, idexercice, versements, user):
     """Premier versement du souscripteur, saisi avec la convention (demande du 2026-12-10 : « à la création de la convention il y a un premier
     montant qui est versé ») : un par entité du groupe au plus ; honoraires de gestion prélevés dessus si demandé (_prelever_frais)."""
     lignes = [v for v in versements if isinstance(v, dict) and str(v.get("montant") or "").strip() not in ("", "0")]
+    crees = []  # versements créés : [{"Entite", "IdVersement"}]
     if not lignes:
-        return
+        return crees
     e = _exercice_de(cursor, idexercice)
     vues = set()
     for v in lignes:
@@ -1327,8 +1333,10 @@ def _premiers_versements(cursor, idexercice, versements, user):
             raise ErreurRafas(f"Un seul premier versement par entité : {entite or e['souscripteur']}.")
         vues.add(normaliser(entite))
         idversement, _entite = _inserer_versement(cursor, e, None, entite, montant, jour, mode, reference, v, user)
+        crees.append({"Entite": str(v.get("entite") or ""), "IdVersement": idversement})
         if _oui(v.get("prelever_frais")):
             _prelever_frais(cursor, e, entite, jour, idversement, user)
+    return crees
 
 
 def _oui(v):
@@ -2552,6 +2560,7 @@ def creer_versement(idexercice, d, user):
         preleves = _prelever_frais(cursor, e, entite, jour, idversement, user) if _oui(d.get("prelever_frais")) else []
     r = fonds(e["idconvention"], {"exercice": idexercice})
     r["Preleves"] = preleves
+    r["IdVersement"] = idversement
     return r
 
 

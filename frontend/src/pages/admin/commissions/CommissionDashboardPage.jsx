@@ -9,6 +9,7 @@ import { financeApi, settingsApi } from '../../../api/endpoints';
 import {
   Anime, Detail, francs, heureMaj, Jauge, MiniBarres, nombre, pluriel, pourcent, Repartition, Section, Tuile,
 } from '../../../components/common/Cockpit';
+import { BoutonImagesCheque, envoyerImagesCheque, ImagesCheque } from '../../../components/cash/ImagesCheque';
 import { ChampChoix, ChampCompagnie, ChampProduit, ChampRecherche, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
 import { MontantSaisi } from '../../../components/common/MontantSaisi';
@@ -144,16 +145,21 @@ const EtatRecapitulatif = ({ recap }) => {
         {reglements.length ? (
           <div className="table-wrapper">
             <table className="data-table">
-              <thead><tr><th>Date</th><th>Compagnie</th><th>N° du règlement</th><th>Bordereau réclamé</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={DROITE}>Quittances</th><th style={DROITE}>Montant du règlement</th><th style={DROITE}>Commissions réglées</th></tr></thead>
+              <thead><tr><th>Date</th><th>Compagnie</th><th>N° du règlement</th><th>Bordereau réclamé</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={DROITE}>Quittances</th><th style={DROITE}>Montant du règlement</th><th style={DROITE}>Commissions réglées</th><th aria-label="Image du chèque" /></tr></thead>
               <tbody>
                 {reglements.map((p) => (
                   <tr key={p.IdPaiement}>
                     <td>{dateFr(p.DatePaiement)}</td><td>{p.Compagnie}</td><td style={{ fontFamily: 'var(--font-mono)' }}>{p.Reference}</td>
                     <td style={{ fontFamily: 'var(--font-mono)' }}>{p.Reclamation}</td><td>{p.Mode}</td><td>{p.ReferencePaiement}</td><td>{p.Banque}</td>
                     <td style={DROITE}>{p.Nombre}</td><td style={DROITE}>{fcfa(p.MontantReglement)}</td><td style={{ ...DROITE, fontWeight: 700 }}>{fcfa(p.Montant)}</td>
+                    <td>
+                      {p.Mode === 'Chèque' && (
+                        <BoutonImagesCheque origine="reglement-commission" idObjet={p.IdPaiement} sousTitre={`Chèque n° ${p.ReferencePaiement}${p.Banque ? ` · ${p.Banque}` : ''}`} />
+                      )}
+                    </td>
                   </tr>
                 ))}
-                <tr style={{ fontWeight: 800 }}><td colSpan={7}>TOTAL</td><td style={DROITE}>{somme(reglements, 'Nombre')}</td><td style={DROITE}>{fcfa(somme(reglements, 'MontantReglement'))}</td><td style={DROITE}>{fcfa(somme(reglements, 'Montant'))}</td></tr>
+                <tr style={{ fontWeight: 800 }}><td colSpan={7}>TOTAL</td><td style={DROITE}>{somme(reglements, 'Nombre')}</td><td style={DROITE}>{fcfa(somme(reglements, 'MontantReglement'))}</td><td style={DROITE}>{fcfa(somme(reglements, 'Montant'))}</td><td /></tr>
               </tbody>
             </table>
           </div>
@@ -365,6 +371,8 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
   const [cheques, setCheques] = useState([]);
   const [choix, setChoix] = useState(null); // IdCheque choisi dans la liste, ou entre deux chèques de même n°
   const [autreCheque, setAutreCheque] = useState(false); // même n°, mais ce n'est pas le chèque préenregistré
+  // Image du chèque saisi directement : jointe au règlement enregistré (ou au chèque préenregistré reconnu par le serveur)
+  const [images, setImages] = useState([]);
   const modeChoisi = useRef(false);
   useEffect(() => {
     if (!reclamation) return undefined;
@@ -372,6 +380,7 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
     setSaisie({ DatePaiement: aujourdhui(), Mode: 'VIR', IdBanque: '', ReferencePaiement: '', Montant: reclamation.Reste, Notes: '' });
     setChoix(null);
     setAutreCheque(false);
+    setImages([]);
     modeChoisi.current = false;
     setLignes(null);
     setParts(new Map());
@@ -525,6 +534,12 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
       success(chequeDebite
         ? `Chèque ${chequeDebite.Numero} débité de ${montantFr(total)} F sur ${pluriel(parts.size, 'affaire', 'affaires')} : solde ${montantFr(ecart)} F.`
         : `Règlement de ${montantFr(montant)} F enregistré sur ${pluriel(parts.size, 'affaire', 'affaires')} (${resultat.Reference} : ${resultat.LibelleStatut}).`);
+      if (!chequeDebite && enCheque && images.length) {
+        const echecs = await (resultat.IdChequeCommission
+          ? envoyerImagesCheque('commission', resultat.IdChequeCommission, images)
+          : envoyerImagesCheque('reglement-commission', resultat.IdPaiement, images));
+        if (echecs.length) toastError(`Image du chèque non enregistrée (${echecs.map((x) => x.erreur).join(', ')}) : joignez-la depuis le bordereau.`);
+      }
       onEnregistre(resultat);
     } catch (err) {
       toastError(`Règlement non enregistré : ${messageErreurApi(err)}`);
@@ -579,6 +594,7 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
           )}
           {chequeDebite && (
             <ChequeReconnu cheque={chequeDebite} titre="Chèque préenregistré reconnu">
+              <BoutonImagesCheque origine="commission" idObjet={chequeDebite.IdCheque} libelle="Image" sousTitre={`Chèque n° ${chequeDebite.Numero}`} />
               {!choisi && <button type="button" className="chq-lien" onClick={saisirAutreCheque}>Autre chèque</button>}
             </ChequeReconnu>
           )}
@@ -596,6 +612,11 @@ const ReglementModal = ({ reclamation, banques, onClose, onEnregistre }) => {
             </ChequeReconnu>
           ))}
           {enCheque && reconnu.dejaEncaisse && <p className="chq-deja" role="status">{reconnu.dejaEncaisse}</p>}
+          {enCheque && saisieDirecte && (
+            <div style={{ gridColumn: '1 / -1' }}>
+              <ImagesCheque origine="reglement-commission" enAttente={images} setEnAttente={setImages} />
+            </div>
+          )}
 
           <div style={{ gridColumn: '1 / -1' }}>
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '0.5rem', marginBottom: '0.4rem' }}>
@@ -723,13 +744,18 @@ const ReclamationModal = ({ reclamation, onClose, onRegler, onAnnuler }) => (
           <>
             <div style={{ fontWeight: 800, margin: '1rem 0 0.4rem' }}>Règlements reçus de l'assureur</div>
             <table className="data-table">
-              <thead><tr><th>Référence</th><th>Date</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={{ textAlign: 'right' }}>Montant</th><th style={{ textAlign: 'right' }}>Sur ce bordereau</th></tr></thead>
+              <thead><tr><th>Référence</th><th>Date</th><th>Mode</th><th>Référence du règlement</th><th>Banque</th><th style={{ textAlign: 'right' }}>Montant</th><th style={{ textAlign: 'right' }}>Sur ce bordereau</th><th aria-label="Image du chèque" /></tr></thead>
               <tbody>
                 {reclamation.Paiements.map((p) => (
                   <tr key={p.IdPaiement}>
                     <td>{p.Reference}</td><td>{dateFr(p.DatePaiement)}</td><td>{p.Mode}</td><td>{p.ReferencePaiement}</td><td>{p.Banque}</td>
                     <td style={{ textAlign: 'right' }}>{fcfa(p.Montant)}{p.AutresBordereaux && <div style={{ fontSize: '0.75rem', color: 'var(--text-muted)' }}>aussi {p.AutresBordereaux}</div>}</td>
                     <td style={{ textAlign: 'right', fontWeight: 700 }}>{fcfa(p.Impute ?? p.Montant)}</td>
+                    <td>
+                      {p.Mode === 'Chèque' && (
+                        <BoutonImagesCheque origine="reglement-commission" idObjet={p.IdPaiement} sousTitre={`Chèque n° ${p.ReferencePaiement}${p.Banque ? ` · ${p.Banque}` : ''}`} />
+                      )}
+                    </td>
                   </tr>
                 ))}
               </tbody>

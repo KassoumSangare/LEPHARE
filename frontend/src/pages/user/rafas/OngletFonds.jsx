@@ -12,6 +12,7 @@ import { messageErreurApi } from '../../../utils/financeUtils';
 import { imprimerAppel, imprimerFacture, imprimerMouvement } from '../../../utils/impressionsRafas';
 import Modal from '../../../components/common/Modal';
 import { ChoixBanque } from '../../../components/cash/BanqueModal';
+import { BoutonImagesCheque, envoyerImagesCheque, ImagesCheque, useComptesImagesCheque } from '../../../components/cash/ImagesCheque';
 import { Cadre, ColonnesSignees, Courbes, Jauge } from '../sante/consommations/graphiques';
 import {
   Badge, Carte, Champ, ChampMontant, Constats, Sommaire, Tableau, Tuile, dateFr, entier, francs, francsCourts, libelleRang, moisFr, pct, periode, seuilFonds,
@@ -182,8 +183,10 @@ const nomBanque = (b) => String(b?.libelle || '').trim();
 const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
   const [d, setD] = useState({});
   const [banques, setBanques] = useState(null);
+  const [images, setImages] = useState([]);
   useEffect(() => {
     if (ouvert) setD({ date_versement: aujourdhui(), montant: appel ? appel.reste : '', mode: null, reference: '', idbanque: null, idappel: appel?.idappel || '', entite: fonds.Entite || '', prelever: null });
+    if (ouvert) setImages([]);
   }, [ouvert, appel, fonds.Entite]);
   useEffect(() => {
     if (!ouvert || banques) return;
@@ -223,6 +226,7 @@ const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
               onChange={(v) => setD({ ...d, idbanque: String(v) })} onBanqueCreee={(b) => setBanques((l) => [...(l || []), b])} />
           </Champ>
         )}
+        {mode === 'CHEQUE' && <div style={{ gridColumn: '1 / -1' }}><ImagesCheque origine="rafas" enAttente={images} setEnAttente={setImages} /></div>}
         {frais && (
           <label className="rafas-importer-aussi" style={{ gridColumn: '1 / -1' }}>
             <input type="checkbox" checked={prelever} onChange={(e) => setD({ ...d, prelever: e.target.checked })} />
@@ -238,7 +242,7 @@ const FormulaireVersement = ({ fonds, appel, ouvert, onFermer, onValider }) => {
         <button type="button" className="btn btn-primary rafas-bouton" disabled={!d.montant || !d.date_versement || (choixEntite && !d.entite)}
           onClick={() => onValider({ date_versement: d.date_versement, montant: d.montant, mode, reference: d.reference,
             banque: avecBanque ? nomBanque((banques || []).find((b) => String(b.idbanque) === idbanque)) : '',
-            idappel: d.idappel || null, entite: d.idappel ? '' : d.entite, prelever_frais: prelever })}><Check size={15} /> Enregistrer</button>
+            idappel: d.idappel || null, entite: d.idappel ? '' : d.entite, prelever_frais: prelever }, mode === 'CHEQUE' ? images : [])}><Check size={15} /> Enregistrer</button>
       </div>
     </Modal>
   );
@@ -566,6 +570,8 @@ const OngletFonds = ({ id, convention, onModifie }) => {
   const mois = useMemo(() => (fonds?.Historique || []).filter((m) => dans(m.Mois)), [fonds, dans]);
   // Historique de la demande de fonds : mois connus (jusqu'au mois en cours ou au dernier mouvement)
   const historique = useMemo(() => mois.filter((m) => m.Appele !== null), [mois]);
+  const idsChequesVerses = useMemo(() => (fonds?.ListeVersements || []).filter((v) => v.mode === 'CHEQUE').map((v) => v.idversement), [fonds?.ListeVersements]);
+  const [comptesImages, rechargerComptesImages] = useComptesImagesCheque('rafas', idsChequesVerses);
   if (!fonds) return <div className="rafas-chargement"><Loader2 size={22} className="spin" /> Situation du fonds…</div>;
   const ex = fonds.Exercice;
   const budget = reel && fonds.BudgetReel ? fonds.BudgetReel : fonds.Budget;
@@ -948,7 +954,12 @@ const OngletFonds = ({ id, convention, onModifie }) => {
             <h3 className="rafas-sous-titre">Versements reçus</h3>
             <Tableau compact colonnes={[
               { cle: 'date_versement', libelle: 'Date', rendu: (v) => dateFr(v.date_versement) }, { cle: 'montant', libelle: 'Montant', nombre: true, rendu: (v) => francs(v.montant) },
-              { cle: 'mode', libelle: 'Mode', rendu: (v) => libelleMode(v.mode) }, { cle: 'reference', libelle: 'Référence' }, { cle: 'banque', libelle: 'Banque' },
+              { cle: 'mode', libelle: 'Mode', rendu: (v) => libelleMode(v.mode) },
+              { cle: 'reference', libelle: 'Référence', rendu: (v) => (v.mode === 'CHEQUE' ? (
+                <span className="avec-images">{v.reference}<BoutonImagesCheque origine="rafas" idObjet={v.idversement} nombre={comptesImages[v.idversement]} onChange={rechargerComptesImages}
+                  titre={`Chèque ${v.reference || ''}`.trim()} sousTitre={`${francs(v.montant)} reçus le ${dateFr(v.date_versement)}`} libelle="Image" /></span>
+              ) : v.reference) },
+              { cle: 'banque', libelle: 'Banque' },
               { cle: 'numero_appel', libelle: 'Appel', rendu: (v) => v.facture_appel || v.numero_appel || '-' },
               ...(vueEnsemble ? [{ cle: 'entite', libelle: 'Entité', rendu: (v) => celluleEntite('versements', v.idversement, v.entite, !v.idappel) }] : []),
               { cle: 'actions', libelle: '', rendu: (v) => peut && (annulation
@@ -1010,11 +1021,16 @@ const OngletFonds = ({ id, convention, onModifie }) => {
           if (appel) imprimerAppel(conv, r, appel);
         }} />
       <FormulaireVersement fonds={fonds} appel={fenetre?.appel} ouvert={fenetre?.type === 'versement'} onFermer={() => setFenetre(null)}
-        onValider={async (d) => {
+        onValider={async (d, images) => {
           const r = await action(() => rafasApi.creerVersement(ex.idexercice, d), null);
           if (!r) return;
           const preleves = (r.Preleves || []).reduce((t, h) => t + Number(h.Montant || 0), 0);
           success(preleves ? `Versement enregistré ; honoraires de gestion prélevés : ${francs(preleves)}.` : 'Versement enregistré.');
+          if (images?.length && r.IdVersement) {
+            const echecs = await envoyerImagesCheque('rafas', r.IdVersement, images);
+            if (echecs.length) toastError(`Image du chèque non enregistrée : ${echecs.map((x) => x.erreur).join(', ')}`);
+            rechargerComptesImages();
+          }
         }} />
       <FormulaireFacture fonds={fonds} beneficiaire={fenetre?.beneficiaire} regularisation={fenetre?.regularisation} ouvert={fenetre?.type === 'facture'} onFermer={() => setFenetre(null)}
         onValider={(d) => action(() => rafasApi.creerHonoraire(ex.idexercice, d), d.beneficiaire === 'COURTIER' ? 'Facture de commission enregistrée.' : 'Honoraires enregistrés.')} />

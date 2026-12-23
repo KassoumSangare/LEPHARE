@@ -5,6 +5,7 @@ import {
 } from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
 import { ChoixBanque } from '../../../components/cash/BanqueModal';
+import { envoyerImagesCheque, ImagesCheque } from '../../../components/cash/ImagesCheque';
 import { Anime, nombre, pluriel } from '../../../components/common/Cockpit';
 import { MontantSaisi } from '../../../components/common/MontantSaisi';
 import { useAuth } from '../../../context/AuthContext';
@@ -148,6 +149,8 @@ const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregist
     DateCheque: cheque?.DateCheque || '', DateReception: cheque?.DateReception || aujourdhui(), Notes: cheque?.Notes || '',
   });
   const [envoi, setEnvoi] = useState(false);
+  // Image du chèque (photo ou PDF) : jointe une fois le chèque enregistré
+  const [images, setImages] = useState([]);
   const fige = cheque?.Debite > 0; // déjà débité : compagnie, banque et n° ne changent plus
   const poser = (cle, valeur) => setSaisie((s) => ({ ...s, [cle]: valeur }));
   const champ = (cle) => (e) => poser(cle, e.target.value);
@@ -164,6 +167,10 @@ const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregist
         : financeApi.preenregistrerCheque({ ...saisie, ...accord })));
       if (!resultat) return;
       success(cheque ? `Chèque ${resultat.Numero} corrigé.` : `Chèque ${resultat.Numero} de ${francsChq(resultat.Montant)} enregistré.`);
+      if (!cheque && images.length) {
+        const echecs = await envoyerImagesCheque('commission', resultat.IdCheque, images);
+        if (echecs.length) toastError(`Image du chèque non enregistrée (${echecs.map((x) => x.erreur).join(', ')}) : joignez-la depuis la fiche du chèque.`);
+      }
       onEnregistre(resultat);
     } catch (err) {
       toastError(`Chèque non enregistré : ${messageErreurApi(err)}`);
@@ -205,6 +212,7 @@ const SaisieCheque = ({ cheque = null, compagnies, banques, onRetour, onEnregist
         </ChequeReconnu>
       ))}
       {reconnu.dejaEncaisse && <p className="chq-deja" role="status">{reconnu.dejaEncaisse}</p>}
+      {!cheque && <ImagesCheque origine="commission" enAttente={images} setEnAttente={setImages} />}
       <details className="chq-plus" open={Boolean(cheque)}>
         <summary><ChevronDown size={16} aria-hidden="true" /> Dates et observations</summary>
         <div>
@@ -501,6 +509,7 @@ const UtiliserCheque = ({ cheque, onRetour, onCorriger, onChange }) => {
             {cheque.Notes && <span>{cheque.Notes}</span>}
             {cheque.Statut === 'ANNULE' && <span>Annulé le {dateFr(cheque.AnnuleLe)} : {cheque.MotifAnnulation}</span>}
           </div>
+          <ImagesCheque origine="commission" idObjet={cheque.IdCheque} />
           {cheque.Statut !== 'ANNULE' && (
             <div className="chq-gestion">
               {peut('commissions.validate') && <button type="button" className="chq-lien" onClick={onCorriger}><Pencil size={14} /> Corriger</button>}

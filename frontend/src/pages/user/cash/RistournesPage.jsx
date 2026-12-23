@@ -3,6 +3,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import { ArrowLeftRight, Ban, Banknote, FileText, Loader2, Printer, Undo2 } from 'lucide-react';
 import { cashApi, settingsApi } from '../../../api/endpoints';
 import { ChoixBanque } from '../../../components/cash/BanqueModal';
+import { BoutonImagesCheque, envoyerImagesCheque, ImagesCheque, useComptesImagesCheque } from '../../../components/cash/ImagesCheque';
 import { AmountInput } from '../../../components/common/AmountInput';
 import { ChampChoix, ChampProduit, ChampRecherche, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
@@ -87,7 +88,10 @@ const FenetreRemboursement = ({ ristourne, modes, banques, onClose, onEnregistre
   const { error: toastError } = useToast();
   const [saisie, setSaisie] = useState({ IdMode: '', Montant: ristourne.Reste, Beneficiaire: ristourne.Client || '', IdBanque: '', Reference: '', DateCheque: '' });
   const [envoi, setEnvoi] = useState(false);
+  // Image du chèque du cabinet, jointe une fois le remboursement enregistré
+  const [images, setImages] = useState([]);
   const mode = modes.find((m) => String(m.IdMode) === String(saisie.IdMode));
+  const parCheque = mode?.Abrege === 'CHQ';
   const changer = (cle, valeur) => setSaisie((s) => ({ ...s, [cle]: valeur }));
   const depasse = Number(saisie.Montant) > ristourne.Reste;
   const incomplet = !mode || !(Number(saisie.Montant) > 0) || depasse || !saisie.Beneficiaire.trim()
@@ -101,6 +105,10 @@ const FenetreRemboursement = ({ ristourne, modes, banques, onClose, onEnregistre
       const resultat = await cashApi.rembourserRistourne(ristourne.IdQuittance, {
         ...saisie, IdMode: Number(saisie.IdMode), IdBanque: mode.Banque ? Number(saisie.IdBanque) : null, DateCheque: mode.Banque ? saisie.DateCheque || null : null,
       });
+      if (parCheque && images.length) {
+        const echecs = await envoyerImagesCheque('ristourne', resultat.IdEncaissement, images);
+        if (echecs.length) toastError(`Image du chèque non enregistrée (${echecs.map((x) => x.erreur).join(', ')}) : joignez-la depuis la liste des ristournes réglées.`);
+      }
       onEnregistre(resultat, `Remboursement de ${fcfa(resultat.Montant)} F enregistré, pièce ${resultat.NumeroPiece}.`);
     } catch (err) {
       toastError(`Remboursement non enregistré : ${messageErreurApi(err)}`);
@@ -149,6 +157,11 @@ const FenetreRemboursement = ({ ristourne, modes, banques, onClose, onEnregistre
             </div>
           )}
         </div>
+        {parCheque && (
+          <div style={{ marginTop: '0.9rem' }}>
+            <ImagesCheque origine="ristourne" enAttente={images} setEnAttente={setImages} />
+          </div>
+        )}
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', marginTop: '1.1rem', flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>Fermer</button>
           <button type="submit" className="btn btn-primary" disabled={incomplet || envoi} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
@@ -298,6 +311,8 @@ const RistournesPage = () => {
     p.Client, p.NumeroPiece, p.Mode, p.Reference, p.Beneficiaire, dateFr(p.Date), p.Montant,
     ...p.Ristournes.flatMap((q) => [q.NumeroQuittance, q.Police]), ...p.PrimesPayees.flatMap((q) => [q.NumeroQuittance, q.Police]),
   ])), [donnees.Reglees, recherche, compagnie, produit]); // eslint-disable-line react-hooks/exhaustive-deps
+  const idsChequesRegles = useMemo(() => (donnees.Reglees || []).filter((p) => p.Cheque).map((p) => p.IdEncaissement), [donnees.Reglees]);
+  const [comptesImages, rechargerComptesImages] = useComptesImagesCheque('ristourne', idsChequesRegles);
   const filtree = Boolean(compagnie || produit || recherche);
   const totalARegler = aRegler.reduce((s, r) => s + r.Reste, 0);
 
@@ -416,6 +431,10 @@ const RistournesPage = () => {
                     <td style={{ ...DROITE, fontWeight: 700 }}>{fcfa(p.Montant)} F</td>
                     <td style={{ whiteSpace: 'nowrap' }}>
                       <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => imprimerBon(p)} title="Bon à faire signer"><Printer size={13} /> Bon</button>{' '}
+                      {p.Cheque && (
+                        <><BoutonImagesCheque origine="ristourne" idObjet={p.IdEncaissement} nombre={comptesImages[p.IdEncaissement]} onChange={rechargerComptesImages}
+                          className="btn btn-secondary" sousTitre={`Chèque ${[p.Banque, p.Reference].filter(Boolean).join(' ')} · ${p.Beneficiaire || p.Client || ''}`} />{' '}</>
+                      )}
                       {p.Ristournes.map((q) => <React.Fragment key={q.NumeroQuittance}><BoutonFacture idContrat={q.IdContrat} numero={q.NumeroQuittance} />{' '}</React.Fragment>)}
                       {peutAnnuler && p.Annulable && <button type="button" className="btn btn-secondary" style={PETIT} onClick={() => annuler(p)}><Ban size={13} /> Annuler</button>}
                     </td>

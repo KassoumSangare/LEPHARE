@@ -36,7 +36,7 @@ from . import minene_connexes, minene_package
 from . import incorporation as incorporation_views
 from . import bns_auto
 from . import bonus_malus_auto
-from . import documents_auto, documents_client
+from . import documents_auto, documents_client, images_cheques
 from . import export_risques_auto
 from . import suppression as suppression_views
 from . import views_archives
@@ -711,6 +711,11 @@ urlpatterns = [
     path("clients/<int:idclient>/pieces-identite/", documents_client.documents_client, name="client-pieces-identite"),
     path("clients/pieces-identite/<int:pk>/fichier/", documents_client.fichier_document, name="client-pieces-identite-fichier"),
     path("clients/pieces-identite/<int:pk>/", documents_client.retirer_document, name="client-pieces-identite-retrait"),
+    # Image des chèques, dans chaque circuit où un chèque est saisi (production/images_cheques.py)
+    path("images-cheques/<slug:origine>/comptes/", images_cheques.comptes, name="images-cheques-comptes"),
+    path("images-cheques/<slug:origine>/<int:idobjet>/", images_cheques.images, name="images-cheques"),
+    path("images-cheques/<slug:origine>/fichiers/<int:pk>/contenu/", images_cheques.contenu, name="images-cheques-contenu"),
+    path("images-cheques/<slug:origine>/fichiers/<int:pk>/", images_cheques.retirer, name="images-cheques-retrait"),
     # Véhicules d'un devis ou d'un contrat Automobile, mono ou flotte, au fichier Excel d'import de NSIA
     path("auto/risques/devis/<int:iddevis>/", export_risques_auto.risques_devis, name="auto-risques-devis"),
     path("auto/risques/contrat/<int:idcontrat>/", export_risques_auto.risques_contrat, name="auto-risques-contrat"),

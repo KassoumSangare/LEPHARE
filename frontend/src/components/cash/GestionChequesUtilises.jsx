@@ -8,6 +8,7 @@ import { StatusBadge } from '../common/StatusBadge';
 import { Modal } from '../common/Modal';
 import { AmountInput } from '../common/AmountInput';
 import { ChoixBanque } from './BanqueModal';
+import { ImagesCheque } from './ImagesCheque';
 import { cashApi } from '../../api/endpoints';
 import { useToast } from '../../context/ToastContext';
 import { formatDate } from '../../utils/dateUtils';
@@ -293,6 +294,8 @@ export const FicheCheque = ({ idCheque, onFermer, onModifie, onReencaisser, banq
               {fiche.Doublons.map((d) => `n° ${d.Numero}, ${d.Banque}, ${d.Statut.toLowerCase()}, ${fcfa(d.Montant)}`).join(' ; ')}
             </p>
           )}
+
+          <ImagesCheque origine="prime" idObjet={idCheque} />
 
           <div className="form-group" style={{ marginBottom: 0 }}>
             <span className="form-label" id="gc-cas">Que s'est-il passé ?</span>

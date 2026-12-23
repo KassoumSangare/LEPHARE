@@ -4684,3 +4684,30 @@ class DocumentClient(models.Model):
         ordering = ["id"]
         verbose_name = "Carte d'identité d'un client"
         verbose_name_plural = "Cartes d'identité des clients"
+
+
+class ImageCheque(models.Model):
+    """Image d'un chèque, photo ou PDF du recto et du verso (production/images_cheques.py, demande du 2026-12-23 : « pour partout
+    les chèques sont utilisés implémenter la possibilité de téléverser le chèque »). Rattachée à l'enregistrement qui porte le
+    chèque dans son circuit (origine + idobjet : chèque de prime du portefeuille, chèque de commission, paiement du cabinet...),
+    sans clé étrangère. cle = banque et n° du chèque réduits (sans espaces, ponctuation, casse ni zéros de tête) : un même chèque
+    qui règle plusieurs enregistrements de la même famille montre partout les mêmes images. Jamais exigée."""
+
+    origine = models.CharField(max_length=24, db_column="origine")
+    famille = models.CharField(max_length=24, db_column="famille")
+    idobjet = models.IntegerField(db_column="idobjet")
+    cle = models.CharField(max_length=120, blank=True, default="", db_column="cle")
+    piece = models.ForeignKey(PieceJointe, on_delete=models.CASCADE, db_column="idpiece", related_name="images_cheque")
+    idoperateur = models.IntegerField(null=True, blank=True, db_column="idoperateur")
+    operateur = models.CharField(max_length=150, blank=True, default="", db_column="operateur")
+    date_creation = models.DateTimeField(auto_now_add=True, db_column="date_creation")
+
+    class Meta:
+        db_table = "lephare_image_cheque"
+        ordering = ["id"]
+        indexes = [
+            models.Index(fields=["origine", "idobjet"], name="image_cheque_objet"),
+            models.Index(fields=["famille", "cle"], name="image_cheque_cle"),
+        ]
+        verbose_name = "Image d'un chèque"
+        verbose_name_plural = "Images des chèques"

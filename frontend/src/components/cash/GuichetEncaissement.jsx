@@ -14,6 +14,7 @@ import { ChoixBanque } from './BanqueModal';
 import { BlocRistournes, champsRistourne, ristournesDuClient, totalRistournes } from './RistournesGuichet';
 import { MontantSaisi } from '../common/MontantSaisi';
 import { champsReglementApi, disponibleCheque, modesGuichet, natureMode, reglementVide, useChequeConnu } from './ChampsReglement';
+import { BoutonImagesCheque, envoyerImagesCheque, ImagesCheque } from './ImagesCheque';
 
 /* =========================================================================
    GUICHET « ENCAISSEMENT DES PRIMES » (demande du 2026-11-25 : « trop d'erreurs ; propose un scénario d'encaissement
@@ -182,6 +183,8 @@ export const GuichetEncaissement = ({
   const [enregistrement, setEnregistrement] = useState(false);
   const [resultat, setResultat] = useState(null);
   const [chequesClient, setChequesClient] = useState([]);
+  // Image du chèque choisie à l'étape du règlement, jointe au chèque une fois l'encaissement enregistré (ImagesCheque.jsx)
+  const [imagesCheque, setImagesCheque] = useState([]);
   const champRecherche = useRef(null);
 
   const { principaux, autres } = useMemo(() => modesGuichet(modes), [modes]);
@@ -239,6 +242,7 @@ export const GuichetEncaissement = ({
     setSelection(Object.fromEntries(retenues.map((l) => [l.cle, l.reste])));
     setAcomptes({});
     setReglement({ ...reglementVide(String(groupe.client || '').slice(0, 50)), ordre: '' });
+    setImagesCheque([]);
     setTentative(false);
     setDoublonConfirme(false);
     setResultat(null);
@@ -250,6 +254,7 @@ export const GuichetEncaissement = ({
     setSelection({});
     setAcomptes({});
     setReglement({ ...reglementVide(), ordre: '' });
+    setImagesCheque([]);
     setResultat(null);
     setTentative(false);
     setDoublonConfirme(false);
@@ -358,6 +363,7 @@ export const GuichetEncaissement = ({
 
   const choisirMode = (mode) => {
     const n = natureMode(mode);
+    if (!n.cheque) setImagesCheque([]);
     setReglement((r) => {
       const base = { ...reglementVide(r.nomEmetteur), ordre: '', idMode: String(mode.idmodeencaissement) };
       // Chèque annulé remis en service depuis le Portefeuille des règlements : proposé tel quel
@@ -456,14 +462,22 @@ export const GuichetEncaissement = ({
         : await cashApi.collectPremium({ ...charge, liste_quittance: listeQuittances });
       const idEncaissement = res.data?.id_encaissement;
       const recu = { idEncaissement, commun: Boolean(packageChoisi) || choisies.length > 1 };
+      const idCheque = nature.cheque ? res.data?.id_cheque || null : null;
       setResultat({
         recu, total, client: groupeChoisi.client, mode: libelleMode, reference: referenceTexte(), message: res.data?.message || '',
         quittances: choisies.map((l) => ({ cle: l.cle, numero: l.numeroQuittance, police: l.numeroPolice, montant: selection[l.cle], solde: selection[l.cle] >= l.reste })),
-        chequeReutilise: Boolean(res.data?.cheque_reutilise), soldeCheque: res.data?.solde_restant_cheque,
+        chequeReutilise: Boolean(res.data?.cheque_reutilise), soldeCheque: res.data?.solde_restant_cheque, idCheque, versionImages: 0,
       });
       setEtape(5);
       onEnregistre?.(res.data, reglement);
+      // Image du chèque : envoyée pendant l'impression du reçu ; un échec n'annule jamais l'encaissement
+      const aJoindre = nature.cheque ? imagesCheque : [];
+      setImagesCheque([]);
+      const envoiImages = aJoindre.length ? envoyerImagesCheque('prime', idCheque, aJoindre) : Promise.resolve([]);
       await imprimerRecu(recu, fenetre);
+      const echecs = await envoiImages;
+      if (aJoindre.length) setResultat((r) => (r ? { ...r, versionImages: r.versionImages + 1 } : r));
+      if (echecs.length) toastError(`Image du chèque non enregistrée (${echecs.map((e) => e.erreur).join(', ')}) : joignez-la de nouveau ci-dessous ou depuis le portefeuille.`);
     } catch (err) {
       console.error('Erreur encaissement :', err.response?.data || err);
       if (fenetre) fenetre.close();
@@ -775,6 +789,9 @@ export const GuichetEncaissement = ({
                     : chequeAnnule
                     ? <><RotateCcw size={14} aria-hidden="true" /> Chèque annulé{chequeConnu.date_annulation ? ` le ${dateFr(chequeConnu.date_annulation)}` : ''}{chequeConnu.motif_annulation ? ` (« ${chequeConnu.motif_annulation} »)` : ''} : remis en service par cet encaissement.</>
                     : <><ScrollText size={14} aria-hidden="true" /> Chèque déjà enregistré : {fcfa(chequeConnu.solde_disponible)} F disponibles sur {fcfa(chequeConnu.montant_initial)} F.</>}
+                  {chequeConnu.id && (
+                    <BoutonImagesCheque origine="prime" idObjet={chequeConnu.id} libelle="Image" sousTitre={`Chèque n° ${chequeConnu.numero_cheque}`} />
+                  )}
                 </div>
               )}
               {nature.cheque && !chequeSansValeur && disponible !== null && (disponible > 0 || chequeConnu?.existe) && (
@@ -801,6 +818,9 @@ export const GuichetEncaissement = ({
                       onChange={(e) => changer('dateReceptionCheque', e.target.value)} />
                   </div>
                 </div>
+              )}
+              {nature.cheque && !chequeSansValeur && (
+                <ImagesCheque origine="prime" enAttente={imagesCheque} setEnAttente={setImagesCheque} />
               )}
 
               {avecOrdre && (
@@ -898,6 +918,9 @@ export const GuichetEncaissement = ({
                   </dd>
                 </div>
               )}
+              {nature.cheque && imagesCheque.length > 0 && (
+                <div><dt>Image du chèque</dt><dd>{imagesCheque[0].nom}</dd></div>
+              )}
               <div><dt>{nature.cheque ? 'Tireur' : abrege(modeChoisi) === 'VIR' ? 'Donneur d\'ordre' : 'Payé par'}</dt><dd>{reglement.nomEmetteur.trim()}</dd></div>
               <div><dt>Date de saisie</dt><dd>{dateFr(aujourdhui())}</dd></div>
             </dl>
@@ -961,6 +984,11 @@ export const GuichetEncaissement = ({
           </ul>
           {resultat.chequeReutilise && <div className="guichet-muet">Chèque annulé remis en service.</div>}
           {Number(resultat.soldeCheque) > 0 && <div className="guichet-muet">Reste sur le chèque : {fcfa(resultat.soldeCheque)} F.</div>}
+          {resultat.idCheque && (
+            <div className="guichet-termine-images">
+              <ImagesCheque key={resultat.versionImages} origine="prime" idObjet={resultat.idCheque} />
+            </div>
+          )}
           <div className="guichet-termine-actions">
             <button type="button" className="btn btn-secondary" onClick={() => imprimerRecu(resultat.recu)}><Printer size={16} /> Réimprimer le reçu</button>
             {resteClient.length > 0 && (

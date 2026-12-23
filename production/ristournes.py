@@ -143,6 +143,7 @@ def ristournes_reglees(cursor, id_encaissement=None):
     pieces = _lignes(cursor, f"""
         SELECT e.idencaissement, TRIM(e.numeropiece) AS numeropiece, e.dateencaissement::date AS jour, e.montantencaissement,
                TRIM(COALESCE(m.libellemodepaiement, '')) AS mode, UPPER(TRIM(COALESCE(m.libellemodepaiement, ''))) = %s AS imputation,
+               UPPER(TRIM(COALESCE(m.abregereglement, ''))) AS abrege,
                COALESCE(NULLIF(TRIM(e.numerocheque), ''), NULLIF(TRIM(e.numerobordereau), ''), NULLIF(TRIM(e.numerorecuoperateur), ''), '') AS reference,
                TRIM(COALESCE(bq.libelle, '')) AS banque, TRIM(COALESCE(e.nomtireurcheque, '')) AS beneficiaire,
                TRIM(COALESCE(e.motifcompensation, '')) AS motif, COALESCE(e.piece_annulee, FALSE) AS annulee,
@@ -186,6 +187,8 @@ def ristournes_reglees(cursor, id_encaissement=None):
         resultat.append({
             "IdEncaissement": p["idencaissement"], "NumeroPiece": p["numeropiece"], "Date": _iso(p["jour"]),
             "Type": "IMPUTATION" if p["imputation"] else "REMBOURSEMENT", "Mode": p["mode"], "Reference": p["reference"],
+            # Chèque du cabinet : son image se joint au remboursement (production/images_cheques.py)
+            "Cheque": p["abrege"] == "CHQ" and not p["imputation"],
             "Banque": p["banque"], "Beneficiaire": p["beneficiaire"], "Motif": p["motif"], "Operateur": p["operateur"],
             "Montant": _nombre(-sum((l["montant_encaissement"] for l in ristournes), Decimal(0))),
             "Client": ristournes[0]["client"] if ristournes else "",

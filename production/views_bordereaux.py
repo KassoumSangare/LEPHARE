@@ -291,7 +291,7 @@ SQL_REGLEMENTS = """
            NULLIF(TRIM(e.numerorecuoperateur), '') AS recu, NULLIF(TRIM(e.compte_compensation), '') AS compensation,
            e.idbanque, CASE WHEN UPPER(TRIM(COALESCE(b.libelle, ''))) IN ('', 'NEANT', 'AUCUNE', 'AUCUN') THEN NULL
                             ELSE TRIM(b.libelle) END AS banque,
-           e.montantencaissement, ch.montantinitial, TRIM(COALESCE(e.numeropiece, '')) AS numeropiece
+           e.montantencaissement, ch.montantinitial, ch.idcheque, TRIM(COALESCE(e.numeropiece, '')) AS numeropiece
     FROM stdencaissement e
     LEFT JOIN stdmodeencaissement m ON m.idmodeencaissement = e.idmodepaiement
     LEFT JOIN stdbanque b ON b.idbanque = e.idbanque
@@ -642,7 +642,9 @@ def lire_bordereau(id_reversement):
                     "Libelle": _libelle_instrument(r["abrege"], r["idmodepaiement"], r["mode"]), "Especes": r["abrege"] == "ESP",
                     "Banque": "" if r["abrege"] == "ESP" else r["banque"] or "", "Numero": r["numerocheque"] or r["numerobordereau"] or "",
                     "Date": _iso(_date_instrument(r)), "Montant": _nombre(_montant_instrument(r)),
-                    "IdEncaissement": r["idencaissement"], "DateAVerifier": _date_a_verifier(r)}
+                    "IdEncaissement": r["idencaissement"], "DateAVerifier": _date_a_verifier(r),
+                    # Chèque du portefeuille, pour afficher son image (production/images_cheques.py)
+                    "IdCheque": r["idcheque"] if r["abrege"] == "CHQ" else None}
                    for r in vus.values()]
     else:
         cheques = ([{"Texte": _paiement_cabinet(e), "TexteCourrier": _paiement_cabinet(e, pour_courrier=True),

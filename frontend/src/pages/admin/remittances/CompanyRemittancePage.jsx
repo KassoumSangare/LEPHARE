@@ -6,6 +6,7 @@ import {
 } from 'lucide-react';
 import { financeApi, settingsApi } from '../../../api/endpoints';
 import { CorrectionEncaissement } from '../../../components/cash/CorrectionEncaissement';
+import { BoutonImagesCheque, envoyerImagesCheque, ImagesCheque } from '../../../components/cash/ImagesCheque';
 import { ChampCompagnie, ChampProduit, EffacerFiltres } from '../../../components/common/FiltresAffaires';
 import { Modal } from '../../../components/common/Modal';
 import { StatusBadge } from '../../../components/common/StatusBadge';
@@ -150,6 +151,8 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
   const { success, error: toastError, warning } = useToast();
   const [decharge, setDecharge] = useState('');
   const [paiement, setPaiement] = useState(paiementVide());
+  // Image du chèque du cabinet, jointe une fois le paiement enregistré
+  const [imagesPaiement, setImagesPaiement] = useState([]);
   const [envoi, setEnvoi] = useState(false);
   // Correction du paiement du cabinet : null, ou { valeurs, motif } ; règlement du client à corriger (bordereau direct)
   const [correction, setCorrection] = useState(null);
@@ -157,6 +160,7 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
   useEffect(() => {
     setDecharge(bordereau?.DateDecharge || '');
     setPaiement(paiementVide());
+    setImagesPaiement([]);
     setCorrection(null);
   }, [bordereau]);
   if (!bordereau) return null;
@@ -189,8 +193,14 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
     await financeApi.validerReversement(b.IdReversement, {
       IdMode: paiement.IdMode, IdBanque: paiement.IdBanque, NumeroCheque: paiement.NumeroCheque, DateReversement: paiement.DatePaiement,
     });
+    if (abregeMode(modes, paiement.IdMode) === 'CHQ' && imagesPaiement.length) {
+      const echecs = await envoyerImagesCheque('reversement', b.IdReversement, imagesPaiement);
+      if (echecs.length) toastError(`Image du chèque non enregistrée (${echecs.map((x) => x.erreur).join(', ')}) : joignez-la de nouveau.`);
+    }
     return financeApi.bordereau(b.IdReversement);
   }, `Paiement du bordereau N° ${b.Numero} enregistré.`);
+  // Chèque du cabinet enregistré : son image se consulte et se complète sur la fiche
+  const chequeCabinet = Boolean(b.PaiementSaisi) && abregeMode(modes, b.PaiementSaisi.IdMode) === 'CHQ';
   const corrigerPaiement = () => action(async () => {
     const resultat = await financeApi.corrigerPaiementBordereau(b.IdReversement, { ...correction.valeurs, Motif: correction.motif.trim() });
     if (resultat.Avertissement) warning(resultat.Avertissement);
@@ -225,6 +235,7 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
         {b.Cheques.map((c) => (
           <span key={c.IdEncaissement || c.Texte} style={{ display: 'inline-flex', alignItems: 'center', gap: '0.6rem', flexWrap: 'wrap' }}>
             {c.Texte}
+            {c.IdCheque && <BoutonImagesCheque origine="prime" idObjet={c.IdCheque} libelle="Image" sousTitre={c.Texte} />}
             <DateAVerifier texte={c.DateAVerifier}
               onCorriger={c.IdEncaissement ? () => setReglementACorriger(c.IdEncaissement) : (peutCorriger ? ouvrirCorrection : null)} />
           </span>
@@ -271,11 +282,22 @@ const BordereauModal = ({ bordereau, modes, banques, onClose, onChange }) => {
       {aPayer && (
         <div className="glass-panel" style={{ padding: '0.8rem 1rem', marginTop: '1rem' }}>
           <PaiementCabinet modes={modes} banques={banques} valeur={paiement} onChange={setPaiement} />
+          {abregeMode(modes, paiement.IdMode) === 'CHQ' && (
+            <div style={{ marginTop: '0.7rem' }}>
+              <ImagesCheque origine="reversement" enAttente={imagesPaiement} setEnAttente={setImagesPaiement} />
+            </div>
+          )}
           <div style={{ display: 'flex', justifyContent: 'flex-end', marginTop: '0.6rem' }}>
             <button type="button" className="btn btn-primary" disabled={envoi || !paiementComplet(modes, paiement)} onClick={payer} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
               <Wallet size={15} /> Enregistrer le paiement
             </button>
           </div>
+        </div>
+      )}
+
+      {chequeCabinet && (
+        <div style={{ marginTop: '1rem' }}>
+          <ImagesCheque origine="reversement" idObjet={b.IdReversement} titre="Image du chèque du cabinet" />
         </div>
       )}
 
@@ -519,6 +541,8 @@ export const CompanyRemittancePage = () => {
   const [selection, setSelection] = useState(new Set());
   const [dateBordereau, setDateBordereau] = useState(aujourdhui());
   const [paiement, setPaiement] = useState(paiementVide());
+  // Image du chèque du cabinet saisi avec le bordereau, jointe au bordereau de reversement généré
+  const [imagesPaiement, setImagesPaiement] = useState([]);
   const [chargement, setChargement] = useState(false);
   const [envoi, setEnvoi] = useState(false);
   const [bordereaux, setBordereaux] = useState([]);
@@ -648,6 +672,12 @@ export const CompanyRemittancePage = () => {
       const emis = resultat.Bordereaux || [];
       success(`${emis.length > 1 ? 'Bordereaux' : 'Bordereau'} ${emis.map((b) => `N° ${b.Numero}`).join(' et ')} généré${emis.length > 1 ? 's' : ''} pour ${nomBordereau}.`);
       if (emis.some((b) => !b.Direct && !b.Valide)) warning('Bordereau de reversement : saisissez le paiement du cabinet avant d\'imprimer le courrier.');
+      const reverse = emis.find((b) => !b.Direct && b.Valide);
+      if (reverse && abregeMode(modes, paiement.IdMode) === 'CHQ' && imagesPaiement.length) {
+        const echecs = await envoyerImagesCheque('reversement', reverse.IdReversement, imagesPaiement);
+        if (echecs.length) toastError(`Image du chèque non enregistrée (${echecs.map((x) => x.erreur).join(', ')}) : joignez-la depuis la fiche du bordereau.`);
+      }
+      setImagesPaiement([]);
       setPaiement(paiementVide());
       setOuvert(emis[0] || null);
       chargerLignes();
@@ -774,6 +804,11 @@ export const CompanyRemittancePage = () => {
             {aReverser.length > 0 && (
               <div style={{ marginTop: '0.8rem', paddingTop: '0.8rem', borderTop: '1px dashed var(--border-subtle)' }}>
                 <PaiementCabinet modes={modes} banques={banques} valeur={paiement} onChange={setPaiement} />
+                {abregeMode(modes, paiement.IdMode) === 'CHQ' && (
+                  <div style={{ marginTop: '0.7rem' }}>
+                    <ImagesCheque origine="reversement" enAttente={imagesPaiement} setEnAttente={setImagesPaiement} />
+                  </div>
+                )}
                 {!paiementComplet(modes, paiement) && (
                   <div style={{ fontSize: '0.78rem', color: 'var(--accent-amber, #d97706)', marginTop: '0.45rem' }}>
                     Pour générer le bordereau de reversement, il reste à saisir : {manquesPaiement(modes, paiement).join(', ')}.

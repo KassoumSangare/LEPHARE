@@ -1924,6 +1924,25 @@ export const piecesIdentiteApi = {
   retirer: async (id) => (await apiClient.delete(`/clients/pieces-identite/${id}/`)).data,
 };
 
+// Image des chèques (production/images_cheques.py) : une photo ou un PDF par chèque (pas de verso), dans chaque circuit où un chèque est
+// saisi. origine : prime (chèque du portefeuille), ristourne, commission (chèque préenregistré), reglement-commission, reversement
+// (paiement du cabinet), apporteur, rafas ; id : l'enregistrement du circuit. Jamais exigée pour enregistrer un règlement
+export const imagesChequeApi = {
+  lister: async (origine, id) => (await apiClient.get(`/images-cheques/${origine}/${id}/`)).data,
+  // remplacer : l'image déjà jointe au chèque est remplacée par celle-ci (une seule image par chèque)
+  ajouter: async (origine, id, fichier, remplacer = false) => {
+    const formulaire = new FormData();
+    formulaire.append('fichier', fichier, fichier.name);
+    if (remplacer) formulaire.append('remplacer', '1');
+    return (await apiClient.post(`/images-cheques/${origine}/${id}/`, formulaire, { headers: { 'Content-Type': 'multipart/form-data' }, timeout: 120000 })).data;
+  },
+  fichier: async (origine, idImage) => (await apiClient.get(`/images-cheques/${origine}/fichiers/${idImage}/contenu/`, { responseType: 'blob', timeout: 120000 })).data,
+  telecharger: async (origine, idImage, nom) => enregistrerFichier(await imagesChequeApi.fichier(origine, idImage), nom),
+  retirer: async (origine, idImage) => (await apiClient.delete(`/images-cheques/${origine}/fichiers/${idImage}/`)).data,
+  // { id: nombre d'images (0 ou 1) } des enregistrements d'une liste qui en ont
+  comptes: async (origine, ids) => (await apiClient.get(`/images-cheques/${origine}/comptes/`, { params: { ids: ids.join(',') } })).data?.Comptes || {},
+};
+
 // Pièces du véhicule Automobile (production/documents_auto.py) : carte grise, visite technique, preuve de paiement.
 // cible : { devis: id } ou { contrat: id }, plus { vehicule: immatriculation } pour un véhicule de flotte (sans vehicule, la
 // liste d'une flotte rend toutes ses pièces et ses véhicules) ; jamais exigées pour enregistrer ni confirmer le devis

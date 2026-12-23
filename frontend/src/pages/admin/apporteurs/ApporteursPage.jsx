@@ -3,6 +3,7 @@ import { Ban, Banknote, Briefcase, CheckCircle2, ChevronDown, ChevronRight, Coin
 import { apporteurApi, settingsApi } from '../../../api/endpoints';
 import BlocApporteursAffaire, { COULEURS_ETAT, COULEURS_STATUT, baseAffichee, conventionAffichee, tarifAffiche } from '../../../components/apporteurs/BlocApporteursAffaire';
 import { ChampCompagnie, ChampProduit } from '../../../components/common/FiltresAffaires';
+import { BoutonImagesCheque, envoyerImagesCheque, ImagesCheque, useComptesImagesCheque } from '../../../components/cash/ImagesCheque';
 import { Modal } from '../../../components/common/Modal';
 import { StatusBadge } from '../../../components/common/StatusBadge';
 import { useToast } from '../../../context/ToastContext';
@@ -350,9 +351,11 @@ const ReglementModal = ({ lignes, apporteur, banques, onClose, onFait }) => {
   const { success, error: toastError } = useToast();
   const [saisie, setSaisie] = useState({ DateReglement: aujourdhui(), Mode: 'VIR', IdBanque: '', Reference: '', Observation: '' });
   const [envoi, setEnvoi] = useState(false);
+  const [images, setImages] = useState([]);
   const total = lignes.reduce((s, l) => s + l.Montant, 0);
   const nonSoldees = lignes.filter((l) => !l.PrimeSoldee);
   const avecBanque = ['VIR', 'CHQ'].includes(saisie.Mode);
+  const parCheque = saisie.Mode === 'CHQ';
 
   const valider = async (e) => {
     e.preventDefault();
@@ -360,6 +363,10 @@ const ReglementModal = ({ lignes, apporteur, banques, onClose, onFait }) => {
     try {
       const r = await apporteurApi.regler({ ...saisie, IdApporteur: lignes[0].IdApporteur, IdBanque: avecBanque ? saisie.IdBanque : null, Commissions: lignes.map((l) => l.IdCommission) });
       success(`Règlement ${r.Numero} enregistré : ${fcfa(r.Montant)} F pour ${r.Commissions} commission${r.Commissions > 1 ? 's' : ''}.`);
+      if (parCheque && images.length && r.IdReglement) {
+        const echecs = await envoyerImagesCheque('apporteur', r.IdReglement, images);
+        if (echecs.length) toastError(`Image du chèque non enregistrée : ${echecs.map((x) => x.erreur).join(', ')}`);
+      }
       onFait();
     } catch (err) {
       toastError(`Règlement non enregistré : ${messageErreurApi(err)}`);
@@ -390,6 +397,7 @@ const ReglementModal = ({ lignes, apporteur, banques, onClose, onFait }) => {
           </Champ>
         )}
         {saisie.Mode !== 'ESP' && <Champ id="ra-ref" libelle={saisie.Mode === 'CHQ' ? 'N° du chèque' : 'Référence'}><input id="ra-ref" required maxLength={60} className="form-control" value={saisie.Reference} onChange={(e) => setSaisie({ ...saisie, Reference: e.target.value })} /></Champ>}
+        {parCheque && <div style={{ gridColumn: '1 / -1' }}><ImagesCheque origine="apporteur" enAttente={images} setEnAttente={setImages} /></div>}
         <Champ id="ra-obs" libelle="Observation" large><input id="ra-obs" maxLength={300} className="form-control" value={saisie.Observation} onChange={(e) => setSaisie({ ...saisie, Observation: e.target.value })} /></Champ>
         <div style={{ gridColumn: '1 / -1', display: 'flex', justifyContent: 'flex-end', gap: '0.5rem' }}>
           <button type="button" className="btn btn-secondary" onClick={onClose}>Annuler</button>
@@ -535,6 +543,8 @@ const OngletReglements = ({ apporteurs, compagnies, filtreApporteur, onRecharger
   const [ouvert, setOuvert] = useState(null);
   const [chargement, setChargement] = useState(false);
   const peutAnnuler = aLeDroit('apporteurs.cancel');
+  const idsCheques = useMemo(() => lignes.filter((r) => r.Mode === 'CHQ').map((r) => r.IdReglement), [lignes]);
+  const [comptesImages, rechargerComptesImages] = useComptesImagesCheque('apporteur', idsCheques);
 
   const charger = useCallback(async () => {
     setChargement(true);
@@ -587,7 +597,10 @@ const OngletReglements = ({ apporteurs, compagnies, filtreApporteur, onRecharger
                   <td>{dateFr(r.DateReglement)}</td>
                   <td><b>{r.Apporteur}</b></td>
                   <td>{r.LibelleMode}{r.Banque && <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)' }}>{r.Banque}</div>}</td>
-                  <td>{r.Reference}</td>
+                  <td>
+                    {r.Reference}
+                    {r.Mode === 'CHQ' && <div style={{ marginTop: '0.2rem' }}><BoutonImagesCheque origine="apporteur" idObjet={r.IdReglement} nombre={comptesImages[r.IdReglement]} onChange={rechargerComptesImages} titre={`Chèque ${r.Reference || ''}`.trim()} sousTitre={`${r.Apporteur} - ${fcfa(r.Montant)} F`} libelle="Image" /></div>}
+                  </td>
                   <td style={{ ...DROITE, fontWeight: 800 }}>{fcfa(r.Montant)} F</td>
                   <td>{r.Operateur}</td>
                   <td>

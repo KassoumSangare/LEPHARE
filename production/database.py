@@ -3204,6 +3204,8 @@ def save_premium_collection(user, input_data):
     }
     if utilisation_cheque:
         res_dict["solde_restant_cheque"] = cheque.solde_disponible
+        # Chèque du portefeuille : l'écran y joint ensuite l'image du chèque (production/images_cheques.py)
+        res_dict["id_cheque"] = cheque.id_cheque
     if trace_reutilisation:
         res_dict["cheque_reutilise"] = trace_reutilisation
     return res_dict
