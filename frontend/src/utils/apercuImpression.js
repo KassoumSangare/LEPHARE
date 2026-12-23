@@ -9,6 +9,8 @@
    l'impression ne part plus d'elle-même, elle se lance depuis l'aperçu.
    ========================================================================= */
 
+import { avecPiedEnBasDePage } from './piedDePage';
+
 const ID_STYLES = 'apercu-impression-styles';
 
 // Icônes (tracés Lucide, comme le reste de l'application)
@@ -237,12 +239,14 @@ export const ouvrirApercuImpression = () => {
     activerActions(false);
   };
 
-  const afficherDocument = (html) => {
-    const message = lireMessage(html);
+  const afficherDocument = (contenu) => {
+    const message = lireMessage(contenu);
     if (message) {
       montrerEtat(message);
       return;
     }
+    // Pied de page en bas de la feuille, contenu court ou long (aperçu, impression et nouvel onglet)
+    const html = avecPiedEnBasDePage(contenu);
     source = html;
     format = /size\s*:\s*A4\s+landscape/i.test(html) ? FORMATS.paysage : FORMATS.portrait;
     panneau.dataset.etat = 'document';
@@ -264,6 +268,7 @@ export const ouvrirApercuImpression = () => {
     sousTitre.textContent = `Format A4 · ${format === FORMATS.paysage ? 'paysage' : 'portrait'}`;
     // Écrire un document efface les écouteurs du cadre : raccourcis remis à chaque document
     doc.addEventListener('keydown', surTouche, true);
+    doc.addEventListener('pieds-de-page', mettreEnPage);
     doc.fonts?.ready.then(mettreEnPage);
     activerActions(true);
     mettreEnPage();
