@@ -5,7 +5,10 @@ Les montants sont en base, jamais dans le code :
 - barème daté d'une compagnie (lephare_accessoire_bareme, lephare_accessoire_regle ; Administration > Accessoires > Barèmes
   datés) : il s'applique aux affaires et avenants qui prennent effet à partir de sa date d'effet, jusqu'au barème suivant ;
 - à défaut, ancien barème (stdaccessoire et réglages IA), sans changement : autres compagnies, affaires antérieures, Santé,
-  offres exclues (MINENE).
+  offres exclues (MINENE) ;
+- engins à 2 ou 3 roues (offre d'un tarif de catégorie 205) : accessoire par engin (fn_get_accessoire_moto, réglage
+  « Accessoire par engin » des montants du moteur, 1 000 F comme au manuel NSIA), quelle que soit la date, comme à
+  l'enregistrement du devis (sp_finalisation_devis).
 
 Le calcul est celui des fonctions PostgreSQL de production 0258 (fn_get_accessoire_police, fn_lephare_accessoire_regle), que
 lisent aussi la tarification et la finalisation des devis : écran, devis, contrat et quittance donnent le même montant. Ce
@@ -31,6 +34,7 @@ TRANSPORT_AERIEN, TRANSPORT_MARITIME, TRANSPORT_TERRESTRE, TRANSPORT_CORPS_RC = 
     "TRANSPORT_AERIEN", "TRANSPORT_MARITIME", "TRANSPORT_TERRESTRE", "TRANSPORT_CORPS_RC")
 AVENANT = "AVENANT_"
 ID_PRODUIT_AUTO = 1
+CATEGORIE_ENGINS = "205"
 # Transport hors GUCE : ligne du barème selon le mode (ferroviaire et fluvial : non prévus par NSIA, réglages transport.cout_*)
 CAS_TRANSPORT = {"AERIEN": TRANSPORT_AERIEN, "MARITIME": TRANSPORT_MARITIME, "TERRESTRE": TRANSPORT_TERRESTRE}
 UNITES = {AUTO_FLOTTE: ("véhicule", "véhicules"), TRANSPORT_TERRESTRE: ("camion", "camions"), "AVENANT_INC": ("véhicule", "véhicules")}
@@ -141,12 +145,27 @@ def part_cabinet(cursor, compagnie):
     return cursor.fetchone()[0]
 
 
+def offre_engins(cursor, offre):
+    """Offre Automobile d'engins à 2 ou 3 roues (tarif de catégorie 205)."""
+    if not offre:
+        return False
+    cursor.execute("SELECT TRIM(t.codecategorie) = %s FROM stdoffre o JOIN stdtarif t ON t.idtarif = o.idtarif WHERE o.idoffre = %s",
+                   [CATEGORIE_ENGINS, offre])
+    ligne = cursor.fetchone()
+    return bool(ligne and ligne[0])
+
+
 def accessoire_police(cursor, compagnie, produit, offre, prime, date_effet, date_expiration=None, vehicules=1):
     """
     Accessoire d'une affaire : {"Total", "Compagnie", "Cabinet", "TaxeAccessoire", "Detail"}. Detail : None à l'ancien barème.
-    Même fonction que la finalisation des devis ; sans production 0258, fn_get_accessoire.
+    Même fonction que la finalisation des devis ; sans production 0258, fn_get_accessoire. Engins à 2 ou 3 roues : accessoire
+    par engin, sans barème.
     """
     parametres = [_d(prime), produit, offre or 0, compagnie, date_effet]
+    if produit == ID_PRODUIT_AUTO and offre_engins(cursor, offre):
+        cursor.execute("SELECT * FROM fn_get_accessoire_moto(%s::numeric, %s, %s, %s, %s::date, %s::integer)", [*parametres, vehicules or 1])
+        compagnie_, cabinet, taxe = [_d(x) for x in (cursor.fetchone() or (0, 0, 0))]
+        return {"Total": compagnie_ + cabinet, "Compagnie": compagnie_, "Cabinet": cabinet, "TaxeAccessoire": taxe, "Detail": None}
     if disponible(cursor):
         cursor.execute("SELECT * FROM fn_get_accessoire_police(%s::numeric, %s, %s, %s, %s::date, %s::date, %s::integer)",
                        [*parametres, date_expiration, vehicules or 1])

@@ -34,9 +34,16 @@ CREATE FUNCTION fn_get_accessoire_ia_nsia(numeric) RETURNS numeric LANGUAGE sql 
 CREATE FUNCTION fn_get_accessoire_compagnie(numeric, integer, integer) RETURNS numeric LANGUAGE sql AS 'SELECT 800::numeric';
 CREATE FUNCTION fn_get_accessoire_intermediaire(numeric, integer) RETURNS numeric LANGUAGE sql AS 'SELECT 0::numeric';
 CREATE FUNCTION fn_get_taux_taxe(integer, integer, integer, date) RETURNS numeric LANGUAGE sql AS 'SELECT 14.5::numeric';
+CREATE TABLE stdtarif (idtarif int PRIMARY KEY, codecategorie varchar(3));
+CREATE TABLE stdoffre (idoffre int PRIMARY KEY, idtarif int);
+CREATE TABLE lephare_parametre (cle varchar(100) PRIMARY KEY, valeur text);
+INSERT INTO stdtarif VALUES (89, '201'), (93, '205');
+INSERT INTO stdoffre VALUES (3, 89), (64, 93);
 """
 FONCTIONS = [("fn_lephare_duree_mois", 1), ("fn_lephare_accessoire_cas", 1), ("fn_lephare_accessoire_bareme", 1),
-             ("fn_lephare_accessoire_regle", 1), ("fn_get_accessoire_police", 1), ("fn_get_accessoire", 5)]
+             ("fn_lephare_accessoire_regle", 1), ("fn_get_accessoire_police", 1), ("fn_get_accessoire", 5),
+             ("fn_lephare_parametre_nombre", 1), ("fn_lephare_auto_constante", 1), ("fn_get_accessoire_moto", 2)]
+ENGINS = 64
 
 
 def _connexion(base):
@@ -107,6 +114,20 @@ class BaremeNsia(SimpleTestCase):
                          {1: 1000, 2: 2500, 3: 2500, 4: 5000, 6: 5000, 7: 6000, 12: 6000})
         # Au-delà de 100 000 F : 1 et 3 mois inchangés, 6 mois au barème annuel sur la prime de la période
         self.assertEqual({m: self.total(100001, expiration=fins[m]) for m in (1, 3, 6)}, {1: 1000, 3: 2500, 6: 9000})
+
+    def test_engins_deux_ou_trois_roues(self):
+        # Manuel NSIA, catégorie 5 : 1 000 F par engin, comme à l'enregistrement du devis, jamais le barème des voitures
+        r = self.police(28951, offre=ENGINS)
+        self.assertEqual((int(r["Total"]), int(r["Compagnie"]), int(r["Cabinet"]), r["Detail"]), (1000, 500, 500, None))
+        self.assertEqual([self.total(28951, offre=ENGINS, vehicules=n) for n in (1, 3)], [1000, 3000])
+        self.assertEqual(self.total(28951, offre=ENGINS, expiration=date(2027, 1, 31)), 1000)
+        self.assertEqual(self.total(28951, offre=ENGINS, effet=VEILLE), 1000)
+        self.assertEqual(self.total(28951, offre=ENGINS, compagnie=AMSA), 1000)
+        self.assertEqual(self.total(28951), 6000)
+        # Montant réglé dans « Montants du moteur »
+        self.cursor.execute("INSERT INTO lephare_parametre VALUES ('auto.moteur.1.cat5.accessoire_par_engin', '1500')")
+        self.addCleanup(self.cursor.execute, "DELETE FROM lephare_parametre")
+        self.assertEqual(self.total(28951, offre=ENGINS), 1500)
 
     # ------------------------------------------------------------ risques divers
     def test_risques_divers(self):
@@ -183,7 +204,7 @@ class SansMigration(SimpleTestCase):
 
     def test_repli(self):
         curseur = mock.MagicMock()
-        curseur.fetchone.side_effect = [(False,), (4500, 4500, 1305), (False,), (False,)]
+        curseur.fetchone.side_effect = [(False,), (False,), (4500, 4500, 1305), (False,), (False,)]
         r = accessoires.accessoire_police(curseur, NSIA, 1, 3, 300000, EFFET, date(2027, 12, 31), 1)
         self.assertEqual((r["Total"], r["Cabinet"], r["Detail"]), (9000, 4500, None))
-        self.assertIn("fn_get_accessoire(", curseur.execute.call_args_list[1].args[0])
+        self.assertIn("fn_get_accessoire(", curseur.execute.call_args_list[2].args[0])
