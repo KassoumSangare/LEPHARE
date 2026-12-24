@@ -280,8 +280,12 @@ def save_contract(input_data):
                 # Renouvellement chez une autre compagnie : affaire nouvelle de la nouvelle compagnie (nouvelle police),
                 # contrat renouvelé marqué après la confirmation (production/changement_compagnie.py)
                 from .changement_compagnie import marquer_ancienne_police, preparer_confirmation
+                from .contrat_precedent import relier_contrat_precedent, verifier_code_intermediaire
 
+                # Devis repris d'URANUS sans lien vers le contrat dont il reprend la police (production/contrat_precedent.py)
+                relier_contrat_precedent(cursor, IdDevis)
                 contrat_renouvele_ailleurs = preparer_confirmation(cursor, IdDevis)
+                verifier_code_intermediaire(cursor, IdDevis)
                 verifier_categorie_police(cursor, IdDevis)
                 verifier_incorporation_non_vide(cursor, IdDevis)
                 # Flotte Automobile : plusieurs devis d'incorporation en cours (un par date), véhicule assuré entre-temps refusé
