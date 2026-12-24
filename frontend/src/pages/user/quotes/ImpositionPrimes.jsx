@@ -151,7 +151,8 @@ export const ImpositionPrimes = ({ quote, auto = false, flotte = false, onAnnule
     }
     setEnregistrement(true);
     try {
-      await quoteApi.updateQuotePrimes({ numero_devis: quote.numerodevis, ...montants });
+      // Identifiant transmis : le numéro est partagé par l'affaire nouvelle, ses renouvellements et ses avenants
+      await quoteApi.updateQuotePrimes({ iddevis, numero_devis: quote.numerodevis, ...montants });
       const devisAJour = await quoteApi.getQuote(iddevis);
       success(`${flotte ? 'Primes du récapitulatif imposées' : 'Primes imposées'} sur le devis ${quote.numerodevis}.`);
       onEnregistre(devisAJour);

@@ -76,7 +76,6 @@ from .database import (
     correction_devis,
     enregistrer_ayant_droit,
     enregistrer_terme_devis,
-    execute_maj_manuelle_primes,
     get_assure_ia,
     get_certificat_transport,
     get_contract_car_list,
@@ -129,6 +128,7 @@ from .exceltopostgresql import export_excel
 from . import avenants as avenants_police
 from . import pieces_jointes
 from .import_assures import import_ia_insured, insert_new_assure
+from .imposition_devis import devis_du_numero, imposer_primes
 from .periode_contrat import objets_periode, periode_a_date, periode_contrat
 from .releve_compte import releve_compte as donnees_releve_compte
 from .reste_encaissement import RELIQUAT_NEGLIGEABLE, reste_a_encaisser
@@ -4506,9 +4506,23 @@ class PrimeUpdateAPIView(APIView):
             validated_data = serializer.validated_data
 
             p_numero_devis = validated_data["numero_devis"]
-            # sp_maj_manuelle_primes ne fait rien, sans erreur, si le numéro ne désigne pas un devis
-            # non archivé ; sur un devis confirmé elle réécrirait la police et sa quittance
-            devis = Devis.objects.filter(numerodevis=p_numero_devis, archive=False).first()
+            # Devis désigné par son identifiant : son numéro est partagé par l'affaire nouvelle, ses renouvellements et
+            # ses avenants (production/imposition_devis.py) ; sur un devis confirmé, l'imposition réécrirait la police
+            # et sa quittance
+            iddevis = validated_data.get("iddevis")
+            if not iddevis:
+                with connection.cursor() as cursor:
+                    vises = devis_du_numero(cursor, p_numero_devis)
+                if len(vises) > 1:
+                    return Response(
+                        {"message": f"Plusieurs devis non confirmés portent le numéro {p_numero_devis} : "
+                                    "rouvrez le devis depuis sa fiche pour imposer ses primes."},
+                        status=status.HTTP_400_BAD_REQUEST,
+                    )
+                iddevis = vises[0] if vises else None
+            devis = Devis.objects.filter(pk=iddevis, archive=False).first() if iddevis else None
+            if devis is not None and (devis.numerodevis or "").strip() != p_numero_devis.strip():
+                devis = None
             if devis is None:
                 return Response(
                     {"message": f"Devis {p_numero_devis} introuvable ou archivé."},
@@ -4534,17 +4548,10 @@ class PrimeUpdateAPIView(APIView):
                 p_taxe, p_prime_ttc = taxe_et_ttc_auto(p_prime_nette, p_cedeao, p_accessoire, p_fga, taux)
 
             try:
-                # Call the utility function to execute the stored procedure
-                execute_maj_manuelle_primes(
-                    p_numero_devis,
-                    p_prime_annuelle,
-                    p_prime_nette,
-                    p_accessoire,
-                    p_taxe,
-                    p_fga,
-                    p_cedeao,
-                    p_prime_ttc,
-                )
+                # Écritures de sp_maj_manuelle_primes sur ce devis seul
+                with transaction.atomic(), connection.cursor() as cursor:
+                    imposer_primes(cursor, devis.iddevis, p_prime_annuelle, p_prime_nette, p_accessoire, p_taxe, p_fga,
+                                   p_cedeao, p_prime_ttc)
 
                 return Response(
                     {

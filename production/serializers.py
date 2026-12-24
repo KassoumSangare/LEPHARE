@@ -3478,6 +3478,9 @@ class PrimeUpdateSerializer(serializers.Serializer):
 
     # CHARACTER VARYING
     numero_devis = serializers.CharField(max_length=255)
+    # Devis visé : son numéro est partagé par l'affaire nouvelle, ses renouvellements et ses avenants
+    # (production/imposition_devis.py) ; absent, le devis est retrouvé par son numéro
+    iddevis = serializers.IntegerField(required=False, allow_null=True, min_value=1)
 
     # NUMERIC (Use DecimalField for precision)
     prime_annuelle = serializers.DecimalField(

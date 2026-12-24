@@ -6,7 +6,7 @@ from decimal import Decimal
 from itertools import chain
 from typing import cast
 
-from django.db import connection, connections, transaction
+from django.db import connection, transaction
 from django.db.models import Sum
 from django.db.utils import DatabaseError
 from rest_framework.exceptions import APIException, ValidationError
@@ -4030,39 +4030,8 @@ def appliquer_garanties_vehicule_flotte(id_devis, id_devis_detail, garanties):
     }
 
 
-def execute_maj_manuelle_primes(
-    p_numero_devis: str,
-    p_prime_annuelle: float,
-    p_prime_nette: float,
-    p_accessoire: float,
-    p_taxe: float,
-    p_fga: float,
-    p_cedeao: float,
-    p_prime_ttc: float,
-):
-    """
-    Executes the public.maj_manuelle_primes stored procedure.
-    """
-    # Get the default database connection
-    with connections["default"].cursor() as cursor:
-        sql = """
-            CALL public.sp_maj_manuelle_primes(%s, %s, %s, %s, %s, %s, %s, %s);
-        """
-
-        # The arguments must be provided as a tuple
-        params = (
-            p_numero_devis,
-            p_prime_annuelle,
-            p_prime_nette,
-            p_accessoire,
-            p_taxe,
-            p_fga,
-            p_cedeao,
-            p_prime_ttc,
-        )
-
-        # Execute the stored procedure
-        cursor.execute(sql, params)
+# Prime imposée d'un devis : production/imposition_devis.py (sp_maj_manuelle_primes retrouve le devis par son numéro,
+# partagé par l'affaire nouvelle, ses renouvellements et ses avenants)
 
 
 def consolider_devis_db(user_id, devis_ids):

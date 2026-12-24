@@ -52,6 +52,7 @@ export const EditQuoteModal = ({ isOpen, onClose, quote, onSuccess }) => {
       // (proratisation selon la durée réelle de la police) : on ne touche donc pas à
       // la prime annuelle d'origine, seuls l'accessoire, la taxe et le TTC sont ajustés.
       await quoteApi.updateQuotePrimes({
+        iddevis: Number(quote.iddevis || quote.raw?.iddevis) || undefined,
         numero_devis: quote.numerodevis,
         prime_annuelle: quote.raw?.primeannuelle || formData.prime_nette,
         prime_nette: formData.prime_nette,

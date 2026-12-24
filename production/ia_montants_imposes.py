@@ -10,7 +10,7 @@ Règle : les montants connus d'un assuré sont gardés (lephare_ia_montants_impo
 - FICHIER : PRIME HT et PRIME TTC du fichier ; accessoire = TTC / (1 + taux de taxe) - HT, au franc ; taxe = TTC - HT - accessoire ;
 - RENOUVELLEMENT : montants de l'assuré sur le contrat renouvelé (ceux du fichier s'ils sont connus, sinon sa part du contrat).
 Application : la prime nette de la ligne est répartie sur ses garanties (au prorata des primes calculées), la taxe de chaque garantie suit son
-taux ; si tous les assurés du devis ont un montant gardé, l'en-tête prend exactement les totaux (sp_maj_manuelle_primes, devis « prime imposée »),
+taux ; si tous les assurés du devis ont un montant gardé, l'en-tête prend exactement les totaux (production/imposition_devis.py, devis « prime imposée »),
 sinon les autres assurés y comptent pour leur prime au tarif et l'accessoire du barème calculé sur leur prime. Une ligne dont les capitaux ou l'offre changent, ou dont la prime est saisie, perd son montant gardé.
 La confirmation ne refinalise pas : le contrat garde ces montants. Ce sont des montants convenus : l'arrondi automatique de la TTC à 5 F ne s'y
 applique pas (même exception que pour la reprise des affaires antérieures, réglage de session lephare.reprise).
@@ -20,6 +20,7 @@ from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal
 
 from django.db import transaction
 
+from .imposition_devis import imposer_primes
 from .imposition_garanties import _taxe_garantie
 
 ID_PRODUIT_IA = 2
@@ -214,7 +215,7 @@ def _appliquer(cursor, id_devis):
     montants = gardes(cursor, id_devis)
     if not montants:
         return 0
-    numero, _p, id_compagnie, date_effet, date_emission, _c, _client, _assure, _flotte, _pn, frais_gestion = devis
+    _numero, _p, id_compagnie, date_effet, date_emission, _c, _client, _assure, _flotte, _pn, frais_gestion = devis
     cursor.execute("SELECT iddevisdetail, TRIM(matricule) FROM stddevisdetail WHERE iddevis = %s ORDER BY iddevisdetail", [id_devis])
     lignes = cursor.fetchall()
     concernees = []
@@ -258,7 +259,9 @@ def _appliquer(cursor, id_devis):
     pa = sum((c[1] for c in contributions.values()), Decimal("0"))
     # Montants convenus : pas d'arrondi automatique de la TTC à 5 F (exception de session, limitée à cette écriture)
     cursor.execute("SELECT set_config('lephare.reprise', 'on', true)")
-    cursor.execute("CALL public.sp_maj_manuelle_primes(%s, %s, %s, %s, %s, %s, %s, %s)", [numero, pa, pn, accessoire, taxe, 0, 0, ttc])
+    # Écritures de sp_maj_manuelle_primes sur ce devis seul : au renouvellement, son numéro est celui des devis confirmés
+    # des années précédentes
+    imposer_primes(cursor, id_devis, pa, pn, accessoire, taxe, 0, 0, ttc)
     cursor.execute("SELECT set_config('lephare.reprise', '', true)")
     # Part du cabinet réglée sur la fiche de la compagnie (NSIA et SUNU : 50 % ; AMSA : 0 %), moitié sans réglage
     cursor.execute("SELECT public.fn_lephare_part_accessoires_cabinet(%s)", [id_compagnie])

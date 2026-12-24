@@ -8,7 +8,8 @@ GET  /api/devis/<iddevis>/imposition-garanties/ : lignes du devis (assuré, mais
      (fn_get_taux_taxe, appliqué à l'accessoire) et montants du devis.
 POST : {"Garanties": [{"Id": iddevisdetgarantie, "PrimeAnnuelle", "PrimeNette"}], "Accessoire", "Taxe", "PrimeTtc"} :
      primes des garanties écrites telles que saisies, taxe de chaque garantie recalculée à son taux, totaux de chaque
-     ligne, puis en-tête par sp_maj_manuelle_primes (devis « prime imposée ») ; la ventilation qu'elle appelle ne change
+     ligne, puis en-tête comme sp_maj_manuelle_primes, sur ce devis seul (production/imposition_devis.py : devis « prime
+     imposée ») ; la ventilation appelée ne change
      rien, les garanties retombant déjà sur la prime nette imposée. Taxe ou TTC absentes : calculées (taxes des
      garanties + taxe de l'accessoire au taux du produit ; prime nette + accessoire + taxe + frais de gestion).
 """
@@ -22,6 +23,8 @@ from rest_framework.decorators import api_view, authentication_classes, permissi
 from rest_framework.response import Response
 
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
+
+from .imposition_devis import imposer_primes
 
 ID_PRODUIT_AUTO = 1
 ID_PRODUIT_IA = 2
@@ -220,8 +223,6 @@ def imposition_garanties(request, pk):
             taxe = taxe_saisie if taxe_saisie is not None else _entier(Decimal(d[10] or 0) + ecart_taxes + (
                 ecart_accessoire * Decimal(str(taux_produit)) / 100 if taux_produit else Decimal("0")))
             ttc = ttc_saisie if ttc_saisie is not None else total_pn + accessoire + taxe + _entier(d[12] or 0)
-            cursor.execute(
-                "CALL public.sp_maj_manuelle_primes(%s, %s, %s, %s, %s, %s, %s, %s)",
-                [d[1], total_pa, total_pn, accessoire, taxe, 0, 0, ttc],
-            )
+            # Écritures de sp_maj_manuelle_primes sur ce devis seul (son numéro est partagé par ses renouvellements)
+            imposer_primes(cursor, pk, total_pa, total_pn, accessoire, taxe, 0, 0, ttc)
         return Response(_lecture(cursor, pk))

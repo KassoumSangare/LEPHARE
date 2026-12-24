@@ -3375,6 +3375,7 @@ export const NewAutoQuotePage = () => {
       // Primes, accessoire, FGA et CEDEAO de l'en-tête gardés, taxe et TTC remises à la règle par le serveur
       try {
         await quoteApi.updateQuotePrimes({
+          iddevis: Number(idDevis),
           numero_devis: devisRouvertRef.current.numero,
           prime_annuelle: t.pa,
           prime_nette: t.pn + t.cedeao,
