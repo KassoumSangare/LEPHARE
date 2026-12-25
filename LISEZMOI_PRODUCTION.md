@@ -35,6 +35,26 @@ servis par l'application elle-même, sans accès à Internet, et les pièces son
   des pages d'erreur détaillées.
 - `DJANGO_ALLOWED_HOSTS` doit contenir au moins `127.0.0.1 localhost` (avec DEBUG=0, Django refuse les autres hôtes).
 - `DB_CONN_MAX_AGE` : laisser 60 (connexions PostgreSQL réutilisées).
+- Passerelle NSIA : les accès (environnement, adresse, identifiant, mot de passe, code intermédiaire, passerelle ouverte,
+  écritures permises) se saisissent dans Gestion des Devis > Connexion NSIA ou Administration > Passerelle NSIA > État
+  > Accès à NSIA (droit « Régler la passerelle NSIA ») ; le mot de passe y est chiffré et n'est jamais réaffiché. Tant que rien n'y a été enregistré, les
+  variables `NSIA_ACTIF`, `NSIA_ENVIRONNEMENT`, `NSIA_URL`, `NSIA_IDENTIFIANT`, `NSIA_MOT_DE_PASSE`, `NSIA_ECRITURES` et
+  `NSIA_INTERMEDIAIRE` de `.env` s'appliquent (`nsia/config.py`). Les écritures (cotations, émissions, encaissements,
+  sinistres) restent fermées tant qu'elles ne sont pas permises. Le serveur doit pouvoir joindre NSIA en HTTPS.
+  Seules les adresses HTTPS des domaines de `NSIA_DOMAINES` (par défaut `nsiaholdingassurances.com` et ses
+  sous-domaines, plusieurs domaines séparés par des virgules) sont acceptées ; aucune redirection n'est suivie et le
+  mot de passe enregistré est à ressaisir dès que l'adresse ou l'identifiant change. Seules les routes NSIA de
+  `ROUTES_PERMISES` (`nsia/passerelle.py`) partent, avec leur nature (lecture ou écriture) ; toute autre est refusée
+  sans être envoyée.
+- Émission des polices chez NSIA (contrat Auto mono ou flotte, souscription Voyage) : fermée tant que
+  `NSIA_EMISSIONS=1` n'est pas posé dans `.env` du serveur, en plus des écritures permises. Ce réglage ne se change pas
+  depuis l'écran. Fermée, la confirmation d'un devis coté par NSIA crée le contrat OREOLE et laisse la police NSIA
+  « Non émise » ; NSIA injoignable à la confirmation, elle reste « À émettre » et s'émet ensuite depuis la fiche du
+  contrat (bouton « Émettre chez NSIA »).
+- Parcours servis par NSIA (compagnie NSIA, affaire nouvelle) : Auto mono et flotte (offre NSIA par véhicule, prix
+  imposé véhicule par véhicule), Voyage (devis Cover-Edge, produit NSIA au choix, prix imposé au devis). Panne, prix
+  illisible, flotte mêlant Pool TPV ou deux produits NSIA : barème ou grille OREOLE, signalé à l'écran. Pool TPV n'est
+  pas encore relié à NSIA.
 
 ## Options de l'API
 

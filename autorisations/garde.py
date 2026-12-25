@@ -178,6 +178,12 @@ def _devis_creer_ou_modifier(request, view):
     return "devis.create"
 
 
+def _cotation_nsia(request, view):
+    """Cotation NSIA d'un devis Auto ou Voyage : modification du devis s'il est désigné, création sinon."""
+    donnees = _donnees(request)
+    return "devis.update" if isinstance(donnees, dict) and donnees.get("iddevis") else "devis.create"
+
+
 def _banque_creation(request, view):
     """Banque créée depuis la caisse (bouton « + » de la banque émettrice) par qui peut encaisser, sinon depuis
     l'administration (paramétrage général)."""
@@ -264,6 +270,25 @@ CLES_CONTRAT = ("idcontrat", "IdContrat", "id_contrat", "contrat_id")
 R = Regle
 # Chemins sans le préfixe /api/ ; première règle applicable retenue.
 REGLES = [
+    # ---- passerelle NSIA (nsia/views.py) : consultation, puis réglage (test, relecture des référentiels, correspondances) ;
+    # le journal des échanges n'a pas de route d'écriture
+    R("GET", r"nsia/(etat|referentiels|correspondances|echanges)(/|$)", "nsia.view"),
+    R("POST", r"nsia/(etat/tester|referentiels/actualiser)/", "nsia.manage", objet="nsia"),
+    R("POST,PUT", r"nsia/correspondances/[a-z]+/(proposer/)?$", "nsia.manage", objet="nsia_correspondance"),
+    # Accès à NSIA (adresse, identifiant, mot de passe chiffré) : lus et modifiés par qui règle la passerelle seulement
+    R("GET,PUT", r"nsia/reglage/?$", "nsia.manage", objet="nsia_reglage"),
+    # Cotation Auto par NSIA depuis l'écran du devis (nsia/auto.py) : droits des devis
+    R("GET", r"nsia/auto/(preparation|cotation)/?$", "devis.view"),
+    R("POST", r"nsia/auto/cotation/(\d+/rattacher/)?$", _cotation_nsia, objet="devis_nsia"),
+    # Devis Voyage par NSIA (nsia/voyage.py) : droits des devis
+    R("GET", r"nsia/voyage/(preparation|cotation)/?$", "devis.view"),
+    R("POST", r"nsia/voyage/cotation/(\d+/(rattacher|produit)/)?$", _cotation_nsia, objet="devis_nsia"),
+    # Émission des polices NSIA (nsia/emission.py) : état (devis), saisie de ses champs (modification du devis), police
+    # émise après coup depuis la fiche du contrat (modification du contrat) ; à la confirmation : droit devis.validate
+    R("GET", r"nsia/emission/\d+/?$", "devis.view"),
+    R("POST", r"nsia/emission/(?P<iddevis>\d+)/saisie/?$", "devis.update", objet="devis", cles=("iddevis",)),
+    R("POST", r"nsia/emission/(?P<iddevis>\d+)/emettre/?$", "contrats.update", objet="devis", cles=("iddevis",)),
+    R("*", r"nsia/", INTERDIT),
     # ---- sécurité : utilisateurs, rôles, journal (autorisations/views_securite.py)
     R("GET", r"securite/moi/", CONNECTE),
     # Cockpit opérationnel : accordé rôle par rôle (Administration > Rôles), puis chaque bloc n'est calculé qu'avec le

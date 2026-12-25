@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { Suspense, lazy, useState, useEffect, useMemo } from 'react';
 import { confirmer } from '../../../utils/dialogue';
 import { poursuivreMalgreDoublons } from '../../../utils/doublonsContrat';
 import { useNavigate } from 'react-router-dom';
@@ -45,7 +45,11 @@ import {
   Printer,
   RefreshCw,
   CalendarX,
+  PlugZap,
 } from 'lucide-react';
+
+// Connexion à NSIA EVO : accès et état de la passerelle (pages/admin/settings/ParametragePasserelleNsiaPage.jsx)
+const ConnexionNsia = lazy(() => import('../../admin/settings/ParametragePasserelleNsiaPage').then((m) => ({ default: m.ConnexionNsia })));
 
 const formatDateTime = (value) => {
   if (!value) return '-';
@@ -83,6 +87,7 @@ export const QuoteListPage = () => {
   const [selectedBranchFilter, setSelectedBranchFilter] = useState(() => new URLSearchParams(window.location.search).get('onglet') || 'ALL');
   // Décompte du registre par branche, calculé sur les devis à confirmer réellement chargés
   const [stats, setStats] = useState({ ALL: 0, CONSOLIDATED: 0 });
+  const [connexionNsia, setConnexionNsia] = useState(false);
   // Mono / flotte (Automobile), individuel / groupe (autres branches) dans l'onglet de branche choisi
   const [typeDevis, setTypeDevis] = useState('tous');
   const [comptesType, setComptesType] = useState({ mono: 0, flotte: 0 });
@@ -694,6 +699,17 @@ export const QuoteListPage = () => {
             <HeartPulse size={16} />
             <span>Devis Oreole Santé</span>
           </button>
+          {aLeDroit('nsia.view') && (
+            <button
+              type="button"
+              className="btn btn-secondary"
+              onClick={() => setConnexionNsia(true)}
+              style={{ display: 'flex', alignItems: 'center', gap: '0.45rem' }}
+            >
+              <PlugZap size={16} />
+              <span>Connexion NSIA</span>
+            </button>
+          )}
           {aLeDroit('rafas.view') && (
             <button
               type="button"
@@ -967,6 +983,14 @@ export const QuoteListPage = () => {
         id={devisASupprimer?.iddevis || devisASupprimer?.id}
         onSupprime={() => { loadQuotes(); loadStats(); }}
       />
+
+      <Modal isOpen={connexionNsia} onClose={() => setConnexionNsia(false)} title="Connexion NSIA" size="large">
+        {connexionNsia && (
+          <Suspense fallback={<div style={{ padding: '1.25rem' }}>Chargement…</div>}>
+            <ConnexionNsia />
+          </Suspense>
+        )}
+      </Modal>
     </div>
   );
 };

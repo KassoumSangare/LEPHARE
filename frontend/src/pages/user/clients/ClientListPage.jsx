@@ -331,9 +331,9 @@ export const ClientListPage = () => {
             nomcomplet: nomcomplet,
             typeclient: isPart ? 'Particulier' : 'Entreprise',
             Particulier: isPart ? 'V' : 'F',
-            IdQualite: c.IdQualite || (isPart ? 1 : 4),
+            IdQualite: c.IdQualite || '', // civilité absente : ni affichée ni enregistrée à la place de l'utilisateur
             IdStatutJuridique: c.IdStatutJuridique || null,
-            civilite: c.civilite || (isPart ? 'Monsieur' : 'Soci?t?'),
+            civilite: c.civilite || '',
             DateNaissance: c.DateNaissance || null,
             LieuNaissance: c.LieuNaissance || '',
             CniPat: c.CniPat || '',

@@ -3489,6 +3489,19 @@ def _confirmation_oreole(donnees):
                         status=status.HTTP_201_CREATED, safe=False)
 
 
+def _confirmation_nsia(donnees, request):
+    """Devis coté par NSIA (Auto, Voyage) : la police est émise chez NSIA avant la confirmation OREOLE. Refus de NSIA ou
+    donnée d'émission manquante : la confirmation s'arrête et l'écran dit quoi compléter (code nsia_emission ou
+    nsia_refus) ; NSIA injoignable ou émission fermée : la confirmation continue, police NSIA à émettre ensuite."""
+    from nsia.emission import avant_confirmation
+
+    arret = avant_confirmation(int(donnees.get("IdDevis") or 0), utilisateur=request.user)
+    if arret is None:
+        return None
+    code_http, corps = arret
+    return JsonResponse([{"ObjectId": 0, "OutputMessage": corps["error"], **corps}], status=code_http, safe=False)
+
+
 def _confirmation_correction(donnees, request):
     """Devis rouvert par une correction par fichier (Administration > Corrections) : sa confirmation refait le contrat d'origine
     (même police, même quittance, encaissements gardés) au lieu d'en créer un nouveau (production/correction_fichier.py)."""
@@ -3549,6 +3562,10 @@ def create_contract(request):
         reponse_correction = _confirmation_correction(confirmationdevis_data, request)
         if reponse_correction is not None:
             return reponse_correction
+        # Devis coté par NSIA : police émise chez NSIA avant le contrat OREOLE (nsia/emission.py)
+        reponse_nsia = _confirmation_nsia(confirmationdevis_data, request)
+        if reponse_nsia is not None:
+            return reponse_nsia
         reponse_oreole = _confirmation_oreole(confirmationdevis_data)
         if reponse_oreole is not None:
             return reponse_oreole

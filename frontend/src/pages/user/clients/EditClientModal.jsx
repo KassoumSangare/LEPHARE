@@ -143,9 +143,10 @@ export const EditClientModal = ({ isOpen, onClose, client, onSave }) => {
       const initial = {
         typeclient: isPart ? 'Particulier' : 'Entreprise',
         Particulier: isPart ? 'V' : 'F',
-        IdQualite: client.IdQualite || (isPart ? 1 : 4),
+        // Civilité absente de la fiche : « Choisir », jamais une valeur supposée
+        IdQualite: client.IdQualite || '',
         IdStatutJuridique: isPart ? '' : (client.IdStatutJuridique || ''),
-        civilite: client.civilite || (isPart ? 'Monsieur' : 'Société'),
+        civilite: client.civilite || '',
         nom: client.nom || client.Nom || '',
         Nom: client.Nom || client.nom || '',
         prenom: isPart ? (client.prenom || client.Prenoms || '') : '',
@@ -214,7 +215,7 @@ export const EditClientModal = ({ isOpen, onClose, client, onSave }) => {
       Prenoms: isEntreprise ? '' : donnees.prenom,
       nomcomplet: isEntreprise ? donnees.nom : `${donnees.nom} ${donnees.prenom}`.trim(),
       Particulier: isEntreprise ? 'F' : 'V',
-      civilite: selectedQualite ? selectedQualite.Libelle : (isEntreprise ? 'Société' : 'Monsieur'),
+      civilite: selectedQualite ? selectedQualite.Libelle : '',
       ville: selectedVille ? selectedVille.Libelle : donnees.ville,
       profession: selectedProf ? selectedProf.Libelle : donnees.profession,
       libelleprofession: selectedProf ? selectedProf.Libelle : donnees.profession,
@@ -284,7 +285,7 @@ export const EditClientModal = ({ isOpen, onClose, client, onSave }) => {
                     name="typeclient_edit"
                     value="Particulier"
                     checked={formData.typeclient === 'Particulier'}
-                    onChange={() => setFormData({ ...formData, typeclient: 'Particulier', Particulier: 'V', IdQualite: 1, IdStatutJuridique: '', idtypeclient: 1, idtypeassure: 1 })}
+                    onChange={() => setFormData({ ...formData, typeclient: 'Particulier', Particulier: 'V', IdQualite: '', IdStatutJuridique: '', idtypeclient: 1, idtypeassure: 1 })}
                   />
                   Personne physique
                 </label>
@@ -294,7 +295,7 @@ export const EditClientModal = ({ isOpen, onClose, client, onSave }) => {
                     name="typeclient_edit"
                     value="Entreprise"
                     checked={formData.typeclient === 'Entreprise'}
-                    onChange={() => setFormData({ ...formData, typeclient: 'Entreprise', Particulier: 'F', IdQualite: 4, prenom: '', idtypeclient: 2, idtypeassure: 2 })}
+                    onChange={() => setFormData({ ...formData, typeclient: 'Entreprise', Particulier: 'F', IdQualite: '', prenom: '', idtypeclient: 2, idtypeassure: 2 })}
                   />
                   Personne morale
                 </label>
@@ -319,9 +320,9 @@ export const EditClientModal = ({ isOpen, onClose, client, onSave }) => {
                   value={qualitesProposees.some((q) => q.IdQualite === Number(formData.IdQualite)) ? formData.IdQualite : ''}
                   onChange={(e) => setFormData({ ...formData, IdQualite: Number(e.target.value) })}
                 >
-                  {/* Fiche reprise dont la qualité ne correspond pas au type de personne */}
+                  {/* Civilité absente, ou qualité d'une fiche reprise qui ne correspond pas au type de personne */}
                   {!qualitesProposees.some((q) => q.IdQualite === Number(formData.IdQualite)) && (
-                    <option value="" disabled>-- Sélectionner --</option>
+                    <option value="" disabled>Choisir</option>
                   )}
                   {qualitesProposees.map((q) => (
                     <option key={q.IdQualite} value={q.IdQualite}>

@@ -90,6 +90,8 @@ import {
   texteFranchise,
   texteSommesGarantie,
 } from '../../../utils/sommesGarantiesAuto';
+import { EtatCotationNsia, PanneauCotationNsia, useCotationNsia } from './nsia/CotationNsia';
+import { PanneauCotationFlotteNsia, useCotationFlotteNsia } from './nsia/CotationFlotteNsia';
 
 // Références conformes Django std & CIMA pour fallback instantané si API indisponible
 // Code branche CIMA (stdbranche) du produit Automobile : seules les catégories 2xx sont proposées
@@ -624,13 +626,17 @@ export const NewAutoQuotePage = () => {
   // Une garantie retirée, décochée, ajoutée ou dont la prime est saisie suspend la grille (retour au barème).
   const [tarifDirect, setTarifDirect] = useState(null);
   const [choixTarifDirect, setChoixTarifDirect] = useState({ idLigne: null, actif: true, suspendu: false });
+  // Prix rendu par NSIA EVO pour ce devis (nsia/CotationNsia.jsx, plus bas) : « NSIA fait la loi », il remplace le barème,
+  // le tarif à lecture directe et toute imposition ; null tant que NSIA n'a pas coté la saisie (panne : barème OREOLE)
+  const [montantsNsia, setMontantsNsia] = useState(null);
+  const nsiaApplique = typeContrat !== 'FLOTTE' && Boolean(montantsNsia);
   const [tarifDirectParDefaut] = useState(() => {
     const parametres = new URLSearchParams(window.location.search);
     return !parametres.get('edit') && parametres.get('renouvellement') !== '1';
   });
   // Sécurité routière ajoutée à l'offre par la formule choisie : la grille ne la comprend pas, le devis est calculé au barème
   const securiteAjoutee = garanties.some((g) => g.ajoutFormule && g.acquise);
-  const tarifDirectActif = typeContrat !== 'FLOTTE' && Boolean(tarifDirect) && !securiteAjoutee
+  const tarifDirectActif = typeContrat !== 'FLOTTE' && Boolean(tarifDirect) && !securiteAjoutee && !montantsNsia
     && (choixTarifDirect.idLigne === tarifDirect.IdLigne ? choixTarifDirect.actif : tarifDirectParDefaut);
   const choisirTarifDirect = (actif) => {
     if (!tarifDirect) return;
@@ -692,7 +698,7 @@ export const NewAutoQuotePage = () => {
   const tauxTaxe = accessoireGaranties?.taux || TAUX_TAXE_AUTO;
   const calculFinancier = useMemo(() => {
     const vehiculesCount = typeContrat === 'FLOTTE' ? Math.max(1, flotteVehicules.length) : 1;
-    const estSaisi = (champ) => impositionActive && editedExtras[champ] != null && editedExtras[champ] !== '';
+    const estSaisi = (champ) => !nsiaApplique && impositionActive && editedExtras[champ] != null && editedExtras[champ] !== '';
     const imposer = (champ, valeurCalculee) => (estSaisi(champ) ? Number(editedExtras[champ]) : valeurCalculee);
 
     // Accessoire et taxe sur accessoire : ceux de la prime nette affichée une fois connus, sinon
@@ -703,7 +709,15 @@ export const NewAutoQuotePage = () => {
 
     // Tarif à lecture directe appliqué : ses montants tels que publiés par la compagnie. Sinon, devis rouvert et
     // garanties intactes : on reprend exactement les totaux enregistrés
-    const base = tarifDirectActif
+    const base = nsiaApplique
+      ? {
+        // Prime annuelle : la prime nette NSIA sur un an, sinon celle du barème (NSIA ne la donne pas)
+        pa: Number(dureeId) === 4 ? montantsNsia.pn
+          : calculerTotauxDevisAuto({ garanties, ligneCumul: cumulAccessoire, vehiculesCount, tauxTaxe }).pa,
+        pn: montantsNsia.pn, taxe: montantsNsia.taxe, fga: montantsNsia.fga, accessoire: montantsNsia.accessoire,
+        cedeao: montantsNsia.cedeao, ttc: montantsNsia.ttc,
+      }
+      : tarifDirectActif
       ? {
         pa: tarifDirect.PrimeAnnuelle, pn: tarifDirect.PrimeNette, taxe: tarifDirect.Taxe, fga: tarifDirect.Fga,
         accessoire: tarifDirect.Accessoire, cedeao: tarifDirect.Cedeao, ttc: tarifDirect.PrimeTtc,
@@ -728,7 +742,7 @@ export const NewAutoQuotePage = () => {
         ttc: Number(editedExtras.ttc), cedeao: finalCedeao, fga: finalFga, accessoire: finalAccessoire, taux: tauxTaxe, arrondir: arrondirTtc,
       })
       : imposer('pn', base.pn);
-    const finalTaxe = taxeAuto(finalPN, finalAccessoire, tauxTaxe);
+    const finalTaxe = nsiaApplique ? base.taxe : taxeAuto(finalPN, finalAccessoire, tauxTaxe);
 
     // TTC toujours égale à la somme des montants affichés, même pour un devis rouvert ou une grille
     const finalTtc = arrondirTtc(finalPN + finalCedeao + finalFga + finalTaxe + finalAccessoire);
@@ -759,7 +773,25 @@ export const NewAutoQuotePage = () => {
     tarifDirectActif,
     tarifDirect,
     tauxTaxe,
+    nsiaApplique,
+    montantsNsia,
+    dureeId,
   ]);
+
+  // Prime TTC qu'OREOLE donnerait pour la même saisie (tarif à lecture directe ou barème, sans imposition) : gardée avec
+  // la cotation NSIA à l'enregistrement, pour l'écart affiché à l'écran et sur les fiches du devis et du contrat
+  const baremeOreoleTtc = useMemo(() => {
+    if (typeContrat === 'FLOTTE' || !garanties.some((g) => g.acquise)) return null;
+    // Devis rouvert, garanties intactes : leurs primes sont celles enregistrées (prix NSIA ventilé), pas le barème
+    if (garanties === garantiesEnregistreesRef.current) return null;
+    const grille = Boolean(tarifDirect) && !securiteAjoutee
+      && (choixTarifDirect.idLigne === tarifDirect.IdLigne ? choixTarifDirect.actif : tarifDirectParDefaut);
+    if (grille) return Math.round(Number(tarifDirect.PrimeTtc) || 0) || null;
+    const cumulAccessoire = (accessoireGaranties?.base === baseAccessoire && accessoireGaranties) || ligneCumul || accessoireGaranties;
+    const totaux = calculerTotauxDevisAuto({ garanties, ligneCumul: cumulAccessoire, vehiculesCount: 1, tauxTaxe });
+    return Math.round(Number(arrondirMontant(totaux.ttc, 1)) || 0) || null;
+  }, [typeContrat, garanties, tarifDirect, securiteAjoutee, choixTarifDirect, tarifDirectParDefaut, accessoireGaranties,
+    baseAccessoire, ligneCumul, tauxTaxe]);
 
   // Valeur affichée dans une tuile éditable : la saisie si elle existe, sinon le total calculé
   const valeurTuile = (champ, valeurCalculee) => editedExtras[champ] ?? String(valeurCalculee);
@@ -2049,6 +2081,68 @@ export const NewAutoQuotePage = () => {
   const [editNumeroDevis, setEditNumeroDevis] = useState('');
   const enRenouvellement = renouvellementParam || editIdAvenant === ID_AVENANT_RENOUVELLEMENT;
   const [isLoadingEdit, setIsLoadingEdit] = useState(Boolean(editIddevisParam));
+
+  // Cotation NSIA EVO : devis mono d'une affaire nouvelle chez NSIA (ni reprise, ni renouvellement, ni incorporation)
+  const vehiculeNsia = useMemo(() => ({
+    immatriculation, idgenre: genreId, idenergie: energieId, idmarque: marqueId, puissance: puissanceFiscale, nombrePlace,
+    valeurNeuf, valeurDeclaree: valeurVenale, valeurAccessoires: valeurAccessoire, dateCirculation: dateMec,
+    remorque: remorqueAttelee, chargeUtile,
+  }), [immatriculation, genreId, energieId, marqueId, puissanceFiscale, nombrePlace, valeurNeuf, valeurVenale, valeurAccessoire,
+    dateMec, remorqueAttelee, chargeUtile]);
+  const periodeNsia = useMemo(() => ({ dateEffet, dateExpiration: effectiveDateExpiration, dureeId: Number(dureeId) }),
+    [dateEffet, effectiveDateExpiration, dureeId]);
+  const nsia = useCotationNsia({
+    concerne: typeContrat === 'MONO' && Boolean(isNsiaCompany) && !enIncorporation && !enRenouvellement
+      && (!editIdAvenant || Number(editIdAvenant) === 1),
+    categorie: codeCategorieTarif,
+    idclient: souscripteurChoisi ? souscripteurId : null,
+    idmarque: marqueId,
+    iddevis: editIddevis,
+    vehicule: vehiculeNsia,
+    periode: periodeNsia,
+    nsiaAutoPlus,
+    modeleOreole: modeleVehicule,
+    offreOreole: offreSelectionneeObj?.libelle,
+    // Même parcours que LE PHARE : les choix NSIA suivent les formules, le système de sécurité et les garanties cochées
+    formuleSecurite: formulesSecurite.find((f) => f.code === formuleSecuriteCode)?.libelle || '',
+    assistance: formulesAssistance.find((f) => Number(f.id) === Number(formuleAssistanceId))?.libelle || '',
+    systemeSecurite: systemesSecurite.find((s) => Number(s.id) === Number(systemeSecuriteId))?.libelle || '',
+    garantiesLePhare: garanties,
+    baremeOreole: baremeOreoleTtc,
+  });
+  const montantsNsiaCotes = JSON.stringify(nsia.montants);
+  useEffect(() => { setMontantsNsia(nsia.montants); }, [montantsNsiaCotes]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Cotation NSIA d'une flotte d'affaire nouvelle chez NSIA (nsia/CotationFlotteNsia.jsx) : tous les véhicules dans une
+  // même cotation, mêmes choix proposés qu'en mono d'après la saisie LE PHARE ; le serveur impose le prix au devis
+  const vehiculesFlotteNsiaListe = typeContrat === 'FLOTTE' && isNsiaCompany ? flotteEffective().map((v) => ({
+    cle: String(v.immatriculation || '').toUpperCase().replace(/[^A-Z0-9]/g, ''),
+    immatriculation: String(v.immatriculation || '').trim().toUpperCase(),
+    categorie: categories.find((cat) => Number(cat.id) === Number(v.idTarif))?.code || '',
+    idmarque: Number(v.idMarque) || 0,
+    vehicule: {
+      immatriculation: v.immatriculation, idgenre: v.idGenreVehicule, idenergie: v.codeCarburant, idmarque: v.idMarque,
+      puissance: v.puissanceFiscale, nombrePlace: v.nombrePlace, valeurNeuf: v.valeurNeuf, valeurDeclaree: v.valeurVenale,
+      valeurAccessoires: v.valeurAccessoire, dateCirculation: v.dateMec, remorque: v.remorqueAttelee, chargeUtile: v.chargeUtile,
+    },
+    offreOreole: offresList.find((o) => Number(o.id) === Number(v.idOffre))?.libelle || '',
+    modeleOreole: v.modeleVehicule || '',
+    formuleSecurite: formulesSecurite.find((fs) => fs.code === v.codeFormuleSecuriteRoutiere)?.libelle || '',
+    assistance: formulesAssistance.find((fa) => Number(fa.id) === Number(v.idOptionAssistance))?.libelle || '',
+    systemeSecurite: systemesSecurite.find((s) => Number(s.id) === Number(v.codeAlarme))?.libelle || '',
+    nsiaAutoPlus: Boolean(v.nsiaAutoPlus),
+    garantiesLePhare: garantiesConnuesFlotte(v).map((g) => ({ nom: g.nom, acquise: Boolean(g.acquise) })),
+  })) : [];
+  const signatureFlotteNsia = JSON.stringify(vehiculesFlotteNsiaListe);
+  const vehiculesFlotteNsia = useMemo(() => vehiculesFlotteNsiaListe, [signatureFlotteNsia]); // eslint-disable-line react-hooks/exhaustive-deps
+  const flotteNsia = useCotationFlotteNsia({
+    concerne: typeContrat === 'FLOTTE' && Boolean(isNsiaCompany) && !enIncorporation && !enRenouvellement
+      && (!editIdAvenant || Number(editIdAvenant) === 1),
+    idclient: souscripteurChoisi ? souscripteurId : null,
+    iddevis: editIddevis,
+    vehicules: vehiculesFlotteNsia,
+    periode: periodeNsia,
+  });
   // Devis repris d'URANUS sans véhicule en base
   const [avertissementReprise, setAvertissementReprise] = useState('');
 
@@ -3466,6 +3560,42 @@ export const NewAutoQuotePage = () => {
       toastError('Choisissez le souscripteur dans la liste des clients.');
       return;
     }
+    // NSIA fait la loi : pas d'enregistrement avant son prix ; passerelle en panne : barème OREOLE, signalé
+    if (nsia.actif && typeContrat !== 'FLOTTE') {
+      // Client par défaut jamais choisi : le prix NSIA est demandé pour lui avant l'enregistrement
+      if (nsia.applicable && !nsia.idclient) {
+        setSouscripteurChoisi(true);
+        warning('Cotation NSIA en cours : patientez quelques secondes.');
+        return;
+      }
+      if (nsia.attente) {
+        warning('Cotation NSIA en cours : patientez quelques secondes.');
+        return;
+      }
+      if (nsia.bloquant) {
+        toastError(nsia.bloquant);
+        setStep(3);
+        return;
+      }
+      if (nsia.panne) warning('Passerelle NSIA indisponible : devis enregistré au barème OREOLE.');
+    }
+    if (flotteNsia.actif && typeContrat === 'FLOTTE') {
+      if (flotteNsia.applicable && !flotteNsia.idclient) {
+        setSouscripteurChoisi(true);
+        warning('Cotation NSIA en cours : patientez quelques secondes.');
+        return;
+      }
+      if (flotteNsia.attente) {
+        warning('Cotation NSIA en cours : patientez quelques secondes.');
+        return;
+      }
+      if (flotteNsia.bloquant) {
+        toastError(flotteNsia.bloquant);
+        setStep(3);
+        return;
+      }
+      if (flotteNsia.panne) warning('Cotation NSIA non disponible : flotte enregistrée au barème OREOLE.');
+    }
     // Sécurité routière facturée sans formule : ses sommes ne figureraient pas sur les Conditions Particulières
     if (typeContrat !== 'FLOTTE' && sansFormuleSecurite(formuleSecuriteCode) && formulesSecurite.length > 1
       && garanties.some((g) => g.acquise && estSecuriteRoutiere(g) && Number(g.primeNette) > 0 && !aDesSommes(g))) {
@@ -3594,6 +3724,14 @@ export const NewAutoQuotePage = () => {
     if (typeContrat === 'FLOTTE') {
       devisApiId = await enregistrerFlotte(newQuote, selectedClient);
       if (!devisApiId) return;
+      // Prix NSIA imposé au devis par le serveur, véhicule par véhicule, avant de relire le devis
+      if (flotteNsia.active) {
+        try {
+          await flotteNsia.rattacher(devisApiId);
+        } catch (e) {
+          toastError(`Flotte enregistrée au barème OREOLE, prix NSIA non appliqué : ${messageEnregistrement(e)}.`);
+        }
+      }
     } else {
       try {
         const apiRes = await quoteApi.createAutoQuote(newQuote);
@@ -3646,8 +3784,8 @@ export const NewAutoQuotePage = () => {
     // Jamais pour une flotte : sp_correction_devis appliquerait cette liste de garanties à tous ses véhicules.
     // Une garantie du barème décochée (âge du véhicule, choix de l'utilisateur) a été accordée par sp_creation_devis.
     const garantiesDecochees = garanties.some((g) => g.acquiseBareme && !g.acquise);
-    // Tarif à lecture directe appliqué : ses montants remplacent ceux du barème, comme des primes imposées
-    if (typeContrat !== 'FLOTTE' && (impositionActive || tarifDirectActif || deletedGaranties.length > 0 || garantiesDecochees || garanties.some((g) => g.is_new_garantie))) {
+    // Tarif à lecture directe ou prix NSIA appliqué : ses montants remplacent ceux du barème, comme des primes imposées
+    if (typeContrat !== 'FLOTTE' && (impositionActive || tarifDirectActif || nsiaApplique || deletedGaranties.length > 0 || garantiesDecochees || garanties.some((g) => g.is_new_garantie))) {
       try {
         const correctionPayload = {
           id_devis: Number(devisApiId),
@@ -3698,6 +3836,8 @@ export const NewAutoQuotePage = () => {
         toastError(`Devis ${saved.numerodevis} enregistré, mais les primes imposées ou les garanties modifiées n'ont pas pu être appliquées.`);
       }
     }
+    // Cotation NSIA rattachée au devis : ses recalculs modifieront le même devis NSIA
+    if (nsiaApplique && typeContrat !== 'FLOTTE') await nsia.rattacher(devisApiId);
 
     if (needsDerogation) {
       success(`Devis ${saved.numerodevis} enregistré et transmis pour approbation de dérogation commerciale (${reductionCommercialeRetenue}%) !`);
@@ -5013,6 +5153,7 @@ export const NewAutoQuotePage = () => {
         const montant = (valeur) => (valeur === null || valeur === undefined ? '…' : `${Math.round(valeur).toLocaleString('fr-FR')} F`);
         return (
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
+            <PanneauCotationFlotteNsia nsia={flotteNsia} />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '0.75rem' }}>
               <h3 style={{ color: '#3b82f6', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', fontSize: '1.05rem' }}>
                 PRIMES DE LA FLOTTE ({vehiculesRecap.length} VÉHICULE{vehiculesRecap.length > 1 ? 'S' : ''})
@@ -5188,6 +5329,8 @@ export const NewAutoQuotePage = () => {
               <button
                 type="button"
                 className="btn btn-primary"
+                disabled={nsiaApplique}
+                title={nsiaApplique ? 'Prix NSIA appliqué' : undefined}
                 onClick={() => {
                   if (isEditingPrimes) {
                     setIsEditingPrimes(false);
@@ -5267,6 +5410,8 @@ export const NewAutoQuotePage = () => {
               </span>
             )}
           </div>
+
+          {nsia.actif && <div style={{ marginBottom: '1.25rem' }}><PanneauCotationNsia nsia={nsia} /></div>}
 
           {/* Tarif à lecture directe de la compagnie (grille réglée dans l'admin) */}
           {tarifDirect && (
@@ -5668,7 +5813,11 @@ export const NewAutoQuotePage = () => {
                 placeholder="Rechercher un client..."
                 data-recherche="non" // choix d'une personne du formulaire, jamais remis au retour sur la page
                 value={searchSouscripteur}
-                onChange={(e) => setSearchSouscripteur(e.target.value)}
+                onChange={(e) => {
+                  setSearchSouscripteur(e.target.value);
+                  // Client trouvé par la recherche : choisi, même s'il était déjà celui affiché par défaut
+                  if (e.target.value.trim()) setSouscripteurChoisi(true);
+                }}
                 style={{ marginBottom: '0.4rem' }}
               />
               <div style={{ display: 'flex', gap: '0.5rem', alignItems: 'center' }}>
@@ -5835,6 +5984,8 @@ export const NewAutoQuotePage = () => {
               </div>
             </div>
           </div>
+
+          {nsia.actif && typeContrat !== 'FLOTTE' && <div style={{ marginBottom: '1.25rem' }}><EtatCotationNsia nsia={nsia} /></div>}
 
           {/* Boutons Précédent & Valider le devis */}
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>

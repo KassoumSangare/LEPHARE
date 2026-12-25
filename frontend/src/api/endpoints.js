@@ -111,7 +111,8 @@ export const sanitizeClientForApi = (raw) => {
     Adresse2: (raw.Adresse2 || '').trim() || null,
     IdVille: raw.IdVille ? Number(raw.IdVille) : null,
     CodePostal: (raw.CodePostal || '').trim() || null,
-    IdQualite: raw.IdQualite ? Number(raw.IdQualite) : (isEntreprise ? 4 : 1),
+    // Civilité non choisie : laissée vide (jamais « Monsieur » ou « Entreprise privée » à la place de l'utilisateur)
+    IdQualite: raw.IdQualite ? Number(raw.IdQualite) : null,
     // Statut juridique : propre aux personnes morales
     IdStatutJuridique: isEntreprise && raw.IdStatutJuridique ? Number(raw.IdStatutJuridique) : null,
     IdProfession: raw.IdProfession ? Number(raw.IdProfession) : null,
@@ -2068,9 +2069,20 @@ export const contractApi = {
     await apiClient.post(`/contrat/${id}/administration/simulation/`, data, { sansSignalement: true })
   ).data,
   // POST /api/confirmationdevis (Validation et conversion d'un devis en contrat définitif)
-  createContractFromQuote: (data) => {
+  // Devis coté par NSIA : la police NSIA est émise avant la confirmation (nsia/emission.py). Données exigées par NSIA
+  // manquantes : fenêtre de saisie (nsia/EmissionNsia.jsx), puis confirmation relancée ; annulée, l'erreur reste.
+  createContractFromQuote: async (data) => {
     const devisId = typeof data === 'object' ? (data.IdDevis || data.iddevis || data.id) : data;
-    return apiClient.post('/confirmationdevis', { IdDevis: Number(devisId) });
+    try {
+      return await apiClient.post('/confirmationdevis', { IdDevis: Number(devisId) });
+    } catch (e) {
+      const corps = Array.isArray(e?.response?.data) ? e.response.data[0] : e?.response?.data;
+      if (corps?.code === 'nsia_emission') {
+        const { completerEmissionNsia } = await import('../pages/user/quotes/nsia/EmissionNsia');
+        if (await completerEmissionNsia(Number(devisId), corps)) return contractApi.createContractFromQuote(devisId);
+      }
+      throw e;
+    }
   },
   // GET /api/devis/:id/doublons-contrat/ : contrats du même client, de la même branche, aux mêmes dates (production/doublons_contrat.py)
   doublonsAvantContrat: async (idDevis) => (
@@ -2860,6 +2872,53 @@ export const complianceApi = {
   },
   // POST /api/compliance/audit-trail/
   logAudit: (data) => apiClient.post('/compliance/audit-trail/', data),
+};
+
+/* =========================================================================
+   PASSERELLE NSIA (nsia/views.py, Administration > Passerelle NSIA)
+   État de la connexion, relecture des référentiels NSIA par étapes, correspondances des listes OREOLE avec les codes NSIA,
+   journal des échanges. Ces routes ne font que des lectures chez NSIA.
+   ========================================================================= */
+export const nsiaApi = {
+  etat: async () => (await apiClient.get('/nsia/etat/')).data,
+  tester: async () => (await apiClient.post('/nsia/etat/tester/')).data,
+  // Accès à NSIA (droit nsia.manage) : lus sans le mot de passe ; mot_de_passe vide = mot de passe enregistré gardé
+  reglage: async () => (await apiClient.get('/nsia/reglage/')).data,
+  enregistrerReglage: async (reglage) => (await apiClient.put('/nsia/reglage/', reglage)).data,
+  referentiels: async () => (await apiClient.get('/nsia/referentiels/')).data,
+  // etape : catalogue (rend les catégories à lire), categorie ({ produit, categorie }), listes
+  actualiser: async (etape, details = {}) => (await apiClient.post('/nsia/referentiels/actualiser/', { etape, ...details }, { timeout: 180000 })).data,
+  offres: async (produit, categorie) => (await apiClient.get('/nsia/referentiels/offres/', { params: { produit, categorie } })).data,
+  correspondances: async () => (await apiClient.get('/nsia/correspondances/')).data,
+  correspondancesListe: async (liste, { etat = '', q = '' } = {}) => (await apiClient.get(`/nsia/correspondances/${liste}/`, { params: { etat, q } })).data,
+  optionsListe: async (liste, q = '') => (await apiClient.get(`/nsia/correspondances/${liste}/options/`, { params: { q } })).data,
+  definirCorrespondance: async (liste, valeurOreole, codeNsia) => (await apiClient.put(`/nsia/correspondances/${liste}/`, { valeur_oreole: valeurOreole, code_nsia: codeNsia || '' })).data,
+  proposerCorrespondances: async (liste) => (await apiClient.post(`/nsia/correspondances/${liste}/proposer/`)).data,
+  echanges: async (params = {}) => (await apiClient.get('/nsia/echanges/', { params })).data,
+  echange: async (id) => (await apiClient.get(`/nsia/echanges/${Number(id)}/`)).data,
+  // Cotation Auto par NSIA depuis l'écran du devis (nsia/auto.py, droits des devis) : préparation (offres et champs NSIA
+  // de la catégorie), prix demandé à NSIA (crée ou modifie le devis NSIA), dernière cotation d'un devis, rattachement
+  preparationAuto: async ({ categorie, idclient, idmarque }) => (await apiClient.get('/nsia/auto/preparation/', { params: { categorie, idclient, idmarque }, timeout: 90000 })).data,
+  coterAuto: async (demande) => (await apiClient.post('/nsia/auto/cotation/', demande, { timeout: 90000 })).data,
+  cotationDuDevis: async (iddevis) => (await apiClient.get('/nsia/auto/cotation/', { params: { iddevis } })).data,
+  rattacherCotation: async (id, iddevis, baremeOreole = null) => (await apiClient.post(`/nsia/auto/cotation/${Number(id)}/rattacher/`, { iddevis, bareme_oreole: baremeOreole })).data,
+  // Devis Voyage par NSIA (nsia/voyage.py) : catégories, destinations et limites des plans ; devis demandé à NSIA ; autre
+  // produit du même devis NSIA (sans appel à NSIA) ; rattachement au devis enregistré (prix imposé par le serveur)
+  preparationVoyage: async () => (await apiClient.get('/nsia/voyage/preparation/', { timeout: 90000, sansSignalement: true })).data,
+  coterVoyage: async (demande) => (await apiClient.post('/nsia/voyage/cotation/', demande, { timeout: 90000, sansSignalement: true })).data,
+  cotationVoyageDuDevis: async (iddevis) => (await apiClient.get('/nsia/voyage/cotation/', { params: { iddevis } })).data,
+  choisirProduitVoyage: async (id, code, iddevis = null) => (await apiClient.post(`/nsia/voyage/cotation/${Number(id)}/produit/`, { code, iddevis })).data,
+  rattacherVoyage: async (id, iddevis, baremeOreole = null) => (await apiClient.post(`/nsia/voyage/cotation/${Number(id)}/rattacher/`, { iddevis, bareme_oreole: baremeOreole })).data,
+  // Émission des polices NSIA (nsia/emission.py) : état et champs à compléter, saisie faite à la confirmation (pièces en
+  // fichiers « immatriculation|champ »), émission depuis la fiche du contrat (police restée à émettre)
+  etatEmission: async (iddevis) => (await apiClient.get(`/nsia/emission/${Number(iddevis)}/`, { timeout: 90000 })).data,
+  saisieEmission: async (iddevis, donnees, fichiers = {}) => {
+    const formulaire = new FormData();
+    formulaire.append('donnees', JSON.stringify(donnees || {}));
+    Object.entries(fichiers).forEach(([cle, fichier]) => { if (fichier) formulaire.append(cle, fichier); });
+    return (await apiClient.post(`/nsia/emission/${Number(iddevis)}/saisie/`, formulaire, { timeout: 120000 })).data;
+  },
+  emettre: async (iddevis) => (await apiClient.post(`/nsia/emission/${Number(iddevis)}/emettre/`, {}, { timeout: 120000, sansSignalement: true })).data,
 };
 
 /* =========================================================================

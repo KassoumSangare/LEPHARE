@@ -33,6 +33,7 @@ import { ImpositionGaranties } from './ImpositionGaranties';
 import { iaApi, santeApi, voyageApi, transportApi, mrhApi, dommagesApi, repriseApi, impressionSanteApi, mineneApi, documentsAutoApi } from '../../../api/endpoints';
 import { PiecesFlotteAuto, PiecesVehiculeAuto } from './PiecesVehiculeAuto';
 import BlocPackageMinene from './BlocPackageMinene';
+import BlocCotationNsia from './nsia/BlocCotationNsia';
 import { messageErreurApi } from '../../../utils/financeUtils';
 import { useModeReprise } from '../reprises/modeReprise';
 import {
@@ -492,6 +493,9 @@ export const ViewQuoteModal = ({
             <strong style={{ color: '#38bdf8' }}>{Number(quote.commission || 0).toLocaleString('fr-FR')} FCFA</strong>
           </div>
         </div>
+
+        {/* Prix demandé à NSIA EVO pour ce devis Auto : devis NSIA, prix et écart avec le barème OREOLE */}
+        {['Auto', 'Voyage'].includes(brancheDevis) && idDevisBase > 0 && <BlocCotationNsia iddevis={idDevisBase} />}
 
         <BlocPackageMinene donnees={packageMinene} />
 

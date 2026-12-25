@@ -15,6 +15,7 @@ import {
   AlertTriangle, Loader2, CalendarDays, MapPin,
 } from 'lucide-react';
 import { arrondirMontant, compagnieParDefaut, parametre } from '../../../utils/parametrage';
+import { PanneauCotationVoyageNsia, useCotationVoyageNsia } from './nsia/CotationVoyageNsia';
 
 // Parcours de production Voyage d'URANUS (Contrat, Offre, Souscripteur/Assuré), réorganisé en étapes.
 // Listes, offres, garanties et primes viennent de la base : tarifvoyage, payszone, offrevoyage,
@@ -83,7 +84,7 @@ const styles = {
 
 export const NewVoyageQuotePage = () => {
   const navigate = useNavigate();
-  const { success, error: toastError } = useToast();
+  const { success, error: toastError, warning } = useToast();
 
   // « Modifier » depuis le registre des devis : ?edit=<iddevis>
   const [searchParams] = useSearchParams();
@@ -316,6 +317,28 @@ export const NewVoyageQuotePage = () => {
     return { primeAnnuelle, primeNette, accessoire, taxe, reduction: primeAnnuelle - primeNette, primeTtc: arrondirMontant(Math.round(primeNette + accessoire + taxe), 3) };
   }, [calcul]);
 
+  // Devis Voyage par NSIA (nsia/CotationVoyageNsia.jsx) : compagnie NSIA, affaire nouvelle. « NSIA fait la loi » : le prix
+  // du produit NSIA remplace la grille (imposé par le serveur à l'enregistrement) ; panne ou prix illisible : grille OREOLE
+  const compagnieNsia = Number(compagnie) === 1 || /NSIA/i.test(compagnies.find((c) => c.id === Number(compagnie))?.nom || '');
+  const nsia = useCotationVoyageNsia({
+    concerne: compagnieNsia && Number(idAvenant) === 1,
+    iddevis: idDevisEdite || null,
+    dateDepart: dateEffet,
+    dateRetour: dateExpiration,
+    dateNaissance,
+    formuleOreole: tarifs.find((t) => Number(t.IdTarif) === Number(categorie))?.LibelleTarif || '',
+    offreOreole: offres.find((o) => o.IdOffre === Number(offre))?.LibelleOffre || offreChoisie?.LibelleOffre || '',
+    zoneOreole: libelleZone,
+    bareme: montants && montants.primeNette > 0 ? montants : null,
+  });
+  // Montants montrés : ceux de NSIA quand son prix s'applique (sans réduction), sinon ceux de la grille
+  const montantsAffiches = nsia.montants
+    ? { ...nsia.montants, primeAnnuelle: nsia.montants.primeNette, reduction: 0 }
+    : montants;
+  useEffect(() => {
+    if (nsia.active && Number(reduction) !== 0) setReduction(0);
+  }, [nsia.active]); // eslint-disable-line react-hooks/exhaustive-deps
+
   // ---------------------------------------------------------------- Modifier (?edit=)
   useEffect(() => {
     if (!editParam) return undefined;
@@ -401,6 +424,8 @@ export const NewVoyageQuotePage = () => {
     if (n === 3) {
       if (!offre) e.offre = 'Aucune offre pour cette formule et cette destination.';
       if (Number(reduction) < 0 || Number(reduction) > reductionMax()) e.reduction = `Réduction comprise entre 0 et ${reductionMax()} %.`;
+      if (nsia.attente) e.nsia = 'Cotation NSIA en cours…';
+      else if (nsia.bloquant) e.nsia = nsia.bloquant;
       if (calculEnCours) e.prime = 'Calcul de la prime en cours…';
       else if (calcul?.erreur) e.prime = `Prime non calculée : ${calcul.erreur}`;
       else if (!montants || montants.primeNette <= 0) {
@@ -415,7 +440,7 @@ export const NewVoyageQuotePage = () => {
     ...(tentative[1] ? erreursEtape(1) : {}),
     ...(tentative[2] ? erreursEtape(2) : {}),
     ...(tentative[3] ? erreursEtape(3) : {}),
-  }), [tentative, souscripteur, assureDifferent, assureChoisi, compagnie, categorie, paysDestination, paysZone, nationalite, dateNaissance, dateEffet, dateExpiration, duree, offre, reduction, calcul, calculEnCours, montants]); // eslint-disable-line react-hooks/exhaustive-deps
+  }), [tentative, souscripteur, assureDifferent, assureChoisi, compagnie, categorie, paysDestination, paysZone, nationalite, dateNaissance, dateEffet, dateExpiration, duree, offre, reduction, calcul, calculEnCours, montants, nsia.attente, nsia.bloquant]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const allerA = (cible) => {
     if (cible <= step) { setStep(cible); return; }
@@ -449,6 +474,7 @@ export const NewVoyageQuotePage = () => {
         return;
       }
     }
+    if (nsia.panne) warning('Cotation NSIA non disponible : devis enregistré à la grille OREOLE.');
     setEnregistrement(true);
     try {
       const res = await voyageApi.enregistrer({
@@ -488,6 +514,14 @@ export const NewVoyageQuotePage = () => {
         : `Devis Voyage N° ${res.NumeroDevis || id} enregistré.`);
       setIdDevisEdite(id);
       setNumeroDevisEdite(res.NumeroDevis || '');
+      // Prix NSIA imposé au devis par le serveur, avant de l'afficher
+      if (nsia.active) {
+        try {
+          await nsia.rattacher(id);
+        } catch (err) {
+          toastError(`Prix NSIA non appliqué au devis : ${messageErreurApi(err)}`);
+        }
+      }
       await brouillon.supprimer();
       let devis = null;
       try {
@@ -563,8 +597,8 @@ export const NewVoyageQuotePage = () => {
           </h1>
           <p style={{ color: 'var(--text-secondary)', fontSize: '0.875rem', margin: '0.3rem 0 0' }}>
             {idDevisEdite
-              ? <>Devis <strong>N° {numeroDevisEdite}</strong> - les primes sont recalculées selon la grille à l'enregistrement.</>
-              : 'Un voyageur par devis. La prime est lue dans la grille de la compagnie selon la zone de destination, la durée et l\'âge.'}
+              ? <>Devis <strong>N° {numeroDevisEdite}</strong>{nsia.montants ? '' : ' - les primes sont recalculées selon la grille à l\'enregistrement.'}</>
+              : nsia.montants ? 'Un voyageur par devis.' : 'Un voyageur par devis. La prime est lue dans la grille de la compagnie selon la zone de destination, la durée et l\'âge.'}
           </p>
         </div>
       </div>
@@ -756,6 +790,7 @@ export const NewVoyageQuotePage = () => {
           {step === 3 && (
             <>
               <h2 style={styles.titreCarte}><ShieldCheck size={18} style={{ color: 'var(--primary-500)' }} /> Offre, garanties & prime</h2>
+              <PanneauCotationVoyageNsia nsia={nsia} />
               <div style={styles.grille}>
                 <Champ label="Offre" requis erreur={erreurs.offre}>
                   <select className="form-control" value={offre} onChange={(e) => setOffre(Number(e.target.value))} disabled={!offres.length} style={{ fontWeight: 700 }}>
@@ -764,7 +799,7 @@ export const NewVoyageQuotePage = () => {
                   </select>
                 </Champ>
                 <Champ label="Réduction (%)" requis erreur={erreurs.reduction} aide={`De 0 à ${reductionMax()} %`}>
-                  <input type="number" className="form-control" min={0} max={reductionMax()} step="0.01" value={reduction}
+                  <input type="number" className="form-control" min={0} max={reductionMax()} step="0.01" value={reduction} disabled={nsia.active}
                     onChange={(e) => setReduction(Math.max(0, Math.min(reductionMax(), Number(e.target.value) || 0)))} />
                 </Champ>
               </div>
@@ -787,7 +822,9 @@ export const NewVoyageQuotePage = () => {
                 </div>
               )}
               {calcul?.lignes && (
-                <p style={styles.aide}>Garanties acquises d'office. La prime est un forfait de la grille ; capitaux et franchises sont posés à l'enregistrement.</p>
+                <p style={styles.aide}>{nsia.montants
+                  ? 'Garanties acquises d\'office ; capitaux et franchises sont posés à l\'enregistrement.'
+                  : 'Garanties acquises d\'office. La prime est un forfait de la grille ; capitaux et franchises sont posés à l\'enregistrement.'}</p>
               )}
 
               <div style={styles.sousTitre}>Décompte de la prime</div>
@@ -806,25 +843,25 @@ export const NewVoyageQuotePage = () => {
               )}
               <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 150px), 1fr))', gap: '0.6rem' }}>
                 {[
-                  ['Prime annuelle', montants?.primeAnnuelle],
-                  ...(montants?.reduction > 0 ? [[`Réduction ${reduction} %`, -montants.reduction]] : []),
-                  ['Prime nette', montants?.primeNette],
-                  ['Accessoire', montants?.accessoire],
-                  ['Taxe', montants?.taxe],
+                  ...(nsia.montants ? [] : [['Prime annuelle', montantsAffiches?.primeAnnuelle]]),
+                  ...(montantsAffiches?.reduction > 0 ? [[`Réduction ${reduction} %`, -montantsAffiches.reduction]] : []),
+                  ['Prime nette', montantsAffiches?.primeNette],
+                  ['Accessoire', montantsAffiches?.accessoire],
+                  ['Taxe', montantsAffiches?.taxe],
                 ].map(([libelle, valeur]) => (
                   <div key={libelle} style={{ padding: '0.75rem 0.9rem', borderRadius: '10px', border: '1px solid var(--border-subtle)', background: 'var(--bg-surface-elevated)' }}>
                     <div style={{ fontSize: '0.72rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 700 }}>{libelle}</div>
-                    <div style={{ fontSize: '1.02rem', fontWeight: 800, color: 'var(--text-primary)', marginTop: '0.2rem' }}>{montants ? `${fcfa(valeur)} F` : '-'}</div>
+                    <div style={{ fontSize: '1.02rem', fontWeight: 800, color: 'var(--text-primary)', marginTop: '0.2rem' }}>{montantsAffiches ? `${fcfa(valeur)} F` : '-'}</div>
                   </div>
                 ))}
                 <div style={{ padding: '0.75rem 0.9rem', borderRadius: '10px', border: '1px solid var(--primary-500)', background: 'var(--primary-glow)' }}>
-                  <div style={{ fontSize: '0.72rem', color: 'var(--primary-500)', textTransform: 'uppercase', fontWeight: 800 }}>Prime TTC calculée</div>
-                  <div style={{ fontSize: '1.2rem', fontWeight: 900, color: 'var(--text-primary)', marginTop: '0.2rem' }}>{montants ? `${fcfa(montants.primeTtc)} F` : '-'}</div>
+                  <div style={{ fontSize: '0.72rem', color: 'var(--primary-500)', textTransform: 'uppercase', fontWeight: 800 }}>{nsia.montants ? 'Prime TTC NSIA' : 'Prime TTC calculée'}</div>
+                  <div style={{ fontSize: '1.2rem', fontWeight: 900, color: 'var(--text-primary)', marginTop: '0.2rem' }}>{montantsAffiches ? `${fcfa(montantsAffiches.primeTtc)} F` : '-'}</div>
                 </div>
               </div>
 
               {/* Ligne du document tarifaire retenue, pour rapprocher la prime du tarif de la compagnie */}
-              {calcul?.tarif?.Ligne && montants?.primeNette > 0 && (() => {
+              {!nsia.montants && calcul?.tarif?.Ligne && montants?.primeNette > 0 && (() => {
                 const l = calcul.tarif.Ligne;
                 return (
                   <div style={{ ...styles.alerte('var(--border-subtle)'), marginTop: '0.9rem' }}>
@@ -870,10 +907,11 @@ export const NewVoyageQuotePage = () => {
                   {ligneRecap('Durée', duree !== null && ecart > 0 ? `${duree} jours` : '')}
                   <div style={styles.sousTitre}>Prime</div>
                   {ligneRecap('Offre', libelleOffre)}
-                  {ligneRecap('Prime nette', montants ? `${fcfa(montants.primeNette)} F` : '')}
-                  {ligneRecap('Accessoire', montants ? `${fcfa(montants.accessoire)} F` : '')}
-                  {ligneRecap('Taxe', montants ? `${fcfa(montants.taxe)} F` : '')}
-                  {ligneRecap('Prime TTC', montants ? `${fcfa(montants.primeTtc)} F` : '', true)}
+                  {nsia.montants && ligneRecap('Produit NSIA', nsia.cotation?.libelle_offre || nsia.cotation?.offre)}
+                  {ligneRecap('Prime nette', montantsAffiches ? `${fcfa(montantsAffiches.primeNette)} F` : '')}
+                  {ligneRecap('Accessoire', montantsAffiches ? `${fcfa(montantsAffiches.accessoire)} F` : '')}
+                  {ligneRecap('Taxe', montantsAffiches ? `${fcfa(montantsAffiches.taxe)} F` : '')}
+                  {ligneRecap(nsia.montants ? 'Prime TTC NSIA' : 'Prime TTC', montantsAffiches ? `${fcfa(montantsAffiches.primeTtc)} F` : '', true)}
                 </div>
               </div>
             </>
@@ -911,10 +949,10 @@ export const NewVoyageQuotePage = () => {
             <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', fontWeight: 800, color: 'var(--primary-500)', display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
               Prime TTC {calculEnCours && <Loader2 size={12} className="spin" />}
             </div>
-            <div style={{ fontSize: '1.45rem', fontWeight: 900, color: 'var(--text-primary)' }}>{montants && montants.primeNette > 0 ? `${fcfa(montants.primeTtc)} F` : '-'}</div>
-            {montants && montants.primeNette > 0 && (
+            <div style={{ fontSize: '1.45rem', fontWeight: 900, color: 'var(--text-primary)' }}>{montantsAffiches && montantsAffiches.primeNette > 0 ? `${fcfa(montantsAffiches.primeTtc)} F` : '-'}</div>
+            {montantsAffiches && montantsAffiches.primeNette > 0 && (
               <div style={{ fontSize: '0.75rem', color: 'var(--text-secondary)', marginTop: '0.2rem' }}>
-                dont prime nette {fcfa(montants.primeNette)} F
+                {nsia.montants ? 'Prix NSIA, ' : ''}dont prime nette {fcfa(montantsAffiches.primeNette)} F
               </div>
             )}
           </div>

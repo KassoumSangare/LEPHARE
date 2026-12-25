@@ -49,6 +49,7 @@ import {
   LayoutGrid,
   Handshake,
   Mail,
+  PlugZap,
   Wrench,
 } from 'lucide-react';
 import { BRANCHES, adresseBranche } from '../../utils/branchesProduction';
@@ -169,6 +170,14 @@ export const ADMIN_MENU = [
       { to: '/user/rafas', droit: 'rafas.view', label: 'RAFAS - Régimes autofinancés', icon: HeartHandshake, description: "Conventions de régime autofinancé d'assurance santé : fonds et appels de fonds, honoraires et commission, effectifs et dépenses du gestionnaire, contrôles et rapport." },
       { to: '/user/documents', droit: 'documents.view', label: 'Documents (GED)', icon: FolderOpen, description: 'Pièces justificatives classées par client et par contrat.' },
       { to: '/user/archives', droit: 'devis.view', label: 'Archives', icon: Archive, description: 'Devis et contrats archivés.' },
+    ],
+  },
+  {
+    id: 'connexions',
+    titre: 'Connexions aux compagnies',
+    description: "La liaison directe d'OREOLE avec le système d'une compagnie.",
+    items: [
+      { to: '/admin/settings/passerelle-nsia', droit: 'nsia.view', label: 'Passerelle NSIA', icon: PlugZap, description: "Connexion à NSIA EVO : état, correspondances entre les listes OREOLE et les codes NSIA, référentiels NSIA (offres, garanties, champs) et journal de chaque échange." },
     ],
   },
   {

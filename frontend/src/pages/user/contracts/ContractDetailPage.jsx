@@ -3,6 +3,7 @@ import BlocOreole from './BlocOreole';
 import BlocMinene from './BlocMinene';
 import VehiculesFlotte from './VehiculesFlotte';
 import BlocApporteursAffaire from '../../../components/apporteurs/BlocApporteursAffaire';
+import BlocCotationNsia from '../quotes/nsia/BlocCotationNsia';
 import { imprimerOreole } from '../../../utils/impressionsOreole';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import { cashApi, contractApi, asaciApi, transportApi, transportHorsGuceApi, repriseApi, impressionSanteApi } from '../../../api/endpoints';
@@ -483,6 +484,9 @@ export const ContractDetailPage = () => {
 
       {/* Flotte Auto : véhicules assurés par la police, à jour des incorporations et des retraits */}
       {id && contract.branche === 'Auto' && contract.raw?.flotte && <VehiculesFlotte idContrat={id} />}
+
+      {/* Prix demandé à NSIA EVO pour le devis d'origine : devis NSIA, prix et écart avec le barème OREOLE */}
+      {['Auto', 'Voyage'].includes(contract.branche) && idDevisContrat > 0 && <BlocCotationNsia iddevis={idDevisContrat} contrat />}
 
       {/* SECTION 2 : Décompte Financier & Documents (Conformes exactement aux captures d'écran) */}
       <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(320px, 1fr))', gap: '1.25rem' }}>

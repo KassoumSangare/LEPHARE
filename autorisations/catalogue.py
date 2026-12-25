@@ -30,6 +30,7 @@ MODULES = [
     ("archives", "Archives"),
     ("corrections", "Corrections"),
     ("asaci", "Attestations ASACI"),
+    ("nsia", "Passerelle NSIA"),
     ("reporting", "États et reporting"),
     ("tarifs", "Tarifs et barèmes"),
     ("parametrage", "Paramétrage"),
@@ -238,6 +239,12 @@ DROITS = [
      "d'un encaissement, fiches clients en double. Chaque correction exige en plus le droit de son outil.", True, False, False),
 
     ("asaci.attestations", "Gérer les attestations ASACI", "Demande, suivi et mise à jour des attestations.", False, False, False),
+
+    ("nsia.view", "Consulter la passerelle NSIA",
+     "État de la connexion, référentiels lus, correspondances des listes et journal des échanges avec NSIA.", False, False, False),
+    ("nsia.manage", "Régler la passerelle NSIA",
+     "Test de connexion, relecture des référentiels NSIA et choix des correspondances entre les listes OREOLE et les codes NSIA.",
+     True, False, False),
 
     ("reporting.view", "Consulter les états", "États CIMA, états de gestion, bordereaux d'émission.", False, False, False),
 

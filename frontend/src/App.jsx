@@ -93,6 +93,7 @@ const ReglagesBranchePage = lazy(() => import('./pages/admin/settings/ReglagesBr
 const ReglagesBranchesPage = lazy(() => import('./pages/admin/settings/ReglagesBranchePage').then((module) => ({ default: module.ReglagesBranchesPage })));
 const ParametrageSantePage = lazy(() => import('./pages/admin/settings/ParametrageSantePage'));
 const ParametrageDepreciationPage = lazy(() => import('./pages/admin/settings/ParametrageDepreciationPage'));
+const ParametragePasserelleNsiaPage = lazy(() => import('./pages/admin/settings/ParametragePasserelleNsiaPage'));
 const ParametragePoolTpvPage = lazy(() => import('./pages/admin/settings/ParametragePoolTpvPage'));
 const ParametrageTarifsDirectsPage = lazy(() => import('./pages/admin/settings/ParametrageTarifsDirectsPage'));
 const ParametrageBaremeAutoPage = lazy(() => import('./pages/admin/settings/ParametrageBaremeAutoPage'));
@@ -317,6 +318,7 @@ function App() {
                 <Route path="/admin/settings/sante-suivi" element={<AdminRoute><ParametrageSuiviSantePage /></AdminRoute>} />
                 <Route path="/admin/settings/courriers" element={<AdminRoute><ParametrageCourriersPage /></AdminRoute>} />
                 <Route path="/admin/settings/depreciation" element={<AdminRoute><ParametrageDepreciationPage /></AdminRoute>} />
+                <Route path="/admin/settings/passerelle-nsia" element={<AdminRoute><ParametragePasserelleNsiaPage /></AdminRoute>} />
                 <Route path="/admin/settings/pool-tpv" element={<AdminRoute><ParametragePoolTpvPage /></AdminRoute>} />
                 <Route path="/admin/settings/tarifs-directs" element={<AdminRoute><ParametrageTarifsDirectsPage /></AdminRoute>} />
                 <Route path="/admin/settings/bareme-auto" element={<AdminRoute><ParametrageBaremeAutoPage /></AdminRoute>} />

@@ -18,7 +18,8 @@ const verifierServeur = async () => {
 const MESSAGES = {
   serveur: {
     titre: 'Serveur LE PHARE arrêté',
-    texte: 'Le serveur Django (port 8001) ne répond pas : aucune donnée ne peut être lue ni enregistrée.',
+    // Ni adresse ni port du serveur à l'écran
+    texte: 'Le serveur ne répond pas : aucune donnée ne peut être lue ni enregistrée.',
   },
   base: {
     titre: 'Base de données inaccessible',

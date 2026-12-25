@@ -43,7 +43,7 @@ class RetourDemAttestationViewSet(viewsets.ModelViewSet):
     queryset = RetourDemAttestation.objects.all().order_by("-id")
     serializer_class = RetourDemAttestationSerializer
     permission_classes = [
-        permissions.IsAuthenticatedOrReadOnly,
+        permissions.IsAuthenticated,
     ]
 
 
@@ -51,7 +51,7 @@ class DetailRetourDemAttestationViewSet(viewsets.ModelViewSet):
     queryset = DetailRetourDemAttestation.objects.all().order_by("-id")
     serializer_class = DetailRetourDemAttestationSerializer
     permission_classes = [
-        permissions.IsAuthenticatedOrReadOnly,
+        permissions.IsAuthenticated,
     ]
 
 
@@ -59,7 +59,8 @@ class AsaciGatewayStatusView(APIView):
     """
     Retourne le statut opérationnel réel de la passerelle externe ASACI (Oracle Cloud OCI Gateway)
     """
-    permission_classes = [permissions.AllowAny]
+    # Connexion exigée, comme le fait déjà la garde centrale (autorisations/garde.py) pour toute route
+    permission_classes = [permissions.IsAuthenticated]
 
     def get(self, request):
         has_credentials = bool(ASACI_ACCESS_CODE and ASACI_INTERMEDIARY_CODE)

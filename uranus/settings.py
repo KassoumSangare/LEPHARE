@@ -136,6 +136,7 @@ INSTALLED_APPS = [
     "django_api_admin",
     "autorisations",
     "institutionnel.apps.InstitutionnelConfig",
+    "nsia.apps.NsiaConfig",
 ]
 
 REST_FRAMEWORK = {
@@ -386,6 +387,25 @@ DISTRIPAY_VERIFY_TRANS_URL = uranus_backend_config.get(
 DISTRIPAY_DEFAULT_CURRENCY = uranus_backend_config.get("DISTRIPAY_ENABLED", "XOF")
 DISTRIPAY_DEFAULT_LANGUAGE = uranus_backend_config.get("DISTRIPAY_ENABLED", "fr")
 DISTRIPAY_DEFAULT_CHANNEL = uranus_backend_config.get("DISTRIPAY_ENABLED", "ALL")
+
+# Passerelle NSIA (nsia/config.py) : fermée tant que NSIA_ACTIF n'est pas à 1 ; accès de l'environnement choisi, jamais
+# écrits ailleurs que dans .env ; NSIA_ECRITURES à 1 seulement pour permettre cotation, émission, encaissement et sinistre.
+NSIA_ACTIF = uranus_backend_config.get("NSIA_ACTIF", 0)
+NSIA_ENVIRONNEMENT = uranus_backend_config.get("NSIA_ENVIRONNEMENT", "recette")
+NSIA_URL = uranus_backend_config.get("NSIA_URL", "")
+NSIA_IDENTIFIANT = uranus_backend_config.get("NSIA_IDENTIFIANT", "")
+NSIA_MOT_DE_PASSE = uranus_backend_config.get("NSIA_MOT_DE_PASSE", "")
+NSIA_FILIALE = uranus_backend_config.get("NSIA_FILIALE", "CI")
+NSIA_LANGUE = uranus_backend_config.get("NSIA_LANGUE", "fr")
+NSIA_DELAI = uranus_backend_config.get("NSIA_DELAI", 30)
+NSIA_ECRITURES = uranus_backend_config.get("NSIA_ECRITURES", 0)
+NSIA_INTERMEDIAIRE = uranus_backend_config.get("NSIA_INTERMEDIAIRE", "")
+NSIA_CERTIFICATS = uranus_backend_config.get("NSIA_CERTIFICATS", "")
+# Émission de polices chez NSIA (contrat Auto, souscription Voyage) : 1 pour l'ouvrir, en plus des écritures. Défaut 0 : les
+# cotations peuvent être permises sans qu'aucune police ne soit émise
+NSIA_EMISSIONS = uranus_backend_config.get("NSIA_EMISSIONS", 0)
+# Domaines où la passerelle peut être jointe (adresse saisie à l'écran contrôlée, aucun appel ailleurs)
+NSIA_DOMAINES = uranus_backend_config.get("NSIA_DOMAINES", "nsiaholdingassurances.com")
 
 URANUS_IN_PRODUCTION = int(uranus_backend_config.get("URANUS_IN_PRODUCTION", 0))
 MAX_LIMIT_FOR_SEARCH = int(uranus_backend_config.get("MAX_LIMIT_FOR_SEARCH", 1000))

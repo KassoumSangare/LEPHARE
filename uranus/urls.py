@@ -47,6 +47,8 @@ urlpatterns = [
     path('api/commissions/', include('commissions.urls')),
     # 🏛️ API Institutionnel V2 LE PHARE (CRM, Sinistres, Conventions, GED, Audit CIMA)
     path('api/', include('institutionnel.urls')),
+    # Passerelle NSIA : état, référentiels, correspondances, journal des échanges (nsia/views.py)
+    path('api/nsia/', include('nsia.urls')),
     # Fichiers envoyés (GED, pièces jointes, pièces Santé) : lien signé obligatoire (core/fichiers.py), en DEBUG
     # comme en production ; ils ne sont plus servis en accès libre
     re_path(r"^media/(?P<chemin>.+)$", servir_media, name="media_signe"),
