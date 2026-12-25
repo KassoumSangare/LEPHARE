@@ -21,8 +21,11 @@ nette et la taxe s'en déduisent avec l'accessoire et le taux de taxe de la gril
 (prime nette + accessoire) × taux, comme fn_garantie_offre_voyage), et la cotation le note (decomposition = "oreole").
 """
 
+import hashlib
 import logging
-from datetime import date, datetime, timedelta
+import unicodedata
+from datetime import date, datetime, timedelta, timezone as dt_timezone
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
 from django.db import connection, transaction
@@ -31,7 +34,7 @@ from django.utils import timezone
 from production.imposition_devis import imposer_primes
 
 from . import passerelle, referentiels
-from .auto import ErreurCotation, _auteur, _verifier_proprietaire
+from .auto import ErreurCotation, _auteur, _mobile, _verifier_proprietaire
 from .config import configuration
 from .models import CotationNsia
 
@@ -41,17 +44,19 @@ PRODUIT = "VOYAGE"
 ID_PRODUIT_VOYAGE = 3  # stdproduit : Assurance voyage (NewVoyageQuotePage, production/views_devis_voyage.py)
 CATEGORIES = ("STANDARD", "ETUDIANT", "Pèlerinage")  # documentation de POST /voyage/devis
 MODE_DEVIS = "LIVE"  # en-tête x-quote-mode : valeur par défaut documentée
-VALIDITE_JOURS = 2  # quote_code valable 2 jours (guide)
+VALIDITE_JOURS = 2  # quote_code valable 2 jours (guide) ; la réponse donne aussi son échéance (quote_expire_at)
 TAUX_TAXE_DEFAUT = Decimal("8")  # taxe des grilles Voyage NSIA d'OREOLE (production 0069), faute de grille applicable
 # Tranches d'âge de la Côte d'Ivoire (guide) : enfants 0 à 18 ans, adultes 19 à 65 ans, seniors à partir de 66 ans
 AGE_ADULTE, AGE_SENIOR = 19, 66
 
 CLES_LISTE = ("products", "produits", "quotes", "offers", "plans")
 CLES_ENVELOPPE = ("data", "quote", "result", "devis")
-CLES_TTC = ("total_premium", "totalPremium", "premium_total", "total_price", "totalPrice", "gross_premium",
+# Prix lus : clés de Cover-Edge constatées en recette le 2026-12-25 (bloc « prices » : price_after_discount_incl_tax,
+# premium_after_discount_excl_tax, total_taxes ; « price_net » n'est pas un montant en FCFA, il n'est pas lu), puis variantes
+CLES_TTC = ("price_after_discount_incl_tax", "price_incl_tax", "total_premium", "totalPremium", "premium_total", "total_price", "totalPrice", "gross_premium",
             "grossPremium", "prime_ttc", "primeTtc", "total_amount", "totalAmount", "price", "premium", "amount", "total")
-CLES_NETTE = ("net_premium", "netPremium", "premium_net", "net_price", "netPrice", "prime_nette", "primeNette")
-CLES_TAXES = ("taxes", "tax", "tax_amount", "taxAmount", "total_tax", "totalTax", "vat")
+CLES_NETTE = ("premium_after_discount_excl_tax", "premium_excl_tax", "net_premium", "netPremium", "premium_net", "net_price", "netPrice", "prime_nette", "primeNette")
+CLES_TAXES = ("total_taxes", "taxes", "tax", "tax_amount", "taxAmount", "total_tax", "totalTax", "vat")
 CLES_FRAIS = ("fees", "fee", "accessories", "accessoires", "policy_fee", "policyFee", "admin_fee", "adminFee")
 CLES_SOUS_PRIX = ("price", "pricing", "prices", "premium", "premiums", "tarif", "amounts")
 CLES_VALEUR = ("amount", "value", "total", "ttc", "gross")
@@ -162,6 +167,34 @@ def _referentiels(utilisateur=None):
 
 
 MONDE = ("MONDE", "MONDE_ENTIER", "WORLDWIDE")
+# Monde entier : la filiale CI en donne trois codes (constaté en recette le 2026-12-25) ; MONDE_ENTIER, code documenté de
+# POST /voyage/devis, est seul proposé
+PREFERENCE_MONDE = ("MONDE_ENTIER", "MONDE", "WORLDWIDE")
+LIBELLES_DESTINATION = {"SCHENGEN": "Schengen", "AFRIQUE": "Afrique", "EUROPE": "Europe",
+                        **{code: "monde entier hors pays de résidence" for code in MONDE}}
+
+
+def libelle_destination(code):
+    return LIBELLES_DESTINATION.get(_texte(code).upper(), _texte(code))
+
+
+def _destinations_couvertes(destinations, plans, categorie):
+    """Destinations de la filiale que couvrent les plans de la catégorie (un plan « Worldwide… » couvre le monde entier),
+    un seul code pour le monde entier. En recette CI : STANDARD = Schengen, Afrique, monde ; ETUDIANT et Pèlerinage =
+    monde seul (NSIA refuse sinon : error_destination_not_covered). Aucun plan reconnu : toutes, NSIA tranchera."""
+    de_la_categorie = [p for p in plans if p.get("categorie") == categorie]
+
+    def couverte(code):
+        code = code.upper()
+        return any(p.get("destination", "").upper() == code
+                   or (code in MONDE and p.get("destination", "").upper().startswith("WORLDWIDE")) for p in de_la_categorie)
+
+    couvertes = [d for d in destinations if couverte(d)] or list(destinations)
+    mondes = [d for d in couvertes if d.upper() in MONDE]
+    if len(mondes) > 1:
+        garde = next((m for m in PREFERENCE_MONDE if m in mondes), mondes[0])
+        couvertes = [d for d in couvertes if d.upper() not in MONDE or d == garde]
+    return couvertes
 
 
 def _plans_de(plans, categorie, destination):
@@ -195,10 +228,15 @@ def preparation(utilisateur=None):
     except ErreurCotation as erreur:
         return {**base, "applicable": False, "raison": erreur.message}
     categories = [c for c in CATEGORIES if any(p.get("categorie") == c for p in plans)] or list(CATEGORIES)
-    destinations = filiale.get("destinations") or sorted({p.get("destination") for p in plans if p.get("destination")})
-    limites = {c: {d: _limites(_plans_de(plans, c, d)) for d in destinations} for c in categories}
+    toutes = filiale.get("destinations") or sorted({p.get("destination") for p in plans if p.get("destination")})
+    par_categorie = {c: _destinations_couvertes(toutes, plans, c) for c in categories}
+    destinations = [d for d in toutes if any(d in liste for liste in par_categorie.values())]
+    limites = {c: {d: _limites(_plans_de(plans, c, d)) for d in par_categorie[c]} for c in categories}
+    defaut = filiale.get("destination_defaut") or ""
     return {**base, "applicable": True, "categories": categories, "destinations": destinations,
-            "destination_defaut": filiale.get("destination_defaut") or "", "devise": filiale.get("devise") or "",
+            "destinations_par_categorie": par_categorie,
+            "libelles_destinations": {d: libelle_destination(d) for d in destinations},
+            "destination_defaut": defaut if defaut in destinations else "", "devise": filiale.get("devise") or "",
             "limites": limites, "validite_jours": VALIDITE_JOURS}
 
 
@@ -263,11 +301,14 @@ def _garanties(produit):
 
 
 def lire_produit(produit):
-    """Produit du devis tel que l'écran le montre : code, libellé, prix TTC et son détail s'ils sont lisibles."""
+    """Produit du devis tel que le serveur le garde : jeton du devis (quote_code entier, plus de 19 000 caractères en
+    recette : la souscription l'exige tel quel), référence courte (quote_id), code, libellé, prix TTC et son détail
+    s'ils sont lisibles. Prix nul ou absent : produit indisponible pour ce voyageur (constaté : MONDIAL PLUS à 70 ans)."""
     ttc = _chercher(produit, CLES_TTC)
     nette, taxes, frais = _chercher(produit, CLES_NETTE), _chercher(produit, CLES_TAXES), _chercher(produit, CLES_FRAIS)
     return {
-        "quote_code": _texte(produit.get("quote_code"))[:40], "code": _premier_texte(produit, CLES_CODE)[:60],
+        "quote_code": _texte(produit.get("quote_code")), "reference": _texte(produit.get("quote_id"))[:30],
+        "code": _premier_texte(produit, CLES_CODE)[:60],
         "libelle": _premier_texte(produit, CLES_LIBELLE)[:150],
         "prime_ttc": _entier(ttc) if ttc is not None and ttc > 0 else None,
         "prime_nette": _entier(nette) if nette is not None else None,
@@ -277,12 +318,27 @@ def lire_produit(produit):
     }
 
 
+def police_du_produit(produit):
+    """Identifiant du devis NSIA gardé dans la colonne police (40 caractères) : le jeton quote_code est trop long et
+    commence de la même façon pour tous les produits ; son empreinte le distingue."""
+    empreinte = hashlib.sha256(_texte(produit.get("quote_code")).encode("utf-8")).hexdigest()
+    reference = "".join(c for c in _texte(produit.get("reference")) if c.isalnum())[:20]
+    return (f"V{reference}-{empreinte[:16]}" if reference else f"V-{empreinte[:32]}")[:40]
+
+
+def produit_public(produit):
+    """Produit montré à l'écran : sans le jeton du devis (inutile au navigateur et très long)."""
+    return {cle: valeur for cle, valeur in produit.items() if cle != "quote_code"}
+
+
 def decomposer(produit, accessoire_oreole=0, taux_oreole=None):
-    """Prime nette, accessoire et taxe d'un prix NSIA : son détail s'il tombe juste au franc, sinon déduits du TTC avec
-    l'accessoire et le taux de taxe de la grille OREOLE (taxe = (prime nette + accessoire) × taux)."""
+    """Prime nette, accessoire et taxe d'un prix NSIA : son détail s'il en est un (taxe ou frais non nuls) et tombe juste
+    au franc, sinon déduits du TTC avec l'accessoire et le taux de taxe de la grille OREOLE (taxe = (prime nette +
+    accessoire) × taux). En recette, Cover-Edge rend une taxe nulle et un prix hors taxe égal au TTC : ce n'est pas un
+    détail, la décomposition est celle d'OREOLE (point à confirmer par NSIA)."""
     ttc = Decimal(produit["prime_ttc"])
     nette, taxes, frais = produit.get("prime_nette"), produit.get("taxes"), produit.get("accessoires")
-    if nette is not None and taxes is not None:
+    if nette is not None and taxes is not None and (taxes > 0 or (frais or 0) > 0):
         frais = frais if frais is not None else int(ttc) - nette - taxes
         if frais >= 0 and abs(nette + taxes + frais - ttc) <= 1:
             return {"prime_nette": Decimal(nette), "accessoire": Decimal(frais), "taxe": ttc - nette - frais,
@@ -318,8 +374,14 @@ def _saisie(donnees, prep):
     categorie, destination = _texte(donnees.get("categorie")), _texte(donnees.get("destination"))
     if categorie not in prep["categories"]:
         raise ErreurCotation("Choisissez la catégorie Voyage NSIA.")
+    if destination.upper() in MONDE and destination not in prep["destinations"]:  # autre code NSIA du monde entier
+        destination = next((d for d in prep["destinations"] if d.upper() in MONDE), destination)
     if destination not in prep["destinations"]:
         raise ErreurCotation("Choisissez la destination NSIA.")
+    couvertes = (prep.get("destinations_par_categorie") or {}).get(categorie) or []
+    if couvertes and destination not in couvertes:
+        raise ErreurCotation(f"NSIA ne couvre pas la destination {libelle_destination(destination)} en catégorie {categorie} : "
+                             f"destination proposée {', '.join(libelle_destination(d) for d in couvertes)}.")
     depart, retour, naissance = (_date(donnees.get(c)) for c in ("date_depart", "date_retour", "date_naissance"))
     if not depart or not retour or retour < depart:
         raise ErreurCotation("Dates du voyage à vérifier.")
@@ -371,9 +433,50 @@ def date_devis(cotation):
     return cotation.date_cotation
 
 
-def expiree(cotation):
+def _echeance_reponse(data):
+    """Échéance du devis donnée par NSIA (quote_expire_at : {"date": "2026-12-27 10:04:36.98", "timezone": "UTC"})."""
+    brut = data.get("quote_expire_at") if isinstance(data, dict) else None
+    texte = _texte(brut.get("date") if isinstance(brut, dict) else brut)
+    if not texte:
+        return None
+    try:
+        moment = datetime.fromisoformat(texte.replace("Z", "+00:00"))
+    except ValueError:
+        return None
+    if timezone.is_naive(moment):
+        zone = _texte(brut.get("timezone")) if isinstance(brut, dict) else ""
+        try:
+            moment = moment.replace(tzinfo=ZoneInfo(zone) if zone and zone.upper() != "UTC" else dt_timezone.utc)
+        except (ZoneInfoNotFoundError, ValueError):
+            moment = moment.replace(tzinfo=dt_timezone.utc)
+    return moment
+
+
+def echeance(cotation):
+    """Fin de validité du devis NSIA : celle que NSIA a donnée, sinon VALIDITE_JOURS après le devis."""
+    texte = _texte((cotation.choix or {}).get("expire_le"))
+    if texte:
+        try:
+            return datetime.fromisoformat(texte)
+        except ValueError:
+            pass
     jour = date_devis(cotation)
-    return bool(jour) and timezone.now() - jour > timedelta(days=VALIDITE_JOURS)
+    return jour + timedelta(days=VALIDITE_JOURS) if jour else None
+
+
+def expiree(cotation):
+    fin = echeance(cotation)
+    return bool(fin) and timezone.now() > fin
+
+
+def jeton_du_devis(cotation):
+    """Jeton quote_code du produit retenu, exigé tel quel par la souscription. Un devis gardé avant le 2026-12-25 (jeton
+    coupé) ou dont le produit ne correspond plus est à recoter."""
+    choix = cotation.choix or {}
+    produit = next((p for p in choix.get("produits") or [] if p.get("code") and p.get("code") == choix.get("produit")), None)
+    if not produit or not _texte(produit.get("quote_code")) or police_du_produit(produit) != cotation.police:
+        raise ErreurCotation("Devis Voyage NSIA à refaire : rouvrez le devis et laissez NSIA le coter de nouveau.")
+    return _texte(produit["quote_code"])
 
 
 def derniere(iddevis):
@@ -381,6 +484,21 @@ def derniere(iddevis):
         return None
     return (CotationNsia.objects.filter(iddevis=iddevis, environnement=configuration().environnement, produit=PRODUIT)
             .order_by("-date_cotation", "-id").first())
+
+
+def _refus_explicite(erreur, categorie, destination, prep):
+    """Refus de Cover-Edge (422, errors.error_reason) dit en français quand il est connu ; sinon le message de la
+    passerelle, qui reprend la description du partenaire."""
+    details = erreur.details if isinstance(erreur.details, (dict, list)) else {}
+    premiere = (details[0] if isinstance(details, list) and details else details) or {}
+    raison = _texte(premiere.get("error_reason")) if isinstance(premiere, dict) else ""
+    if raison == "error_destination_not_covered":
+        couvertes = (prep.get("destinations_par_categorie") or {}).get(categorie) or []
+        texte = (f"NSIA ne couvre pas la destination {libelle_destination(destination)} en catégorie {categorie}"
+                 + (f" : destination proposée {', '.join(libelle_destination(d) for d in couvertes)}." if couvertes else "."))
+        return passerelle.NsiaRefus(texte, code=erreur.code, statut_http=erreur.statut_http, details=erreur.details,
+                                    echange=erreur.echange)
+    return erreur
 
 
 def coter(donnees, utilisateur=None):
@@ -400,23 +518,31 @@ def coter(donnees, utilisateur=None):
 
     corps = {"country": cfg.filiale, "category": categorie, "destination": destination, "start_date": depart.isoformat(),
              "end_date": retour.isoformat(), "oldest_traveler_age": age, **_voyageurs(age)}
-    reponse = passerelle.appeler("voyage.devis", "POST", "/voyage/devis", params={"country": cfg.filiale}, corps=corps,
-                                 ecriture=True, objet="devis", idobjet=iddevis, utilisateur=utilisateur, entetes=_entetes(cfg))
+    try:
+        reponse = passerelle.appeler("voyage.devis", "POST", "/voyage/devis", params={"country": cfg.filiale}, corps=corps,
+                                     ecriture=True, objet="devis", idobjet=iddevis, utilisateur=utilisateur,
+                                     entetes=_entetes(cfg))
+    except passerelle.NsiaRefus as erreur:
+        raise _refus_explicite(erreur, categorie, destination, prep) from erreur
     produits = [lire_produit(p) for p in _liste_produits(reponse.data)]
     produits = [p for p in produits if p["quote_code"]]
     if not produits:
         raise passerelle.NsiaRefus("NSIA n'a proposé aucun produit Voyage pour ce voyage.", echange=reponse.echange)
+    if not any(p["prime_ttc"] is not None for p in produits):
+        raise passerelle.NsiaRefus("NSIA n'a donné de prix pour aucun de ses produits Voyage pour ce voyageur et ces dates.",
+                                   echange=reponse.echange)
+    fin = _echeance_reponse(reponse.data)
     bareme = _bareme(donnees.get("bareme"))
     ancien_code = ((precedente.choix or {}).get("produit") or "") if precedente else ""
     retenu = _produit_suggere(produits, ancien_code, donnees.get("offre_oreole"))
     montants, decomposition = _montants_retenus(retenu, bareme)
-    police = (retenu or produits[0])["quote_code"]
+    police = police_du_produit(retenu or produits[0])
     valeurs = {
         "produit": PRODUIT, "categorie": categorie[:10], "offre": ((retenu or {}).get("code") or "")[:60],
         "libelle_offre": ((retenu or {}).get("libelle") or "")[:150], "garanties": (retenu or {}).get("garanties") or [],
         "choix": {"destination": destination, "categorie": categorie, "age": age, "voyageurs": _voyageurs(age),
                   "produits": produits, "produit": (retenu or {}).get("code") or "", "decomposition": decomposition,
-                  "date_devis": timezone.now().isoformat(),
+                  "date_devis": timezone.now().isoformat(), **({"expire_le": fin.isoformat()} if fin else {}),
                   "bareme": {"accessoire": str(bareme["accessoire"]), "taux": str(bareme["taux"]) if bareme["taux"] is not None else None},
                   **({"bareme_oreole": bareme["ttc"]} if bareme["ttc"] else {})},
         "date_effet": depart, "date_expiration": retour, "messages": [], "idechange": reponse.echange,
@@ -449,14 +575,18 @@ def choisir_produit(pk, code, utilisateur=None, iddevis=None):
             if _devis_voyage(cursor, cotation.iddevis)[1]:
                 raise ErreurCotation("Ce devis est confirmé : son produit NSIA ne change plus.")
     produit = next((p for p in (cotation.choix or {}).get("produits") or [] if p.get("code") == code), None)
-    if produit is None or produit.get("prime_ttc") is None:
-        raise ErreurCotation("Produit NSIA introuvable ou sans prix.")
+    if produit is None:
+        raise ErreurCotation("Produit NSIA introuvable dans ce devis : recotez le voyage.")
+    if produit.get("prime_ttc") is None:
+        raise ErreurCotation(f"Le produit NSIA {produit.get('libelle') or code} n'est pas proposé pour ce voyageur "
+                             "(NSIA ne donne pas de prix).")
     bareme_garde = (cotation.choix or {}).get("bareme") or {}
     bareme = {"accessoire": _decimal(bareme_garde.get("accessoire")) or Decimal(0), "taux": _decimal(bareme_garde.get("taux"))}
     montants, decomposition = _montants_retenus(produit, bareme)
-    if CotationNsia.objects.filter(environnement=cotation.environnement, police=produit["quote_code"]).exclude(pk=pk).exists():
+    police = police_du_produit(produit)
+    if CotationNsia.objects.filter(environnement=cotation.environnement, police=police).exclude(pk=pk).exists():
         raise ErreurCotation("Ce produit NSIA est déjà retenu par une autre cotation.")
-    cotation.police = produit["quote_code"]
+    cotation.police = police
     cotation.offre, cotation.libelle_offre = (produit.get("code") or "")[:60], (produit.get("libelle") or "")[:150]
     cotation.garanties = produit.get("garanties") or []
     cotation.choix = {**(cotation.choix or {}), "produit": produit.get("code") or "", "decomposition": decomposition}
@@ -477,8 +607,15 @@ def vue(cotation):
 
     choix = cotation.choix or {}
     jour = date_devis(cotation)
-    return {**vue_auto(cotation), "destination": choix.get("destination"), "categorie_voyage": choix.get("categorie"),
-            "age": choix.get("age"), "produits": choix.get("produits") or [], "produit_retenu": choix.get("produit") or "",
+    commune = vue_auto(cotation)
+    fin = echeance(cotation)
+    return {**commune, "choix": {cle: valeur for cle, valeur in (commune.get("choix") or {}).items() if cle != "produits"},
+            "destination": choix.get("destination"), "libelle_destination": libelle_destination(choix.get("destination")),
+            "categorie_voyage": choix.get("categorie"), "expire_le": fin.isoformat() if fin else None,
+            "age": choix.get("age"), "produits": [produit_public(p) for p in choix.get("produits") or []],
+            "produit_retenu": choix.get("produit") or "",
+            "reference": next((p.get("reference") or "" for p in choix.get("produits") or []
+                               if p.get("code") and p.get("code") == choix.get("produit")), ""),
             "decomposition": choix.get("decomposition") or "", "date_devis": jour.isoformat() if jour else None,
             "expire": expiree(cotation) and not (choix.get("emission") or {}).get("policy_id"),
             "emission": _emission_publique(choix.get("emission"))}
@@ -551,7 +688,23 @@ def _personne(cursor, idclient):
         return None
     nom, prenoms, naissance, email, mobile, telephone, qualite = ligne
     return {"nom": _texte(nom), "prenoms": _texte(prenoms), "naissance": naissance, "email": _texte(email),
-            "mobile": _texte(mobile) or _texte(telephone), "qualite": _texte(qualite).upper()}
+            "mobile": _telephone(mobile) or _telephone(telephone), "qualite": _texte(qualite).upper()}
+
+
+def _telephone(valeur):
+    """Numéro envoyé à NSIA : même règle que l'Auto (premier numéro de la fiche, sans l'indicatif 225)."""
+    return _mobile(valeur)
+
+
+# Lettres sans décomposition latine simple
+LIGATURES = str.maketrans({"Œ": "OE", "œ": "oe", "Æ": "AE", "æ": "ae", "ß": "ss", "’": "'", "‘": "'", "Ø": "O", "ø": "o"})
+
+
+def _sans_accents(texte):
+    """Texte envoyé sans accents : la recette rend « CÃ´te d'Ivoire » pour « Côte d'Ivoire » envoyé correctement
+    (JSON échappé), la chaîne de NSIA décode mal les accents (2026-12-25, question posée à NSIA). Les noms du certificat
+    restent lisibles, comme ceux de la zone de lecture du passeport."""
+    return unicodedata.normalize("NFKD", _texte(texte).translate(LIGATURES)).encode("ascii", "ignore").decode("ascii")
 
 
 def _titre(qualite):
@@ -583,7 +736,7 @@ def corps_souscription(iddevis, cotation):
         voyageur = _personne(cursor, idassure or idclient)
     if not voyageur:
         raise ErreurCotation("Voyageur introuvable.")
-    telephone = "".join(ch for ch in voyageur["mobile"] if ch.isdigit())
+    telephone = voyageur["mobile"]
     naissance = naissance or voyageur["naissance"]
     manque = [libelle for libelle, present in (
         ("les prénoms du voyageur", voyageur["prenoms"]), ("le nom du voyageur", voyageur["nom"]),
@@ -592,12 +745,13 @@ def corps_souscription(iddevis, cotation):
     ) if not present]
     if manque:
         raise ErreurCotation("À compléter avant l'émission Voyage NSIA : " + ", ".join(manque) + ".", champs=manque)
-    personne = {"title": _titre(voyageur["qualite"]), "first_name": voyageur["prenoms"], "last_name": voyageur["nom"],
-                "birth_date": _jour(naissance), "email": voyageur["email"], "passport_number": _texte(passeport),
-                "phone_number": telephone, **({"residence_country": _texte(pays)} if pays else {})}
+    personne = {"title": _titre(voyageur["qualite"]), "first_name": _sans_accents(voyageur["prenoms"]),
+                "last_name": _sans_accents(voyageur["nom"]), "birth_date": _jour(naissance), "email": voyageur["email"],
+                "passport_number": _texte(passeport), "phone_number": telephone,
+                **({"residence_country": _sans_accents(pays)} if _texte(pays) else {})}
     titulaire, beneficiaire = personne, dict(personne)
     cfg = configuration()
-    return {"country": cfg.filiale, "language_code": cfg.langue, "quote_code": cotation.police,
+    return {"country": cfg.filiale, "language_code": cfg.langue, "quote_code": jeton_du_devis(cotation),
             "policy_holder": titulaire, "beneficiaries": [beneficiaire]}
 
 
@@ -619,45 +773,137 @@ def _liens_certificat(data):
     return [p.get("content_url") for p in pieces if isinstance(p, dict) and p.get("content_url")][:5]
 
 
-def emettre(iddevis, utilisateur=None):
+def emettre(iddevis, utilisateur=None, cotation=None):
     """Police Voyage NSIA du devis confirmé : souscription, puis numéro de police et lien du certificat. Rend la
     cotation (choix["emission"]) ; lève ErreurCotation ou passerelle.ErreurNsia. Une police déjà émise n'est jamais
-    redemandée."""
-    cotation = derniere(iddevis)
+    redemandée : son numéro ou son certificat manquant est relu ; une souscription restée sans réponse sûre est d'abord
+    cherchée chez NSIA (NSIA émet une seconde police pour le même devis, recette du 2026-12-25)."""
+    from . import emission as etats  # nsia.emission importe ce module
+
+    cotation = cotation or derniere(iddevis)
     if cotation is None:
         return None
     emission = (cotation.choix or {}).get("emission") or {}
     if emission.get("policy_id"):
-        return cotation
+        return completer(cotation, iddevis, utilisateur=utilisateur)
+    if etats.incertaine(emission) and retrouver(cotation, iddevis, utilisateur=utilisateur):
+        return completer(cotation, iddevis, utilisateur=utilisateur)
     if expiree(cotation):
-        raise ErreurCotation(f"Devis Voyage NSIA du {timezone.localtime(date_devis(cotation)):%d/%m/%Y} expiré (valable "
-                             f"{VALIDITE_JOURS} jours) : rouvrez le devis pour le coter de nouveau.")
+        raise ErreurCotation(f"Devis Voyage NSIA expiré le {timezone.localtime(echeance(cotation)):%d/%m/%Y à %H h %M} : "
+                             "rouvrez le devis pour que NSIA le cote de nouveau.")
     corps = corps_souscription(iddevis, cotation)
     cfg = configuration()
-    reponse = passerelle.appeler("voyage.souscription", "POST", "/voyage/souscription", params={"country": cfg.filiale},
-                                 corps=corps, ecriture=True, objet="devis", idobjet=iddevis, utilisateur=utilisateur,
-                                 entetes=_entetes(cfg))
+    precedent = etats.marquer_envoi(cotation)
+    try:
+        reponse = passerelle.appeler("voyage.souscription", "POST", "/voyage/souscription", params={"country": cfg.filiale},
+                                     corps=corps, ecriture=True, objet="devis", idobjet=iddevis, utilisateur=utilisateur,
+                                     entetes=_entetes(cfg))
+    except passerelle.ErreurNsia as erreur:
+        etats.apres_echec(cotation, precedent, erreur)
+        raise
     policy_id = _texte(_premier(reponse.data, ("policy_id", "policyId", "id")))
     if not policy_id:
-        raise passerelle.NsiaIndisponible("NSIA n'a pas rendu l'identifiant de la police Voyage.", echange=reponse.echange)
+        erreur = passerelle.NsiaIndisponible("NSIA a répondu sans l'identifiant de la police Voyage.",
+                                             echange=reponse.echange, incertaine=True)
+        etats.apres_echec(cotation, precedent, erreur)
+        raise erreur
     emission = {"policy_id": policy_id, "date": timezone.now().isoformat(), "echange": reponse.echange}
-    _garder_emission(cotation, emission)
     numero = _texte(_premier(reponse.data, ("policy_number", "policyNumber")))
+    if numero:
+        emission["policy_number"] = numero[:50]
+    _garder_emission(cotation, emission)
+    return completer(cotation, iddevis, utilisateur=utilisateur)
+
+
+def completer(cotation, iddevis, utilisateur=None):
+    """Numéro et lien du certificat d'une police Voyage émise, lus chez NSIA s'ils manquent. Lecture en échec : police
+    gardée émise, « à relire » (état a_completer), relue au prochain essai depuis la fiche du contrat."""
+    from . import emission as etats
+
+    emission = dict((cotation.choix or {}).get("emission") or {})
+    policy_id = emission.get("policy_id")
+    if not policy_id or (emission.get("policy_number") and emission.get("certificats")):
+        return cotation
+    cfg = configuration()
     try:
-        if not numero:
+        if not emission.get("policy_number"):
             police = passerelle.lire("voyage.police", f"/voyage/polices/{policy_id}", {"country": cfg.filiale},
                                      utilisateur=utilisateur, entetes=_entetes(cfg), objet="devis", idobjet=iddevis)
             numero = _texte(_premier(police.data, ("policy_number", "policyNumber", "number")))
-        certificat = passerelle.lire("voyage.certificat", f"/voyage/polices/{policy_id}/certificat", {"country": cfg.filiale},
-                                     utilisateur=utilisateur, entetes=_entetes(cfg), objet="devis", idobjet=iddevis)
-        emission["certificats"] = _liens_certificat(certificat.data)
-    except passerelle.ErreurNsia as erreur:  # police émise : seul son détail manque, relu plus tard
-        logger.warning("Police Voyage NSIA %s émise, détail non lu : %s", policy_id, erreur.message)
-    if numero:
-        emission["policy_number"] = numero[:50]
-        noter_police_compagnie(iddevis, numero[:50])
+            if numero:
+                emission["policy_number"] = numero[:50]
+        if not emission.get("certificats"):
+            certificat = passerelle.lire("voyage.certificat", f"/voyage/polices/{policy_id}/certificat",
+                                         {"country": cfg.filiale}, utilisateur=utilisateur, entetes=_entetes(cfg),
+                                         objet="devis", idobjet=iddevis)
+            emission["certificats"] = _liens_certificat(certificat.data)
+        erreur = None
+    except passerelle.ErreurNsia as echec:
+        erreur = echec
+        logger.warning("Police Voyage NSIA %s émise, détail non lu : %s", policy_id, echec.message)
+    if emission.get("policy_number"):
+        noter_police_compagnie(iddevis, emission["policy_number"])
+    manque = [libelle for libelle, present in (("son numéro", emission.get("policy_number")),
+                                               ("son certificat", emission.get("certificats"))) if not present]
+    doublons = (f"NSIA a émis plusieurs polices pour ce voyage : {', '.join(emission['doublons'])} en trop, à faire "
+                "annuler par NSIA." if emission.get("doublons") else "")
+    if manque:
+        emission.update(etat=etats.A_COMPLETER, message=" ".join(m for m in (
+            f"Police NSIA émise : {' et '.join(manque)} à relire chez NSIA"
+            + (f" ({erreur.message.rstrip('.')})." if erreur else "."), doublons) if m))
+    elif doublons:
+        emission.update(etat=etats.A_SIGNALER, message=doublons)
+    else:
+        emission.pop("etat", None)
+        emission.pop("message", None)
     _garder_emission(cotation, emission)
     return cotation
+
+
+def _passeports(police):
+    """Numéros de passeport des voyageurs d'une police rendue par la recherche (bénéficiaires par identifiant)."""
+    beneficiaires = police.get("beneficiaries")
+    if isinstance(beneficiaires, dict):
+        beneficiaires = list(beneficiaires.values())
+    personnes = [p for p in (beneficiaires or []) if isinstance(p, dict)] + [police.get("policy_holder") or {}]
+    return {_texte(p.get("passport_number")).upper() for p in personnes if isinstance(p, dict) and _texte(p.get("passport_number"))}
+
+
+def retrouver(cotation, iddevis, utilisateur=None):
+    """Souscription restée sans réponse sûre : police cherchée parmi celles que le compte du cabinet a créées depuis la
+    demande (POST /voyage/polices/recherche), même passeport, mêmes dates de voyage, non annulée. Trouvée : gardée
+    comme émise (la plus ancienne si NSIA en a créé plusieurs) et True ; absente : False (la souscription peut repartir).
+    Recherche impossible : l'erreur est levée, rien n'est renvoyé."""
+    emission = dict((cotation.choix or {}).get("emission") or {})
+    corps = corps_souscription(iddevis, cotation)
+    passeport = _texte((corps["beneficiaries"][0] or {}).get("passport_number")).upper()
+    try:
+        debut = timezone.localtime(datetime.fromisoformat(emission.get("envoi"))).date()
+    except (TypeError, ValueError):
+        debut = timezone.localdate() - timedelta(days=2)
+    cfg = configuration()
+    reponse = passerelle.appeler("voyage.recherche", "POST", "/voyage/polices/recherche", params={"country": cfg.filiale},
+                                 corps={"country": cfg.filiale, "start_date": (debut - timedelta(days=1)).isoformat(),
+                                        "end_date": (timezone.localdate() + timedelta(days=1)).isoformat()},
+                                 ecriture=False, objet="devis", idobjet=iddevis, utilisateur=utilisateur, entetes=_entetes(cfg))
+    polices = reponse.data if isinstance(reponse.data, list) else (_liste_produits(reponse.data) or [])
+    trouvees = sorted(
+        (p for p in polices if isinstance(p, dict) and passeport in _passeports(p)
+         and _texte(p.get("start_date"))[:10] == (cotation.date_effet.isoformat() if cotation.date_effet else "")
+         and _texte(p.get("end_date"))[:10] == (cotation.date_expiration.isoformat() if cotation.date_expiration else "")
+         and _texte(p.get("policy_status")).lower() not in ("disabled", "cancelled", "canceled") and p.get("policy_id")),
+        key=lambda p: (_texte(p.get("created_at")), _texte(p.get("policy_id"))))
+    if not trouvees:
+        return False
+    police = trouvees[0]
+    emission = {"policy_id": _texte(police.get("policy_id")), "date": emission.get("envoi") or timezone.now().isoformat(),
+                "echange": reponse.echange, "retrouvee": True,
+                **({"policy_number": _texte(police.get("policy_number"))[:50]} if _texte(police.get("policy_number")) else {})}
+    if len(trouvees) > 1:
+        emission["doublons"] = [_texte(p.get("policy_number")) or _texte(p.get("policy_id")) for p in trouvees[1:]][:5]
+        logger.warning("Devis Voyage %s : %s polices NSIA pour le même voyage", iddevis, len(trouvees))
+    _garder_emission(cotation, emission)
+    return True
 
 
 def _garder_emission(cotation, emission):

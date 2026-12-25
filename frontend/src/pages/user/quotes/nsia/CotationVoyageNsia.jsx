@@ -1,7 +1,8 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useLocation } from 'react-router-dom';
-import { AlertTriangle, CheckCircle2, PlugZap, RefreshCw } from 'lucide-react';
-import { nsiaApi } from '../../../../api/endpoints';
+import { AlertTriangle, CheckCircle2, Loader2, PlugZap, RefreshCw } from 'lucide-react';
+import { customerApi, nsiaApi } from '../../../../api/endpoints';
+import { StatusBadge } from '../../../../components/common/StatusBadge';
 import { estSaisieReprise } from '../../../../utils/navigationDevis';
 import { Bandeau, aujourdhuiIso, ecartFr, etatErreur, montantFr, normaliser } from './CotationNsia';
 
@@ -34,8 +35,15 @@ const suggererDestination = (destinations, texte, defaut) => {
   return destinations.includes(defaut) ? defaut : destinations[0] || '';
 };
 
-const LIBELLES_DESTINATION = { MONDE_ENTIER: 'MONDE ENTIER' };
-export const libelleDestination = (code) => LIBELLES_DESTINATION[code] || code;
+// Monde entier : NSIA ne couvre que le monde entier hors pays de résidence (plans « Worldwide excluding country of residence »)
+const LIBELLES_DESTINATION = Object.fromEntries(MONDE.map((code) => [code, 'MONDE ENTIER HORS PAYS DE RÉSIDENCE']));
+export const libelleDestination = (code) => LIBELLES_DESTINATION[String(code || '').toUpperCase()] || code;
+
+const dateHeureFr = (iso) => {
+  const d = iso ? new Date(iso) : null;
+  if (!d || Number.isNaN(d.getTime())) return '';
+  return `${d.toLocaleDateString('fr-FR')} à ${d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }).replace(':', ' h ')}`;
+};
 
 const joursEntre = (debut, fin) => {
   if (!debut || !fin) return null;
@@ -81,7 +89,11 @@ export const useCotationVoyageNsia = ({
   }, [actif, rechargement]);
   const applicable = actif && Boolean(preparation?.applicable);
   const categories = useMemo(() => preparation?.categories || [], [preparation]);
-  const destinations = useMemo(() => preparation?.destinations || [], [preparation]);
+  // Destinations que couvrent les plans NSIA de la catégorie (ETUDIANT et Pèlerinage : monde entier seul en Côte d'Ivoire)
+  const destinations = useMemo(
+    () => preparation?.destinations_par_categorie?.[categorie] || preparation?.destinations || [],
+    [preparation, categorie],
+  );
 
   // Devis rouvert : son devis NSIA (catégorie, destination et produit repris)
   useEffect(() => {
@@ -105,7 +117,7 @@ export const useCotationVoyageNsia = ({
     if (!(choisiRef.current.destination && destinations.includes(destination))) {
       setDestination(suggererDestination(destinations, `${offreOreole || ''} ${zoneOreole || ''}`, preparation?.destination_defaut));
     }
-  }, [applicable, categories, destinations, formuleOreole, offreOreole, zoneOreole]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [applicable, categories, categorie, destinations, formuleOreole, offreOreole, zoneOreole]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Contrôles faits avant d'appeler NSIA (le serveur les refait) : date de départ, âge et durée admis par les plans
   const limites = preparation?.limites?.[categorie]?.[destination] || {};
@@ -172,7 +184,9 @@ export const useCotationVoyageNsia = ({
   const bloquant = !applicable || active || panne ? ''
     : !categorie || !destination ? 'Choisissez la catégorie et la destination NSIA.'
       : horsPlan || (['donnees', 'refus'].includes(etat.etat) ? etat.message : '')
-        || (cotee && cotation?.expire ? 'Devis NSIA expiré : recotez le voyage.' : '');
+        || (cotee && cotation?.expire
+          ? `Devis NSIA expiré${dateHeureFr(cotation.expire_le) ? ` le ${dateHeureFr(cotation.expire_le)}` : ''} : recotez le voyage.`
+          : '');
 
   const montants = active ? {
     primeNette: Number(cotation.prime_nette) || 0,
@@ -205,8 +219,9 @@ export const useCotationVoyageNsia = ({
   }, [active, cotation, bareme]);
 
   return {
+    environnement: cotation?.environnement || preparation?.environnement || '',
     actif, applicable, preparation, categories, destinations, categorie, destination, cotation, etat, enCours, produitEnCours,
-    attente, active, montants, bloquant, panne, horsPlan, limites,
+    attente, active, cotee, montants, bloquant, panne, horsPlan, limites,
     baremeTtc: Math.round(Number(bareme?.primeTtc) || 0) || null,
     choisirCategorie: (c) => { choisiRef.current.categorie = true; setCategorie(c); },
     choisirDestination: (d) => { choisiRef.current.destination = true; setDestination(d); },
@@ -244,14 +259,79 @@ export const EtatCotationVoyageNsia = ({ nsia }) => {
 };
 
 /** Choix propres à NSIA (catégorie, destination, produit) et état du devis NSIA. */
+const EMAIL_VALIDE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+const chiffres = (valeur) => String(valeur || '').replace(/\D/g, '');
+
+/**
+ * E-mail et téléphone du voyageur exigés par NSIA à la souscription (nsia/voyage.py) : demandés ici quand sa fiche n'en a
+ * pas, et enregistrés sur la fiche du client, plutôt qu'un refus à la confirmation du devis.
+ */
+export const ComplementVoyageurNsia = ({ nsia, voyageur, onMisAJour }) => {
+  const [email, setEmail] = useState('');
+  const [telephone, setTelephone] = useState('');
+  const [enCours, setEnCours] = useState(false);
+  const [erreur, setErreur] = useState('');
+  const idClient = Number(voyageur?.IdClient) || 0;
+  useEffect(() => { setEmail(''); setTelephone(''); setErreur(''); }, [idClient]);
+  if (!nsia?.actif || !idClient) return null;
+  const sansEmail = !String(voyageur.Email || '').trim();
+  const sansTelephone = chiffres(voyageur.Telephone).length < 8;
+  if (!sansEmail && !sansTelephone) return null;
+
+  const enregistrer = async () => {
+    if (sansEmail && !EMAIL_VALIDE.test(email.trim())) { setErreur('Saisissez une adresse e-mail valide.'); return; }
+    if (sansTelephone && chiffres(telephone).length < 8) { setErreur('Saisissez un numéro de téléphone d\'au moins 8 chiffres.'); return; }
+    setEnCours(true);
+    setErreur('');
+    const champs = {
+      ...(sansEmail ? { Email: email.trim() } : {}),
+      ...(sansTelephone ? { Mobile: telephone.trim() } : {}),
+    };
+    try {
+      await customerApi.patchClient(idClient, champs);
+      onMisAJour({ ...voyageur, ...(sansEmail ? { Email: champs.Email } : {}), ...(sansTelephone ? { Telephone: champs.Mobile } : {}) });
+    } catch (e) {
+      const corps = e?.response?.data || {};
+      setErreur(corps.error || corps.detail || corps.Email?.[0] || 'Fiche du client non modifiée.');
+    } finally {
+      setEnCours(false);
+    }
+  };
+
+  const manque = [sansEmail && 'e-mail', sansTelephone && 'téléphone'].filter(Boolean).join(' et ');
+  return (
+    <div style={{ marginBottom: '1rem' }}>
+      <Bandeau ton="alerte" icone={AlertTriangle} titre={`${manque.charAt(0).toUpperCase()}${manque.slice(1)} du voyageur exigé${sansEmail && sansTelephone ? 's' : ''} par NSIA`}>
+        <div style={{ display: 'flex', gap: '0.6rem', flexWrap: 'wrap', alignItems: 'flex-end', marginTop: '0.4rem' }}>
+          {sansEmail && (
+            <input type="email" className="form-control" style={{ width: 'auto', minWidth: 230 }} placeholder="E-mail"
+              aria-label="E-mail du voyageur" value={email} onChange={(e) => setEmail(e.target.value)} />
+          )}
+          {sansTelephone && (
+            <input type="tel" className="form-control" style={{ width: 'auto', minWidth: 170 }} placeholder="Téléphone"
+              aria-label="Téléphone du voyageur" value={telephone} onChange={(e) => setTelephone(e.target.value)} />
+          )}
+          <button type="button" className="btn btn-secondary" onClick={enregistrer} disabled={enCours}
+            style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
+            {enCours ? <Loader2 size={14} className="spin" /> : <CheckCircle2 size={14} />} Enregistrer sur la fiche
+          </button>
+        </div>
+        {erreur && <div role="alert" style={{ marginTop: '0.35rem', color: '#dc2626' }}>{erreur}</div>}
+      </Bandeau>
+    </div>
+  );
+};
+
 export const PanneauCotationVoyageNsia = ({ nsia }) => {
   if (!nsia?.actif) return null;
   const { applicable, categories, destinations, categorie, destination, cotation } = nsia;
-  const produits = (cotation?.produits || []).filter((p) => p.quote_code);
+  // Produits du devis NSIA de la saisie en cours seulement (autre catégorie ou destination : devis à refaire)
+  const produits = nsia.cotee ? (cotation?.produits || []).filter((p) => p.code) : [];
   return (
     <div className="glass-panel" style={{ padding: '1rem 1.1rem', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: '0.85rem', marginBottom: '1rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 800, color: '#2563eb', textTransform: 'uppercase', fontSize: '0.85rem', letterSpacing: '0.04em' }}>
         <PlugZap size={16} /> Cotation NSIA
+        {nsia.environnement === 'recette' && <StatusBadge label="Recette" color="amber" />}
       </div>
       <EtatCotationVoyageNsia nsia={nsia} />
       {applicable && (
@@ -277,8 +357,8 @@ export const PanneauCotationVoyageNsia = ({ nsia }) => {
                 onChange={(e) => nsia.choisirProduit(e.target.value)}>
                 {!cotation.produit_retenu && <option value="">Choisir</option>}
                 {produits.map((p) => (
-                  <option key={p.quote_code} value={p.code} disabled={p.prime_ttc == null || !p.code}>
-                    {`${p.libelle || p.code}${p.prime_ttc != null ? ` - ${montantFr(p.prime_ttc)}` : ' - sans prix'}`}
+                  <option key={p.reference || p.code} value={p.code} disabled={p.prime_ttc == null}>
+                    {`${p.libelle || p.code}${p.prime_ttc != null ? ` - ${montantFr(p.prime_ttc)}` : ' - indisponible'}`}
                   </option>
                 ))}
               </select>

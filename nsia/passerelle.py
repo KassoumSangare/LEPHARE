@@ -37,8 +37,9 @@ import certifi
 import requests
 from django.db import connection
 from requests.adapters import HTTPAdapter
+from urllib3.exceptions import NewConnectionError, ProxyError
 
-from .config import configuration, domaines_autorises, hote_autorise
+from .config import configuration, discordance, domaines_autorises, hote_autorise
 from .models import EchangeNsia
 
 logger = logging.getLogger(__name__)
@@ -70,6 +71,9 @@ ROUTES_PERMISES = {
     "/voyage/souscription": True,  # police Voyage émise
     "/voyage/polices/{id}": False,
     "/voyage/polices/{id}/certificat": False,
+    # Polices Voyage créées par le compte du cabinet sur une période (POST, lecture seule) : retrouve une souscription
+    # restée sans réponse avant de la renvoyer (recette du 2026-12-25 : seules les polices du compte sont rendues)
+    "/voyage/polices/recherche": False,
 }
 # Routes qui émettent une police : refusées tant que l'émission n'est pas ouverte sur le serveur (NSIA_EMISSIONS), même
 # quand les écritures (cotations, devis) sont permises
@@ -125,17 +129,21 @@ def _session(cfg):
 
 
 class ErreurNsia(Exception):
-    """Échec d'un appel : `message` est affichable, `resultat` dit pourquoi (EchangeNsia.RESULTATS)."""
+    """Échec d'un appel : `message` est affichable, `resultat` dit pourquoi (EchangeNsia.RESULTATS). `incertaine` : une
+    écriture partie chez NSIA dont l'issue n'est pas connue (délai dépassé après l'envoi, connexion coupée, erreur
+    serveur) ; NSIA a pu la faire, elle ne se renvoie pas sans vérification (recette du 2026-12-25 : NSIA ne
+    dédoublonne ni une cotation au même requestId, ni une souscription Voyage au même devis)."""
 
     resultat = EchangeNsia.REFUS
 
-    def __init__(self, message, *, code="", statut_http=None, details=None, echange=None):
+    def __init__(self, message, *, code="", statut_http=None, details=None, echange=None, incertaine=False):
         super().__init__(message)
         self.message = message
         self.code = code
         self.statut_http = statut_http
         self.details = details
         self.echange = echange
+        self.incertaine = incertaine
 
     @property
     def indisponible(self):
@@ -227,18 +235,128 @@ def _journaliser(**valeurs):
         return None
 
 
+def _erreurs_partenaire(contenu):
+    """Corps `errors` d'un refus hors enveloppe NSIA : Cover-Edge (Voyage) répond en 422 {"message": "Validation Voyage
+    [CI] échouée", "errors": {"error_reason", "error_description", "request_id", …}} (constaté en recette le 2026-12-25)."""
+    erreurs = contenu.get("errors") if isinstance(contenu, dict) and "hasError" not in contenu else None
+    return erreurs if isinstance(erreurs, (dict, list, str)) and erreurs else None
+
+
+# Champs des demandes Voyage (guide : devis et souscription) nommés en français dans les refus par champ
+LIBELLES_CHAMPS = {"quote_code": "devis NSIA", "title": "civilité", "first_name": "prénoms", "last_name": "nom",
+                   "birth_date": "date de naissance", "email": "e-mail", "passport_number": "numéro de passeport",
+                   "phone_number": "téléphone", "residence_country": "pays de résidence", "policy_holder": "souscripteur",
+                   "beneficiaries": "voyageur", "start_date": "date de départ", "end_date": "date de retour",
+                   "destination": "destination", "category": "catégorie", "oldest_traveler_age": "âge du voyageur",
+                   "country": "filiale", "language_code": "langue"}
+
+
+def _libelle_champ(champ):
+    """« policy_holder.passport_number » : « numéro de passeport du souscripteur »."""
+    morceaux = [m for m in re.split(r"[.\[\]]+", str(champ)) if m and not m.isdigit()]
+    if not morceaux:
+        return str(champ)
+    libelle = LIBELLES_CHAMPS.get(morceaux[-1], morceaux[-1])
+    proprietaire = next((LIBELLES_CHAMPS[m] for m in reversed(morceaux[:-1]) if m in LIBELLES_CHAMPS), "")
+    return f"{libelle} du {proprietaire}" if proprietaire else libelle
+
+
+def _motif_partenaire(erreurs):
+    """Motif lisible d'un corps `errors` : description du partenaire (Cover-Edge) ou messages par champ. Un champ secret
+    (mot de passe, jeton) n'est jamais repris ; un champ connu (passeport…) l'est sous son nom français."""
+    if isinstance(erreurs, str):
+        return erreurs.strip()[:300]
+    if isinstance(erreurs, list):
+        return " ; ".join(m for m in (_motif_partenaire(e) for e in erreurs[:5]) if m)
+    if not isinstance(erreurs, dict):
+        return ""
+    description = erreurs.get("error_description") or erreurs.get("description")
+    if isinstance(description, str) and description.strip():
+        return description.strip()[:500]
+    lignes = []
+    for champ, messages in erreurs.items():
+        dernier = re.split(r"[.\[\]]+", str(champ).strip(".[]"))[-1]
+        if champ in ("request_id", "context", "error", "error_reason", "fe_code_error") or (
+                _cle_secrete(champ) and dernier not in LIBELLES_CHAMPS):
+            continue
+        valeurs = messages if isinstance(messages, list) else [messages]
+        texte = ", ".join(str(m).strip()[:200] for m in valeurs if isinstance(m, (str, int, float)) and str(m).strip())
+        if texte:
+            lignes.append(f"{_libelle_champ(champ)} : {texte}")
+    return " ; ".join(lignes[:8])
+
+
+# Codes rendus par la passerelle à la place d'une phrase (statutMessage), dits en français
+CODES_STATUT = {"cotation.invalide": "NSIA refuse les données envoyées", "contrat.invalide": "NSIA refuse les données envoyées"}
+
+
+def _statut_lisible(texte):
+    texte = texte.strip()
+    return CODES_STATUT.get(texte, texte)
+
+
+def _erreurs_par_champ(details):
+    """Erreurs [{champ, message}] de la passerelle en clair : « numeroChassis : 17 caractères ; pieceIdentite : Pièce
+    d'identité requise » (champ réduit à son nom, sans « risques[0].champs. »)."""
+    lignes = []
+    for erreur in (details if isinstance(details, list) else [details])[:8]:
+        if isinstance(erreur, str) and erreur.strip():
+            lignes.append(erreur.strip()[:200])
+        if not isinstance(erreur, dict):
+            continue
+        message = str(erreur.get("message") or "").strip()[:200]
+        champ = re.split(r"[.\[\]]+", str(erreur.get("champ") or "").strip(".[] "))[-1]
+        if message and champ and champ.lower() not in message.lower():
+            lignes.append(f"{champ} : {message}")
+        elif message or champ:
+            lignes.append(message or champ)
+    return " ; ".join(lignes)
+
+
+def _erreur_sans_motif(contenu):
+    """Erreur par défaut du serveur de NSIA derrière la passerelle (EVO : {timestamp, status, error, path}), sans motif."""
+    return (isinstance(contenu, dict) and {"status", "error", "path"} <= set(contenu) and "hasError" not in contenu
+            and not str(contenu.get("message") or "").strip())
+
+
 def _message_refus(contenu, statut_http):
+    if _erreur_sans_motif(contenu):
+        return (f"Le système de NSIA a refusé la demande sans en donner le motif (code HTTP {statut_http}) : "
+                "refus à signaler à NSIA.")
     if isinstance(contenu, dict):
+        motif = _motif_partenaire(_erreurs_partenaire(contenu))
         for cle in ("statutMessage", "message", "error", "detail"):
             texte = contenu.get(cle)
             if isinstance(texte, str) and texte.strip():
                 details = contenu.get("data") if cle == "statutMessage" else None
                 if isinstance(details, (list, dict)) and details:
+                    lisibles = (_erreurs_par_champ(masquer(details))
+                                or (_motif_partenaire(details) if isinstance(details, dict) else ""))
+                    if lisibles:
+                        return f"{_statut_lisible(texte)} : {lisibles}"[:800]
                     return f"{texte.strip()} : {json.dumps(masquer(details), ensure_ascii=False, default=str)[:500]}"
+                if cle == "statutMessage":
+                    return _statut_lisible(texte)
+                if motif:
+                    return f"{texte.strip().rstrip('.')}. Motif donné par NSIA : {motif}"[:800]
                 return texte.strip()
             if isinstance(texte, list) and texte:
                 return " ; ".join(str(t) for t in texte)[:500]
+        if motif:
+            return f"NSIA a refusé la demande (code HTTP {statut_http}). Motif donné par NSIA : {motif}"[:800]
     return f"NSIA a refusé la demande (code HTTP {statut_http})."
+
+
+def _jamais_partie(erreur):
+    """Erreur réseau survenue avant que la demande parte : connexion impossible (nom inconnu, connexion refusée, proxy),
+    adresse invalide. Toute autre coupure (connexion fermée par NSIA, réponse interrompue) a pu suivre l'envoi."""
+    if isinstance(erreur, (requests.exceptions.InvalidURL, requests.exceptions.MissingSchema,
+                           requests.exceptions.InvalidSchema, requests.exceptions.InvalidHeader)):
+        return True
+    if isinstance(erreur, requests.ConnectionError):
+        raison = getattr(erreur.args[0], "reason", None) if erreur.args else None
+        return isinstance(raison, (NewConnectionError, ProxyError))
+    return False
 
 
 # ------------------------------------------------------------------ appel
@@ -279,6 +397,10 @@ def appeler(operation, methode, chemin, *, params=None, corps=None, ecriture=Non
                    + ", ".join(domaines_autorises()) + ").")
         echange = _journaliser(resultat=EchangeNsia.BLOQUE, message=message, **commun)
         raise NsiaBloque(message, echange=echange)
+    if discordance(cfg.environnement, cfg.url):
+        message = discordance(cfg.environnement, cfg.url)
+        echange = _journaliser(resultat=EchangeNsia.BLOQUE, message=message, **commun)
+        raise NsiaBloque(message, echange=echange)
     if ecriture and not cfg.ecritures:
         message = "Les opérations qui créent des données chez NSIA ne sont pas permises (Accès à NSIA > Écritures chez NSIA)."
         echange = _journaliser(resultat=EchangeNsia.BLOQUE, message=message, **commun)
@@ -298,21 +420,25 @@ def appeler(operation, methode, chemin, *, params=None, corps=None, ecriture=Non
             methode, cfg.url + chemin, params=params, json=corps, headers=entetes,
             auth=(cfg.identifiant, cfg.mot_de_passe), timeout=(10, cfg.delai), allow_redirects=False,
         )
-    except requests.Timeout:
-        message = f"NSIA n'a pas répondu dans le délai de {cfg.delai} secondes."
+    except requests.Timeout as erreur:
+        partie = not isinstance(erreur, requests.ConnectTimeout)
+        message = (f"NSIA n'a pas répondu dans le délai de {cfg.delai} secondes." if partie
+                   else "NSIA est injoignable : connexion impossible dans le délai de 10 secondes.")
         echange = _journaliser(resultat=EchangeNsia.INDISPONIBLE, message=message,
                                duree_ms=int((monotonic() - debut) * 1000), **commun)
-        raise NsiaIndisponible(message, echange=echange)
+        raise NsiaIndisponible(message, echange=echange, incertaine=ecriture and partie)
     except requests.exceptions.SSLError as erreur:
         message = "Le certificat de la passerelle NSIA n'a pas pu être vérifié : connexion refusée par sécurité."
         echange = _journaliser(resultat=EchangeNsia.INDISPONIBLE, message=f"{message} {str(erreur)[:300]}",
                                duree_ms=int((monotonic() - debut) * 1000), **commun)
         raise NsiaIndisponible(message, echange=echange)
     except requests.RequestException as erreur:
-        message = "NSIA est injoignable (réseau ou adresse de la passerelle)."
+        partie = not _jamais_partie(erreur)
+        message = ("La connexion avec NSIA a été coupée avant sa réponse." if partie
+                   else "NSIA est injoignable (réseau ou adresse de la passerelle).")
         echange = _journaliser(resultat=EchangeNsia.INDISPONIBLE, message=f"{message} {type(erreur).__name__}",
                                duree_ms=int((monotonic() - debut) * 1000), **commun)
-        raise NsiaIndisponible(message, echange=echange)
+        raise NsiaIndisponible(message, echange=echange, incertaine=ecriture and partie)
 
     duree = int((monotonic() - debut) * 1000)
     statut = reponse.status_code
@@ -322,9 +448,14 @@ def appeler(operation, methode, chemin, *, params=None, corps=None, ecriture=Non
     except ValueError:
         contenu = None
     enveloppe = contenu if isinstance(contenu, dict) and "hasError" in contenu else None
-    code = str((enveloppe or {}).get("statutCode") or "")[:60]
-    requete_nsia = str((enveloppe or {}).get("requestId") or "")[:80]
+    erreurs = _erreurs_partenaire(contenu)
+    premiere = (erreurs[0] if isinstance(erreurs, list) else erreurs) if erreurs else None
+    premiere = premiere if isinstance(premiere, dict) else {}
+    code = str((enveloppe or {}).get("statutCode") or premiere.get("error_reason") or "")[:60]
+    requete_nsia = str((enveloppe or {}).get("requestId") or premiere.get("request_id") or "")[:80]
     http_interne = (enveloppe or {}).get("httpCode")
+    partenaire_en_panne = bool(enveloppe and enveloppe.get("hasError") and isinstance(http_interne, int) and http_interne >= 500)
+    incertaine = False
 
     if 300 <= statut < 400:  # redirection jamais suivie : les accès ne partent que vers l'adresse réglée
         resultat, classe = EchangeNsia.INDISPONIBLE, NsiaIndisponible
@@ -332,11 +463,18 @@ def appeler(operation, methode, chemin, *, params=None, corps=None, ecriture=Non
     elif statut in (401, 403):
         resultat, classe = EchangeNsia.ACCES, NsiaAcces
         message = "NSIA refuse les accès (identifiant, mot de passe ou adresse du serveur non autorisée)."
-    elif statut >= 500 or statut == 429 or contenu is None or (
-            enveloppe and enveloppe.get("hasError") and isinstance(http_interne, int) and http_interne >= 500):
+    elif statut >= 500 or statut == 429 or contenu is None or partenaire_en_panne:
         resultat, classe = EchangeNsia.INDISPONIBLE, NsiaIndisponible
         message = (_message_refus(contenu, statut) if enveloppe and enveloppe.get("statutMessage")
                    else f"NSIA ne répond pas correctement (code HTTP {statut}).")
+        # Erreur du serveur (de la passerelle ou de son partenaire) ou réponse illisible à une demande acceptée : la demande
+        # a pu être faite ; trop de demandes (429) ou refus illisible (4xx) : elle ne l'a pas été
+        incertaine = ecriture and (statut >= 500 or partenaire_en_panne or (contenu is None and statut < 400))
+    elif statut >= 400 and _erreur_sans_motif(contenu):
+        # Erreur par défaut du serveur de NSIA derrière la passerelle (EVO), sans motif (recette du 2026-12-25) : rien à
+        # corriger par l'utilisateur, traitée comme une panne (bascule sur OREOLE signalée, police NSIA à émettre ensuite)
+        resultat, classe = EchangeNsia.INDISPONIBLE, NsiaIndisponible
+        message = _message_refus(contenu, statut)
     elif statut >= 400 or (enveloppe and enveloppe.get("hasError")):
         resultat, classe = EchangeNsia.REFUS, NsiaRefus
         message = _message_refus(contenu, statut)
@@ -347,7 +485,8 @@ def appeler(operation, methode, chemin, *, params=None, corps=None, ecriture=Non
     echange = _journaliser(resultat=resultat, statut_http=statut, code_nsia=code, message=message[:4000],
                            requete_nsia=requete_nsia, trace=trace, duree_ms=duree, reponse=_pour_journal(contenu), **commun)
     if classe:
-        raise classe(message, code=code, statut_http=statut, details=masquer((enveloppe or {}).get("data")), echange=echange)
+        details = (enveloppe or {}).get("data") if enveloppe is not None else erreurs
+        raise classe(message, code=code, statut_http=statut, details=masquer(details), echange=echange, incertaine=incertaine)
     data = enveloppe.get("data") if enveloppe is not None else contenu
     entete = {cle: enveloppe.get(cle) for cle in ("httpCode", "statutCode", "statutMessage", "requestId", "timestamp")} if enveloppe else {}
     return ReponseNsia(data=data, code=code, message=message, requete_nsia=requete_nsia, trace=trace, echange=echange,

@@ -163,6 +163,52 @@ class AppelTests(SimpleTestCase):
         self.assertIn("Données invalides", erreur.exception.message)
         self.assertIn("numeroChassis", erreur.exception.message)
 
+    def test_refus_du_partenaire_voyage_hors_enveloppe(self, journal):
+        """Cover-Edge (POST /voyage/devis) répond en 422 sans l'enveloppe NSIA, le motif dans « errors » (recette du
+        2026-12-25) : motif repris, raison et requête notées, mot de passe éventuel masqué."""
+        contenu = {"message": "Validation Voyage [CI] échouée", "errors": {
+            "error": "error.quoting.invalid.not.found", "error_reason": "error_destination_not_covered",
+            "error_description": "Destination 'SCHENGEN' is not covered by category 'ETUDIANT'.",
+            "context": {"category": "ETUDIANT", "destination": "SCHENGEN"}, "request_id": "REQ-VOY-1", "password": "fuite"}}
+        with self.assertRaises(passerelle.NsiaRefus) as erreur:
+            passerelle.lire("x", ROUTE_LECTURE, session=Session(FausseReponse(statut=422, contenu=contenu)))
+        self.assertEqual(erreur.exception.message, "Validation Voyage [CI] échouée. Motif donné par NSIA : "
+                                                   "Destination 'SCHENGEN' is not covered by category 'ETUDIANT'.")
+        self.assertEqual(erreur.exception.code, "error_destination_not_covered")
+        self.assertEqual(erreur.exception.details["error_reason"], "error_destination_not_covered")
+        self.assertEqual(erreur.exception.details["password"], "***")
+        self.assertEqual(journal.call_args.kwargs["requete_nsia"], "REQ-VOY-1")
+
+    def test_refus_par_champ_de_la_passerelle_en_clair(self, journal):
+        """Recette du 2026-12-25 : statutMessage « cotation.invalide » et erreurs [{champ, message}]."""
+        reponse = FausseReponse(statut=400, contenu=enveloppe(
+            [{"champ": "risques[0].fichiers.pieceIdentite", "message": "Pièce d'identité requise"},
+             {"champ": "risques[0].champs.carteGriseRecto", "message": "carteGriseRecto : champ inconnu pour cette catégorie"}],
+            erreur=True, http=400, message="cotation.invalide"))
+        with self.assertRaises(passerelle.NsiaRefus) as erreur:
+            passerelle.lire("x", ROUTE_LECTURE, session=Session(reponse))
+        self.assertEqual(erreur.exception.message, "NSIA refuse les données envoyées : pieceIdentite : Pièce d'identité "
+                                                   "requise ; carteGriseRecto : champ inconnu pour cette catégorie")
+
+    def test_refus_sans_motif_du_systeme_de_nsia(self, journal):
+        """Recette du 2026-12-25 : EVO répond par l'erreur par défaut de son serveur, sans motif ni enveloppe."""
+        contenu = {"timestamp": "2026-12-25T10:26:15.148+00:00", "status": 400, "error": "Bad Request",
+                   "path": "/iard/v1/api/produit/generationCotation"}
+        with self.assertRaises(passerelle.NsiaIndisponible) as erreur:  # rien à corriger : traité comme une panne
+            passerelle.lire("x", ROUTE_LECTURE, session=Session(FausseReponse(statut=400, contenu=contenu)))
+        self.assertEqual(erreur.exception.message, "Le système de NSIA a refusé la demande sans en donner le motif "
+                                                   "(code HTTP 400) : refus à signaler à NSIA.")
+        self.assertNotIn("iard", erreur.exception.message)
+        self.assertTrue(erreur.exception.indisponible)
+
+    def test_refus_par_champ_hors_enveloppe(self, journal):
+        contenu = {"message": "The given data was invalid.", "errors": {"policy_holder.passport_number": ["Le passeport est requis."], "token": ["jeton-fuite"],
+                                                                        "email": ["Adresse e-mail invalide."]}}
+        with self.assertRaises(passerelle.NsiaRefus) as erreur:
+            passerelle.lire("x", ROUTE_LECTURE, session=Session(FausseReponse(statut=422, contenu=contenu)))
+        self.assertEqual(erreur.exception.message, "The given data was invalid. Motif donné par NSIA : numéro de passeport "
+                                                   "du souscripteur : Le passeport est requis. ; e-mail : Adresse e-mail invalide.")
+
 
 class CertificatsTests(SimpleTestCase):
     def test_racine_nsia_ajoutee_aux_autorites_habituelles(self):
@@ -338,8 +384,14 @@ class DestinationTests(SimpleTestCase):
         self.assertTrue(hote_autorise("https://nsiaholdingassurances.com:443/x"))
         for adresse in ("https://nsiaholdingassurances.com.pirate.ci", "https://faux-nsiaholdingassurances.com",
                         "http://apitest.nsiaholdingassurances.com", "https://a:b@apitest.nsiaholdingassurances.com",
-                        "https://apitest.nsiaholdingassurances.com:99999", ""):
+                        "https://apitest.nsiaholdingassurances.com:99999", "",
+                        # Lues autrement par l'analyseur qui envoie la requête (revue de sécurité du 2026-12-25)
+                        "https://pirate.exemple\\.nsiaholdingassurances.com/api",
+                        "https://pirate.exemple\\@apitest.nsiaholdingassurances.com/",
+                        "https://apitest.nsiaholdingassurances.com\t/", "https://apitest.nsiaholdingassurances.com /x",
+                        "https://pirate%2eexemple.nsiaholdingassurances.com", "https://[::1].nsiaholdingassurances.com"):
             self.assertFalse(hote_autorise(adresse), adresse)
+        self.assertTrue(hote_autorise("https://APITEST.nsiaholdingassurances.com./v1"))
 
     @override_settings(**dict(OUVERTE, NSIA_URL="https://pirate.exemple"))
     @mock.patch("nsia.passerelle._journaliser", return_value=1)

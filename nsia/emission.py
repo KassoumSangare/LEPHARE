@@ -10,7 +10,13 @@ l'API », sans réponse de NSIA sur ces points) :
 - les deux numéros sont gardés : celui d'OREOLE (numéro de police du contrat) et celui de NSIA, inscrit comme
   « N° de police compagnie » du devis (recopié sur le contrat par sp_confirmation_devis) et du contrat ;
 - l'émission n'est jamais faite sans le réglage du serveur NSIA_EMISSIONS (nsia/config.py), en plus des écritures :
-  fermée, la confirmation se fait dans OREOLE seul et la fiche le dit.
+  fermée, la confirmation se fait dans OREOLE seul et la fiche le dit ;
+- NSIA ne dédoublonne pas (recette du 2026-12-25 : même devis Voyage souscrit deux fois = deux polices ; même requestId
+  = deux devis Auto) : une émission à la fois par devis (verrou PostgreSQL), état « envoi » gardé avant l'appel, et une
+  demande restée sans réponse sûre (délai dépassé, connexion coupée, erreur du serveur de NSIA) devient « à vérifier » :
+  Voyage, la police est cherchée chez NSIA (polices du compte, même passeport et mêmes dates) avant toute nouvelle
+  souscription ; Auto (aucune lecture de police chez NSIA EVO), renvoi seulement quand l'utilisateur dit avoir vérifié
+  auprès de NSIA que la police n'existe pas (journal d'audit).
 
 Auto : POST /api/produit/contrat, « même corps » que la cotation (guide, étape 4), avec le numéro du devis NSIA et les
 champs que le formulaire NSIA d'émission ajoute (client : date de naissance, activité, ville, adresse, e-mail… ;
@@ -24,13 +30,15 @@ import copy
 import logging
 import posixpath
 import uuid
+from contextlib import contextmanager
+from datetime import datetime
 from decimal import Decimal
 
 from django.db import DatabaseError, connection, transaction
 from django.utils import timezone
 
 from . import correspondances, passerelle, referentiels, voyage
-from .auto import CATEGORIES, ErreurCotation, cle_vehicule, montants
+from .auto import CATEGORIES, ErreurCotation, avec_libelles, cle_vehicule, montants
 from .config import configuration
 from .models import CotationNsia
 
@@ -43,11 +51,74 @@ CLIENT_FICHE = {"dateNaissance": "datenaissance", "email": "email", "adresse": "
                 "telephone": "telephone"}
 CLIENT_LISTES = {"ville": ("ville", "idville"), "activite": ("activite", "idprofession")}
 EN_ATTENTE, FERMEE, EMISE = "en_attente", "fermee", "emise"
+# Demande d'émission partie (état gardé avant l'envoi) ; partie sans réponse sûre : NSIA a pu émettre la police. NSIA ne
+# dédoublonne pas (recette du 2026-12-25 : même devis Voyage souscrit deux fois = deux polices ; même requestId = deux
+# devis Auto) : une telle demande n'est jamais renvoyée sans vérification
+ENVOI, A_VERIFIER = "envoi", "a_verifier"
+# Police Voyage émise dont le numéro ou le certificat n'a pas pu être lu juste après : relus au prochain essai ;
+# retrouvée chez NSIA en plusieurs exemplaires après une souscription sans réponse : doublons à faire annuler par NSIA
+A_COMPLETER, A_SIGNALER = "a_completer", "a_signaler"
+CLE_VERROU = 74210  # pg_try_advisory_lock(CLE_VERROU, id de la cotation) : une émission à la fois par devis NSIA
+
+
+class EmissionAVerifier(ErreurCotation):
+    """Police peut-être émise chez NSIA (demande précédente restée sans réponse sûre) : rien n'est renvoyé."""
 
 
 def ouverte(cfg=None):
     cfg = cfg or configuration()
     return cfg.utilisable and cfg.ecritures and cfg.emissions
+
+
+@contextmanager
+def verrou_emission(cotation):
+    """Une seule émission à la fois pour un devis NSIA, même entre deux processus du serveur (double clic, deux onglets) :
+    verrou de session PostgreSQL, rendu à la fin quoi qu'il arrive."""
+    if connection.vendor != "postgresql":
+        yield
+        return
+    with connection.cursor() as cursor:
+        cursor.execute("SELECT pg_try_advisory_lock(%s, %s)", [CLE_VERROU, cotation.pk])
+        pris = cursor.fetchone()[0]
+    if not pris:
+        raise ErreurCotation("Émission NSIA déjà en cours pour ce devis : patientez quelques secondes puis rouvrez la fiche.")
+    try:
+        yield
+    finally:
+        with connection.cursor() as cursor:
+            cursor.execute("SELECT pg_advisory_unlock(%s, %s)", [CLE_VERROU, cotation.pk])
+
+
+def incertaine(emission):
+    """Demande d'émission partie dont l'issue n'est pas connue (réponse incertaine, ou serveur arrêté pendant l'envoi)."""
+    return (emission or {}).get("etat") in (ENVOI, A_VERIFIER)
+
+
+def _quand(iso):
+    try:
+        return f"{timezone.localtime(datetime.fromisoformat(iso)):%d/%m/%Y à %H h %M}"
+    except (TypeError, ValueError):
+        return ""
+
+
+def marquer_envoi(cotation):
+    """Juste avant d'envoyer la demande d'émission : état gardé (un arrêt brutal du serveur la laisse « à vérifier »).
+    Rend l'état d'avant, remis si la demande échoue sans avoir pu être faite."""
+    precedent = dict((cotation.choix or {}).get("emission") or {})
+    _garder(cotation, {**{c: v for c, v in precedent.items() if c not in ("etat", "message")}, "etat": ENVOI,
+                       "envoi": timezone.now().isoformat()})
+    return precedent
+
+
+def apres_echec(cotation, precedent, erreur):
+    """Demande d'émission en échec : peut-être faite par NSIA (réponse incertaine) = « à vérifier », sinon état d'avant."""
+    if getattr(erreur, "incertaine", False):
+        envoi = ((cotation.choix or {}).get("emission") or {}).get("envoi") or timezone.now().isoformat()
+        _garder(cotation, {**{c: v for c, v in precedent.items() if c not in ("etat", "message")}, "etat": A_VERIFIER,
+                           "envoi": envoi, "message": f"Demande d'émission du {_quand(envoi)} restée sans réponse sûre de "
+                                                      f"NSIA ({erreur.message.rstrip('.')}) : la police a pu être émise."})
+    else:
+        _garder(cotation, precedent)
 
 
 def cotation_du_devis(iddevis):
@@ -258,10 +329,13 @@ def corps_auto(cotation):
         if champ["valeur"]:
             corps["client"][champ["cle"]] = champ["valeur"]
     for vue_risque in etat["risques"]:
-        champs = corps["risques"][vue_risque["rang"]].setdefault("champs", {})
+        risque = corps["risques"][vue_risque["rang"]]
+        champs = risque.setdefault("champs", {})
         for champ in vue_risque["champs"]:
             if champ["type"] == "file" and champ.get("fichier"):
-                champs[champ["cle"]] = _donnee_fichier(champ["fichier"]["piece"])
+                # Pièces dans « fichiers » du risque, jamais dans ses champs : la recette refuse une pièce dans les champs
+                # (« champ inconnu pour cette catégorie ») et la demande là (« risques[0].fichiers.pieceIdentite »), 2026-12-25
+                risque.setdefault("fichiers", {})[champ["cle"]] = _donnee_fichier(champ["fichier"]["piece"])
             elif champ["valeur"]:
                 champs[champ["cle"]] = champ["valeur"]
     return corps
@@ -368,12 +442,22 @@ def _garder(cotation, emission):
 
 def emettre_auto(cotation, utilisateur=None, imposer_prix=True):
     corps = corps_auto(cotation)
-    reponse = passerelle.appeler("auto.emission", "POST", "/api/produit/contrat", corps=corps, ecriture=True,
-                                 objet="devis", idobjet=cotation.iddevis, utilisateur=utilisateur)
+    precedent = marquer_envoi(cotation)
+    try:
+        reponse = passerelle.appeler("auto.emission", "POST", "/api/produit/contrat", corps=corps, ecriture=True,
+                                     objet="devis", idobjet=cotation.iddevis, utilisateur=utilisateur)
+    except passerelle.ErreurNsia as erreur:
+        if isinstance(erreur, passerelle.NsiaRefus):
+            erreur.message = avec_libelles(erreur.message, corps, "contrat")
+        apres_echec(cotation, precedent, erreur)
+        raise
     data = reponse.data or {}
     police = _texte(data.get("police"))
     if not police:
-        raise passerelle.NsiaIndisponible("NSIA n'a pas rendu le numéro de la police.", echange=reponse.echange)
+        erreur = passerelle.NsiaIndisponible("NSIA a répondu sans le numéro de la police.", echange=reponse.echange,
+                                             incertaine=True)
+        apres_echec(cotation, precedent, erreur)
+        raise erreur
     emission = {"etat": EMISE, "police": police[:50], "avenant": _texte(data.get("avenant"))[:50],
                 "client": _texte(data.get("client"))[:40], "date": timezone.now().isoformat(), "echange": reponse.echange}
     _garder(cotation, emission)
@@ -389,22 +473,32 @@ def emettre_auto(cotation, utilisateur=None, imposer_prix=True):
     return cotation
 
 
-def emettre(iddevis, utilisateur=None, apres_confirmation=False):
-    """Police NSIA du devis (Auto ou Voyage). Rend la cotation, ou None si le devis n'a pas été coté par NSIA."""
+def emettre(iddevis, utilisateur=None, apres_confirmation=False, verifiee=False):
+    """Police NSIA du devis (Auto ou Voyage), une émission à la fois par devis. Rend la cotation, ou None si le devis n'a
+    pas été coté par NSIA. Demande précédente restée sans réponse sûre : Voyage, la police est d'abord cherchée chez
+    NSIA ; Auto (aucune lecture de police chez NSIA EVO), EmissionAVerifier tant que l'utilisateur n'a pas dit l'avoir
+    vérifiée auprès de NSIA (`verifiee`)."""
     cotation = cotation_du_devis(iddevis)
     if cotation is None:
         return None
-    emission = (cotation.choix or {}).get("emission") or {}
-    if emission.get("police") or emission.get("policy_id"):
-        return cotation
-    if cotation.produit == voyage.PRODUIT:
-        return voyage.emettre(iddevis, utilisateur=utilisateur)
-    return emettre_auto(cotation, utilisateur=utilisateur, imposer_prix=not apres_confirmation)
+    with verrou_emission(cotation):
+        cotation.refresh_from_db()
+        if cotation.produit == voyage.PRODUIT:
+            return voyage.emettre(iddevis, utilisateur=utilisateur, cotation=cotation)
+        emission = (cotation.choix or {}).get("emission") or {}
+        if emission.get("police"):
+            return cotation
+        if incertaine(emission) and not verifiee:
+            raise EmissionAVerifier(
+                f"Police NSIA à vérifier : la demande d'émission du {_quand(emission.get('envoi'))} est restée sans réponse "
+                f"sûre de NSIA, qui a pu émettre la police du devis {cotation.police}. Vérifiez auprès de NSIA qu'elle "
+                "n'existe pas avant de l'émettre de nouveau.")
+        return emettre_auto(cotation, utilisateur=utilisateur, imposer_prix=not apres_confirmation)
 
 
 def _noter_attente(cotation, etat, message):
     emission = dict((cotation.choix or {}).get("emission") or {})
-    if emission.get("police") or emission.get("policy_id"):
+    if emission.get("police") or emission.get("policy_id") or incertaine(emission):
         return
     emission.update(etat=etat, message=message[:300], date=timezone.now().isoformat())
     _garder(cotation, emission)
@@ -420,8 +514,11 @@ def etat(iddevis):
     reponse = {"concerne": True, "produit": cotation.produit, "police_devis": cotation.police, "ouverte": ouverte(),
                "emise": bool(emission.get("police") or emission.get("policy_id")),
                "emission": {c: emission.get(c) for c in ("etat", "police", "policy_number", "avenant", "date", "message")
-                            if emission.get(c)}}
-    if cotation.produit in PRODUITS_AUTO and not reponse["emise"]:
+                            if emission.get(c)},
+               # Auto : renvoi seulement après vérification auprès de NSIA ; Voyage : police cherchée chez NSIA d'abord
+               "a_verifier": incertaine(emission) and cotation.produit != voyage.PRODUIT}
+    # Champs d'émission seulement si l'émission est ouverte : la fiche d'un devis ne relit pas les formulaires NSIA pour rien
+    if cotation.produit in PRODUITS_AUTO and not reponse["emise"] and reponse["ouverte"]:
         try:
             reponse.update(champs_auto(cotation))
         except ErreurCotation as erreur:
@@ -445,12 +542,17 @@ def avant_confirmation(iddevis, utilisateur=None):
         return None
     try:
         emettre(iddevis, utilisateur=utilisateur)
+    except EmissionAVerifier as erreur:
+        # Police peut-être émise lors d'un essai précédent : contrat OREOLE créé, police NSIA à vérifier depuis sa fiche
+        logger.warning("Police NSIA du devis %s à vérifier : %s", iddevis, erreur.message)
     except ErreurCotation as erreur:
         return 400, {"code": "nsia_emission", "error": erreur.message, "champs": erreur.champs, "iddevis": iddevis}
     except passerelle.NsiaRefus as erreur:
         return 400, {"code": "nsia_refus", "error": f"NSIA refuse la police : {erreur.message}", "iddevis": iddevis}
     except passerelle.ErreurNsia as erreur:
-        # Passerelle en panne, accès refusé ou opération bloquée : contrat OREOLE créé, police NSIA à émettre ensuite
+        # Passerelle en panne, accès refusé ou opération bloquée : contrat OREOLE créé, police NSIA à émettre ensuite ;
+        # demande restée sans réponse sûre : police à vérifier (état déjà gardé, jamais remplacé ici)
+        cotation.refresh_from_db()
         _noter_attente(cotation, EN_ATTENTE, erreur.message)
         logger.warning("Police NSIA du devis %s non émise : %s", iddevis, erreur.message)
     return None

@@ -118,7 +118,7 @@ class DevisVoyageTests(SimpleTestCase):
 
     def test_produit_de_l_offre_oreole_retenu_et_son_detail(self, *_):
         _, gardee = self.coter(saisie_voyage())
-        self.assertEqual(gardee.police, "Q-PLUS")
+        self.assertEqual(gardee.police, voyage.police_du_produit({"quote_code": "Q-PLUS"}))
         self.assertEqual((gardee.prime_nette, gardee.accessoires_compagnie, gardee.taxes, gardee.prime_ttc),
                          (Decimal(37000), Decimal(5000), Decimal(3000), Decimal(45000)))
         self.assertEqual(gardee.choix["decomposition"], "nsia")
@@ -127,7 +127,7 @@ class DevisVoyageTests(SimpleTestCase):
 
     def test_prix_sans_detail_decompose_avec_la_grille_oreole(self, *_):
         _, gardee = self.coter(saisie_voyage(offre_oreole="SCHENGEN BASIC"))
-        self.assertEqual(gardee.police, "Q-BASIC")
+        self.assertEqual(gardee.police, voyage.police_du_produit({"quote_code": "Q-BASIC"}))
         # 33 480 TTC, taxe 8 % sur prime nette + accessoire : base 31 000, accessoire OREOLE 5 000
         self.assertEqual((gardee.prime_nette, gardee.accessoires_compagnie, gardee.taxes), (Decimal(26000), Decimal(5000), Decimal(2480)))
         self.assertEqual(gardee.choix["decomposition"], "oreole")
@@ -170,6 +170,133 @@ class DevisVoyageTests(SimpleTestCase):
         ancienne = mock.Mock(choix={"date_devis": (datetime.now(tz.utc) - timedelta(days=3)).isoformat()},
                              date_cotation=datetime.now(tz.utc))
         self.assertTrue(voyage.expiree(ancienne))  # ligne resauvegardée (produit changé, rattachement) : devis NSIA expiré
+
+
+# Réponse de POST /voyage/devis de la recette (2026-12-25), réduite : jetons JWT de plus de 19 000 caractères au même
+# début, prix dans « prices », taxe nulle, produit à prix nul pour ce voyageur, échéance quote_expire_at
+DEBUT_JETON = "eyJ0eXAiOiJKV1QiLCJhbGciOiJIUzI1NiJ9.eyJpYXQiOjE3OTk"
+JETON_PLUS = DEBUT_JETON + "P" * 19000 + ".signature-plus"
+JETON_BASIC = DEBUT_JETON + "B" * 19000 + ".signature-basic"
+DEVIS_RECETTE = {
+    "context": {"currency": "FCFA", "country": "CI", "language": "fr"},
+    "quote_expire_at": {"date": "2027-01-02 10:04:36.980394", "timezone": "UTC"},
+    "products": [
+        {"name": "SCHENGEN PLUS", "product_code": 1851, "quote_id": 11710, "quote_code": JETON_PLUS, "duration": 15,
+         "prices": {"price_after_discount_incl_tax": "12019.237", "premium_after_discount_excl_tax": "12019.237",
+                    "price_net": "8.550", "total_taxes": 0, "total_discount": 0}},
+        {"name": "SCHENGEN BASIC", "product_code": 1850, "quote_id": 11711, "quote_code": JETON_BASIC, "duration": 15,
+         "prices": {"price_after_discount_incl_tax": "9240", "premium_after_discount_excl_tax": "9240",
+                    "price_net": "6.120", "total_taxes": 0, "total_discount": 0}},
+        {"name": "MONDIAL PLUS", "product_code": 1860, "quote_id": 11712, "quote_code": DEBUT_JETON + "M" * 100,
+         "prices": {"price_after_discount_incl_tax": "0", "premium_after_discount_excl_tax": "0", "total_taxes": 0}},
+    ]}
+
+
+def cotation_jeton(jeton, code="1851"):
+    produit = {"code": code, "quote_code": jeton, "reference": "11710", "prime_ttc": 12019}
+    return mock.Mock(police=voyage.police_du_produit(produit), choix={"produit": code, "produits": [produit]})
+
+
+@override_settings(**ECRITURES)
+@mock.patch("nsia.config.reglage_enregistre", return_value=None)
+@mock.patch("nsia.voyage._referentiels", return_value=(FILIALE, PLANS))
+@mock.patch("nsia.voyage._aujourdhui", return_value=date(2026, 12, 25))
+class ReponsesRecetteVoyageTests(SimpleTestCase):
+    """Formes des réponses réelles de Cover-Edge constatées en recette le 2026-12-25."""
+
+    coter = DevisVoyageTests.coter
+
+    def test_jetons_entiers_et_identifiants_distincts(self, *_):
+        _, gardee = self.coter(saisie_voyage(offre_oreole="SCHENGEN PLUS"), data=DEVIS_RECETTE)
+        produits = gardee.choix["produits"]
+        self.assertEqual([p["quote_code"] for p in produits[:2]], [JETON_PLUS, JETON_BASIC])
+        self.assertEqual([p["reference"] for p in produits], ["11710", "11711", "11712"])
+        polices = {voyage.police_du_produit(p) for p in produits}
+        self.assertEqual(len(polices), 3)  # même début de jeton : identifiants tout de même distincts
+        self.assertTrue(all(len(p) <= 40 for p in polices))
+        self.assertEqual(gardee.police, voyage.police_du_produit(produits[0]))
+
+    def test_prix_lus_et_produit_indisponible(self, *_):
+        _, gardee = self.coter(saisie_voyage(offre_oreole="SCHENGEN PLUS"), data=DEVIS_RECETTE)
+        self.assertEqual([p["prime_ttc"] for p in gardee.choix["produits"]], [12019, 9240, None])
+        self.assertEqual((gardee.offre, gardee.prime_ttc), ("1851", Decimal(12019)))
+
+    def test_taxe_nulle_decomposee_avec_la_grille_oreole(self, *_):
+        # Prix hors taxe = TTC et taxe nulle : pas un détail, décomposition OREOLE (accessoire 5 000, taxe 8 %)
+        _, gardee = self.coter(saisie_voyage(offre_oreole="SCHENGEN PLUS"), data=DEVIS_RECETTE)
+        self.assertEqual(gardee.choix["decomposition"], "oreole")
+        self.assertEqual(gardee.prime_nette + gardee.accessoires_compagnie + gardee.taxes, gardee.prime_ttc)
+        self.assertEqual(gardee.accessoires_compagnie, Decimal(5000))
+
+    def test_echeance_donnee_par_nsia(self, *_):
+        _, gardee = self.coter(saisie_voyage(), data=DEVIS_RECETTE)
+        self.assertEqual(gardee.choix["expire_le"], "2027-01-02T10:04:36.980394+00:00")
+        recente = mock.Mock(choix={"expire_le": (datetime.now(tz.utc) - timedelta(minutes=1)).isoformat(),
+                                   "date_devis": datetime.now(tz.utc).isoformat()}, date_cotation=datetime.now(tz.utc))
+        self.assertTrue(voyage.expiree(recente))  # échéance de NSIA passée : expiré, même coté du jour
+        valable = mock.Mock(choix={"expire_le": (datetime.now(tz.utc) + timedelta(hours=1)).isoformat()},
+                            date_cotation=datetime.now(tz.utc) - timedelta(days=3))
+        self.assertFalse(voyage.expiree(valable))
+
+    def test_aucun_prix_pour_ce_voyageur(self, *_):
+        sans_prix = {"products": [dict(DEVIS_RECETTE["products"][2])]}
+        with self.assertRaisesMessage(passerelle.NsiaRefus, "NSIA n'a donné de prix pour aucun"):
+            self.coter(saisie_voyage(), data=sans_prix)
+
+    def test_jetons_jamais_envoyes_a_l_ecran(self, *_):
+        _, gardee = self.coter(saisie_voyage(offre_oreole="SCHENGEN PLUS"), data=DEVIS_RECETTE)
+        cotation = voyage.CotationNsia(pk=3, environnement="recette", police=gardee.police, produit="VOYAGE",
+                                       choix=gardee.choix, prime_nette=gardee.prime_nette, prime_ttc=gardee.prime_ttc,
+                                       accessoires_compagnie=gardee.accessoires_compagnie, taxes=gardee.taxes,
+                                       date_cotation=datetime.now(tz.utc))
+        ecran = voyage.vue(cotation)
+        self.assertNotIn(DEBUT_JETON, str(ecran))
+        self.assertNotIn("produits", ecran["choix"])
+        self.assertEqual((ecran["reference"], ecran["produits"][0]["reference"]), ("11710", "11710"))
+        self.assertEqual(ecran["expire_le"], "2027-01-02T10:04:36.980394+00:00")
+
+
+@override_settings(**ECRITURES)
+@mock.patch("nsia.config.reglage_enregistre", return_value=None)
+@mock.patch("nsia.voyage._referentiels", return_value=(FILIALE, PLANS))
+@mock.patch("nsia.voyage._aujourdhui", return_value=date(2026, 12, 25))
+class DestinationsVoyageTests(SimpleTestCase):
+    """Destinations par catégorie : ETUDIANT et Pèlerinage ne couvrent que le monde entier en Côte d'Ivoire ; un seul code
+    pour le monde entier (MONDE, MONDE_ENTIER et WORLDWIDE dans la filiale)."""
+
+    def test_destinations_couvertes_par_categorie(self, *_):
+        prep = voyage.preparation()
+        self.assertEqual(prep["destinations_par_categorie"],
+                         {"STANDARD": ["SCHENGEN", "AFRIQUE"], "ETUDIANT": ["MONDE_ENTIER"], "Pèlerinage": ["MONDE_ENTIER"]})
+        self.assertEqual(prep["destinations"], ["SCHENGEN", "AFRIQUE", "MONDE_ENTIER"])
+        self.assertEqual(prep["destination_defaut"], "AFRIQUE")
+        self.assertEqual(set(prep["limites"]["ETUDIANT"]), {"MONDE_ENTIER"})
+        self.assertEqual(prep["limites"]["ETUDIANT"]["MONDE_ENTIER"]["age_max"], 31)
+
+    def test_destination_non_couverte_refusee_avant_tout_envoi(self, *_):
+        with mock.patch("nsia.voyage.passerelle.appeler") as appel:
+            with self.assertRaisesMessage(ErreurCotation, "NSIA ne couvre pas la destination Schengen en catégorie ETUDIANT : "
+                                                          "destination proposée monde entier hors pays de résidence."):
+                voyage.coter(saisie_voyage(categorie="ETUDIANT", date_naissance="2005-03-01"))
+        appel.assert_not_called()
+
+    def test_autre_code_du_monde_entier_accepte(self, *_):
+        reponse = passerelle.ReponseNsia(data=DEVIS_RECETTE, echange=4)
+        with mock.patch("nsia.voyage.passerelle.appeler", return_value=reponse) as appel, \
+                mock.patch("nsia.voyage.CotationNsia") as modele:
+            modele.objects.filter.return_value.first.return_value = None
+            voyage.coter(saisie_voyage(categorie="ETUDIANT", destination="WORLDWIDE", date_naissance="2005-03-01"))
+        self.assertEqual(appel.call_args.kwargs["corps"]["destination"], "MONDE_ENTIER")
+
+    def test_refus_du_partenaire_dit_en_francais(self, *_):
+        refus = passerelle.NsiaRefus("Validation Voyage [CI] échouée", code="error_destination_not_covered", statut_http=422,
+                                     details={"error_reason": "error_destination_not_covered"}, echange=6)
+        with mock.patch("nsia.voyage.passerelle.appeler", side_effect=refus):
+            with self.assertRaises(passerelle.NsiaRefus) as erreur:
+                voyage.coter(saisie_voyage(destination="AFRIQUE"))
+        self.assertEqual(erreur.exception.message, "NSIA ne couvre pas la destination Afrique en catégorie STANDARD : "
+                                                   "destination proposée Schengen, Afrique.")
+        self.assertEqual(erreur.exception.echange, 6)
 
 
 class PrixVoyageTests(SimpleTestCase):
@@ -262,7 +389,8 @@ class ProduitVoyageTests(SimpleTestCase):
     def test_prix_impose_au_devis_rattache(self):
         cotation = self.cotation(77)
         resultat, rattacher = self.choisir(cotation, 77)
-        self.assertEqual((resultat, cotation.police, cotation.choix["produit"]), ("impose", "Q-PLUS", "SCH-PLUS"))
+        self.assertEqual((resultat, cotation.police, cotation.choix["produit"]),
+                         ("impose", voyage.police_du_produit(self.PRODUITS[1]), "SCH-PLUS"))
         rattacher.assert_called_once_with(5, 77, utilisateur=mock.ANY)
 
     def test_cotation_libre_de_son_operateur_sans_imposition(self):
@@ -291,19 +419,36 @@ class SouscriptionVoyageTests(SimpleTestCase):
     def test_corps_de_la_souscription(self, _):
         connexion, _ = curseur_lignes(self.DEVIS, self.PERSONNE)
         with mock.patch("nsia.voyage.connection", connexion):
-            corps = voyage.corps_souscription(77, mock.Mock(police="Q-PLUS"))
+            corps = voyage.corps_souscription(77, cotation_jeton(JETON_PLUS))
         attendu = {"title": "M", "first_name": "KASSOUM", "last_name": "SANGARE", "birth_date": "1990-03-01",
-                   "email": "essai@exemple.ci", "passport_number": "17AB12345", "phone_number": "2250700000000",
-                   "residence_country": "Côte d'Ivoire"}
-        self.assertEqual(corps["quote_code"], "Q-PLUS")
+                   "email": "essai@exemple.ci", "passport_number": "17AB12345", "phone_number": "0700000000",
+                   "residence_country": "Cote d'Ivoire"}
+        self.assertEqual(corps["quote_code"], JETON_PLUS)  # jeton entier, jamais coupé
         self.assertEqual(corps["policy_holder"], attendu)
         self.assertEqual(corps["beneficiaries"], [attendu])
+
+    def test_accents_retires_et_premier_numero(self, _):
+        """Recette du 2026-12-25 : accents mal décodés par la chaîne de NSIA ; fiche à deux numéros."""
+        personne = ("GNAGBÉ", "HÉLÈNE ŒUVRE", None, "essai@exemple.ci", "07 00 00 00 01 / 05 00 00 00 02", "", "Madame")
+        connexion, _ = curseur_lignes((10, 10, date(1990, 3, 1), "17AB12345", "Côte d’Ivoire"), personne)
+        with mock.patch("nsia.voyage.connection", connexion):
+            corps = voyage.corps_souscription(77, cotation_jeton(JETON_PLUS))
+        titulaire = corps["policy_holder"]
+        self.assertEqual((titulaire["title"], titulaire["first_name"], titulaire["last_name"], titulaire["residence_country"]),
+                         ("MME", "HELENE OEUVRE", "GNAGBE", "Cote d'Ivoire"))
+        self.assertEqual(titulaire["phone_number"], "0700000001")
+
+    def test_numeros_de_telephone(self, _):
+        for valeur, attendu in (("+225 07 00 00 00 00", "0700000000"), ("00225 0700000000", "0700000000"),
+                                ("07 00 00 00 00 ou 05 00 00 00 00", "0700000000"), ("- / 05 00 00 00 00", "0500000000"),
+                                ("+33 6 12 34 56 78", "33612345678"), ("-", ""), ("12", ""), (None, "")):
+            self.assertEqual(voyage._telephone(valeur), attendu, valeur)
 
     def test_donnees_manquantes_rien_n_est_envoye(self, _):
         connexion, _ = curseur_lignes((10, 10, date(1990, 3, 1), "", None), ("SANGARE", "KASSOUM", None, "", "07", "", ""))
         with mock.patch("nsia.voyage.connection", connexion):
             with self.assertRaises(ErreurCotation) as erreur:
-                voyage.corps_souscription(77, mock.Mock(police="Q"))
+                voyage.corps_souscription(77, cotation_jeton(JETON_PLUS))
         for mot in ("passeport", "e-mail", "téléphone"):
             self.assertIn(mot, erreur.exception.message)
 
@@ -329,6 +474,15 @@ class SouscriptionVoyageTests(SimpleTestCase):
             with self.assertRaises(ErreurCotation):
                 voyage.emettre(77)
         appel.assert_not_called()
+
+    def test_jeton_coupe_d_un_ancien_devis_a_recoter(self, _):
+        """Devis gardé avant le 2026-12-25 : jeton coupé à 40 caractères, police égale à ce début de jeton."""
+        ancienne = cotation_jeton(JETON_PLUS[:40])
+        ancienne.police = JETON_PLUS[:40]
+        connexion, _ = curseur_lignes(self.DEVIS, self.PERSONNE)
+        with mock.patch("nsia.voyage.connection", connexion):
+            with self.assertRaisesMessage(ErreurCotation, "Devis Voyage NSIA à refaire"):
+                voyage.corps_souscription(77, ancienne)
 
 
 # ------------------------------------------------------------------ flotte Auto
@@ -543,10 +697,24 @@ class EmissionAutoTests(SimpleTestCase):
         self.assertEqual((corps["client"]["email"], corps["client"]["dateNaissance"], corps["client"]["ville"]),
                          ("essai@exemple.ci", "1985-05-20", "ABJ"))
         champs = corps["risques"][0]["champs"]
-        self.assertEqual((champs["couleur"], champs["pieceIdentite"], champs["immatriculation"]),
-                         ("NOIR", "data:image/png;base64,QUJD", "1111AA01"))
+        self.assertEqual((champs["couleur"], champs["immatriculation"]), ("NOIR", "1111AA01"))
+        # Pièces dans « fichiers » du risque, jamais dans ses champs (recette du 2026-12-25)
+        self.assertNotIn("pieceIdentite", champs)
+        self.assertEqual(corps["risques"][0]["fichiers"], {"pieceIdentite": "data:image/png;base64,QUJD"})
         self.assertEqual(corps["risques"][0]["identifiant"], "r-1")
         self.assertNotIn("email", cotation.choix["corps"]["client"])  # la cotation gardée n'est pas modifiée
+
+    def test_refus_par_champ_avec_les_libelles_nsia(self, *_):
+        cotation = cotation_auto(emission_saisie={"client": {"email": "essai@exemple.ci"}, "risques": {"1111AA01": {"couleur": "NOIR"}}})
+        refus = passerelle.NsiaRefus("NSIA refuse les données envoyées : pieceIdentite : Pièce d'identité requise ; "
+                                     "couleur : valeur inconnue", statut_http=400)
+        with mock.patch("nsia.emission._pieces_devis", return_value=({}, [mock.Mock(pk=31)])), \
+                mock.patch("nsia.emission._donnee_fichier", return_value="data:image/png;base64,QUJD"), \
+                mock.patch("nsia.emission.passerelle.appeler", side_effect=refus):
+            with self.assertRaises(passerelle.NsiaRefus) as erreur:
+                emission.emettre_auto(cotation)
+        self.assertEqual(erreur.exception.message, "NSIA refuse les données envoyées : « PIÈCE D'IDENTITÉ » : Pièce "
+                                                   "d'identité requise ; « COULEUR » : valeur inconnue")
 
 
 @override_settings(**dict(ECRITURES, NSIA_EMISSIONS="1"))

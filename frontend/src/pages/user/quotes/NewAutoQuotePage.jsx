@@ -299,6 +299,16 @@ const FORMULAIRE_GARANTIE_VIDE = {
 // Avenant de renouvellement (stdavenant, code REN) : la valeur vénale suit le tableau de dépréciation
 const ID_AVENANT_RENOUVELLEMENT = 2;
 
+// Ordre des écrans (numéros internes : 1 contrat, 2 véhicule, 3 offre et décompte, 4 client) : le client d'abord, pour
+// que le BNS et le prix NSIA du décompte soient ceux du souscripteur ; le devis s'enregistre au décompte
+const ETAPE_CLIENT = 4;
+const ORDRE_ETAPES = [
+  { stepNum: ETAPE_CLIENT, label: 'CLIENT' },
+  { stepNum: 1, label: 'CONTRAT' },
+  { stepNum: 2, label: 'VÉHICULE' },
+  { stepNum: 3, label: 'OFFRE & DÉCOMPTE' },
+];
+
 // Clé des garanties personnalisées du véhicule saisi à l'écran Véhicule, pas encore dans la flotte
 const CLE_SAISIE = '__saisie__';
 
@@ -392,8 +402,9 @@ export const NewAutoQuotePage = () => {
   }, [idContratIncorporation, idDevisIncorporation]);
   const cleImmatriculation = (valeur) => String(valeur || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
 
-  // Navigation étapes : 1 = CONTRAT, 2 = VÉHICULE, 3 = OFFRE & DÉCOMPTE, 4 = CLIENT/ASSURÉ/CONDUCTEUR
-  const [step, setStep] = useState(1);
+  // Navigation étapes : 1 = CONTRAT, 2 = VÉHICULE, 3 = OFFRE & DÉCOMPTE, 4 = CLIENT/ASSURÉ/CONDUCTEUR (montrées dans
+  // l'ordre de ORDRE_ETAPES : client, contrat, véhicule, offre)
+  const [step, setStep] = useState(ETAPE_CLIENT);
   const [createdQuote, setCreatedQuote] = useState(null);
   const [loadingCalculation, setLoadingCalculation] = useState(false);
 
@@ -1967,7 +1978,7 @@ export const NewAutoQuotePage = () => {
   // BNS selon l'ancienneté sans sinistre de l'assuré à la date d'effet (production/bns_auto.py) : barème en liste les
   // premières années (choix de l'utilisateur), taux de l'année imposé ensuite. Sans souscripteur retenu (nouveau devis
   // avant l'écran Client) : barème en liste.
-  const clientBns = souscripteurChoisi || step >= 4 ? Number(assureId || souscripteurId) || 0 : 0;
+  const clientBns = souscripteurChoisi || step === ETAPE_CLIENT ? Number(assureId || souscripteurId) || 0 : 0;
   useEffect(() => {
     let actif = true;
     quoteApi.bnsAuto({ assure: clientBns, dateEffet })
@@ -1984,7 +1995,7 @@ export const NewAutoQuotePage = () => {
       setBonusMalus(Number(bnsInfo.Taux));
     }
   }, [bnsInfo, bonusMalus]);
-  // Champ BNS (écrans Contrat et Client) : barème en liste les années au choix, taux de l'année sinon
+  // Champ BNS (écran Contrat, après le choix du client) : barème en liste les années au choix, taux de l'année sinon
   const champBns = (style = {}) => (
     <div className="form-group" style={style}>
       <label className="form-label">
@@ -2067,6 +2078,21 @@ export const NewAutoQuotePage = () => {
     setCategorieContrat(categoriePersonneMorale.libelle);
     offreASuivreCategorieRef.current = true;
   };
+  // Montré sous le souscripteur (écran Client) et sous la catégorie (écran Contrat, choisie après le client)
+  const avertissementSociete = societeEnCategorie201 && (
+    <div style={{ marginTop: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.4)', color: '#f59e0b', fontSize: '0.8rem' }}>
+      Ce souscripteur est une société : NSIA tarifie ses véhicules de tourisme en
+      catégorie 212 (personnes morales, RC majorée de 5 %), pas en 201.
+      <button
+        type="button"
+        className="btn btn-secondary"
+        onClick={passerEnCategoriePersonneMorale}
+        style={{ marginTop: '0.4rem', padding: '0.35rem 0.75rem', fontSize: '0.8rem', fontWeight: 700, borderRadius: '6px', display: 'block' }}
+      >
+        Passer en « {categoriePersonneMorale.libelle} »
+      </button>
+    </div>
+  );
 
   // ----------------------------------------------------
   // MODE ÉDITION : préremplissage depuis un devis existant
@@ -2566,6 +2592,8 @@ export const NewAutoQuotePage = () => {
           setSouscripteurChoisi(true);
           setSearchSouscripteur(client.nomcomplet || '');
           setTelephoneClient(client.telephone || '+225 ');
+          // Client déjà connu : le devis rouvert s'ouvre sur l'écran Contrat
+          setStep((etape) => (etape === ETAPE_CLIENT ? 1 : etape));
         }
         // Assuré distinct du souscripteur (devis repris d'URANUS) : conservé tel quel
         const idAssureDevis = d.assure?.IdClient ?? d.assure;
@@ -3558,6 +3586,7 @@ export const NewAutoQuotePage = () => {
     const selectedClient = clients.find((c) => String(c.id) === String(souscripteurId));
     if (!selectedClient) {
       toastError('Choisissez le souscripteur dans la liste des clients.');
+      setStep(ETAPE_CLIENT);
       return;
     }
     // NSIA fait la loi : pas d'enregistrement avant son prix ; passerelle en panne : barème OREOLE, signalé
@@ -3939,14 +3968,10 @@ export const NewAutoQuotePage = () => {
           )}
         </div>
 
-        {/* Stepper à 4 onglets exactement conformes au parcours métier OREOLE */}
+        {/* Stepper à 4 onglets : le client d'abord (BNS selon son ancienneté, prix NSIA demandé pour lui), l'enregistrement au
+            décompte. Les numéros internes des écrans restent ceux d'origine (brouillons, contrôles de l'enregistrement). */}
         <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', flexWrap: 'wrap' }}>
-          {[
-            { stepNum: 1, label: '1. CONTRAT' },
-            { stepNum: 2, label: '2. VÉHICULE' },
-            { stepNum: 3, label: '3. OFFRE & DÉCOMPTE' },
-            { stepNum: 4, label: '4. CLIENT' },
-          ].map((item) => (
+          {ORDRE_ETAPES.map((item, rang) => ({ ...item, label: `${rang + 1}. ${item.label}` })).map((item) => (
             <button
               key={item.stepNum}
               type="button"
@@ -4080,6 +4105,7 @@ export const NewAutoQuotePage = () => {
                       </option>
                     ))}
                   </select>
+                  {avertissementSociete}
                 </div>
 
                 {isNsiaCompany && (
@@ -4289,8 +4315,16 @@ export const NewAutoQuotePage = () => {
             </div>
           </div>
 
-          {/* Bouton Suivant */}
-          <div style={{ display: 'flex', justifyContent: 'flex-start' }}>
+          {/* Boutons Précédent (écran Client) & Suivant */}
+          <div style={{ display: 'flex', gap: '1rem', alignItems: 'center', justifyContent: 'flex-start' }}>
+            <button
+              type="button"
+              className="btn btn-link"
+              onClick={() => setStep(ETAPE_CLIENT)}
+              style={{ color: '#ef4444', fontWeight: 600, padding: 0 }}
+            >
+              ← Précédent
+            </button>
             <button
               type="button"
               className="btn btn-primary"
@@ -5153,7 +5187,7 @@ export const NewAutoQuotePage = () => {
         const montant = (valeur) => (valeur === null || valeur === undefined ? '…' : `${Math.round(valeur).toLocaleString('fr-FR')} F`);
         return (
           <div className="glass-panel" style={{ padding: '2rem', borderRadius: '12px' }}>
-            <PanneauCotationFlotteNsia nsia={flotteNsia} />
+            <PanneauCotationFlotteNsia nsia={flotteNsia} onChoisirClient={() => setStep(ETAPE_CLIENT)} />
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', flexWrap: 'wrap', gap: '1rem', marginBottom: '0.75rem' }}>
               <h3 style={{ color: '#3b82f6', fontWeight: 800, textTransform: 'uppercase', letterSpacing: '0.05em', fontSize: '1.05rem' }}>
                 PRIMES DE LA FLOTTE ({vehiculesRecap.length} VÉHICULE{vehiculesRecap.length > 1 ? 'S' : ''})
@@ -5308,10 +5342,11 @@ export const NewAutoQuotePage = () => {
               <button
                 type="button"
                 className="btn btn-primary"
-                onClick={() => setStep(4)}
-                style={{ padding: '0.65rem 1.75rem', fontWeight: 700, borderRadius: '8px', background: '#2563eb' }}
+                onClick={handleFinalSubmit}
+                style={{ padding: '0.75rem 2.5rem', fontWeight: 800, borderRadius: '8px', background: '#2563eb', boxShadow: '0 4px 14px rgba(37, 99, 235, 0.4)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
               >
-                Suivant →
+                <CheckCircle2 size={18} />
+                Enregistrer le Devis
               </button>
             </div>
           </div>
@@ -5411,7 +5446,7 @@ export const NewAutoQuotePage = () => {
             )}
           </div>
 
-          {nsia.actif && <div style={{ marginBottom: '1.25rem' }}><PanneauCotationNsia nsia={nsia} /></div>}
+          {nsia.actif && <div style={{ marginBottom: '1.25rem' }}><PanneauCotationNsia nsia={nsia} onChoisirClient={() => setStep(ETAPE_CLIENT)} /></div>}
 
           {/* Tarif à lecture directe de la compagnie (grille réglée dans l'admin) */}
           {tarifDirect && (
@@ -5772,7 +5807,7 @@ export const NewAutoQuotePage = () => {
             </div>
           </div>
 
-          {/* Boutons Précédent & Suivant */}
+          {/* Boutons Précédent & Enregistrer le devis (dernier écran : le client est choisi au premier) */}
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
             <button
               type="button"
@@ -5785,10 +5820,11 @@ export const NewAutoQuotePage = () => {
             <button
               type="button"
               className="btn btn-primary"
-              onClick={() => (refusOffre ? toastError(refusOffre) : setStep(4))}
-              style={{ padding: '0.65rem 1.75rem', fontWeight: 700, borderRadius: '8px', background: '#2563eb' }}
+              onClick={() => (refusOffre ? toastError(refusOffre) : handleFinalSubmit())}
+              style={{ padding: '0.75rem 2.5rem', fontWeight: 800, borderRadius: '8px', background: '#2563eb', boxShadow: '0 4px 14px rgba(37, 99, 235, 0.4)', display: 'flex', alignItems: 'center', gap: '0.5rem' }}
             >
-              Suivant →
+              <CheckCircle2 size={18} />
+              Enregistrer le Devis
             </button>
           </div>
         </div>
@@ -5860,21 +5896,7 @@ export const NewAutoQuotePage = () => {
                   Aucun client ne correspond à « {searchSouscripteur.trim()} ». Créez-le avec le bouton +.
                 </div>
               )}
-              {societeEnCategorie201 && (
-                <div style={{ marginTop: '0.5rem', padding: '0.6rem 0.75rem', borderRadius: '8px', background: 'rgba(245, 158, 11, 0.12)', border: '1px solid rgba(245, 158, 11, 0.4)', color: '#f59e0b', fontSize: '0.8rem' }}>
-                  Ce souscripteur est une société : NSIA tarifie ses véhicules de tourisme en
-                  catégorie 212 (personnes morales, RC majorée de 5 %), pas en 201.
-                  <button
-                    type="button"
-                    className="btn btn-secondary"
-                    onClick={passerEnCategoriePersonneMorale}
-                    style={{ marginTop: '0.4rem', padding: '0.35rem 0.75rem', fontSize: '0.8rem', fontWeight: 700, borderRadius: '6px', display: 'block' }}
-                  >
-                    Passer en « {categoriePersonneMorale.libelle} »
-                  </button>
-                </div>
-              )}
-              {champBns({ marginTop: '0.75rem' })}
+              {avertissementSociete}
             </div>
 
             <div className="form-group">
@@ -5985,35 +6007,25 @@ export const NewAutoQuotePage = () => {
             </div>
           </div>
 
-          {nsia.actif && typeContrat !== 'FLOTTE' && <div style={{ marginBottom: '1.25rem' }}><EtatCotationNsia nsia={nsia} /></div>}
+          {/* Civilité exigée par NSIA : demandée ici, avec le souscripteur, plutôt qu'au décompte */}
+          {nsia.actif && nsia.civiliteManquante && typeContrat !== 'FLOTTE' && <div style={{ marginBottom: '1.25rem' }}><EtatCotationNsia nsia={nsia} /></div>}
 
-          {/* Boutons Précédent & Valider le devis */}
+          {/* Premier écran : Suivant (Contrat), le client affiché devient le souscripteur retenu */}
           <div style={{ display: 'flex', gap: '1rem', alignItems: 'center' }}>
             <button
               type="button"
-              className="btn btn-link"
-              onClick={() => setStep(3)}
-              style={{ color: '#ef4444', fontWeight: 600, padding: 0 }}
-            >
-              ← Précédent
-            </button>
-            <button
-              type="button"
               className="btn btn-primary"
-              onClick={handleFinalSubmit}
-              style={{
-                padding: '0.75rem 2.5rem',
-                fontWeight: 800,
-                borderRadius: '8px',
-                background: '#2563eb',
-                boxShadow: '0 4px 14px rgba(37, 99, 235, 0.4)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: '0.5rem',
+              onClick={() => {
+                if (!clients.some((c) => String(c.id) === String(souscripteurId))) {
+                  toastError('Choisissez le souscripteur dans la liste des clients.');
+                  return;
+                }
+                setSouscripteurChoisi(true);
+                setStep(1);
               }}
+              style={{ padding: '0.65rem 1.75rem', fontWeight: 700, borderRadius: '8px', background: '#2563eb' }}
             >
-              <CheckCircle2 size={18} />
-              Enregistrer le Devis
+              Suivant →
             </button>
           </div>
         </div>

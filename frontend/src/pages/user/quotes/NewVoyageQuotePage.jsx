@@ -15,7 +15,7 @@ import {
   AlertTriangle, Loader2, CalendarDays, MapPin,
 } from 'lucide-react';
 import { arrondirMontant, compagnieParDefaut, parametre } from '../../../utils/parametrage';
-import { PanneauCotationVoyageNsia, useCotationVoyageNsia } from './nsia/CotationVoyageNsia';
+import { ComplementVoyageurNsia, PanneauCotationVoyageNsia, useCotationVoyageNsia } from './nsia/CotationVoyageNsia';
 
 // Parcours de production Voyage d'URANUS (Contrat, Offre, Souscripteur/Assuré), réorganisé en étapes.
 // Listes, offres, garanties et primes viennent de la base : tarifvoyage, payszone, offrevoyage,
@@ -791,6 +791,8 @@ export const NewVoyageQuotePage = () => {
             <>
               <h2 style={styles.titreCarte}><ShieldCheck size={18} style={{ color: 'var(--primary-500)' }} /> Offre, garanties & prime</h2>
               <PanneauCotationVoyageNsia nsia={nsia} />
+              <ComplementVoyageurNsia nsia={nsia} voyageur={assureDifferent && assureChoisi ? assureChoisi : souscripteur}
+                onMisAJour={(p) => (assureDifferent && assureChoisi ? setAssureChoisi(p) : setSouscripteur(p))} />
               <div style={styles.grille}>
                 <Champ label="Offre" requis erreur={erreurs.offre}>
                   <select className="form-control" value={offre} onChange={(e) => setOffre(Number(e.target.value))} disabled={!offres.length} style={{ fontWeight: 700 }}>

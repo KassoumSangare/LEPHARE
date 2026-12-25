@@ -3,6 +3,7 @@ import { useLocation } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, PlugZap, RefreshCw } from 'lucide-react';
 import { configRefApi, customerApi, nsiaApi } from '../../../../api/endpoints';
 import { MontantSaisi } from '../../../../components/common/MontantSaisi';
+import { StatusBadge } from '../../../../components/common/StatusBadge';
 import { estSaisieReprise } from '../../../../utils/navigationDevis';
 import { qualitesSelonPersonne } from '../../../../utils/clientUtils';
 
@@ -321,6 +322,8 @@ export const useCotationNsia = ({
   }, [qualites, idclient]);
 
   return {
+    // Recette ou production : badge du panneau (la cotation garde l'environnement où elle a été faite)
+    environnement: cotation?.environnement || preparation?.environnement || '',
     actif, applicable, preparation, offres, offre, offreNsia, champs: champsAChoisir, choix, garanties, cotation, etat, enCours, attente,
     active, montants, bloquant, panne, manquants, idclient, civiliteManquante, qualites, civilite, enregistrerCivilite,
     baremeOreole: Math.round(Number(baremeOreole) || 0) || null, dateEffetPassee,
@@ -367,8 +370,13 @@ const ChoixCivilite = ({ nsia }) => (
   </select>
 );
 
+// Retour à l'écran Client quand le prix NSIA attend le souscripteur
+export const BoutonClient = ({ onChoisirClient }) => (onChoisirClient ? (
+  <button type="button" className="btn btn-secondary" onClick={onChoisirClient} style={{ whiteSpace: 'nowrap' }}>Choisir le souscripteur</button>
+) : null);
+
 /** État de la cotation NSIA : appliquée, en cours, à compléter, refusée ou passerelle en panne (barème OREOLE). */
-export const EtatCotationNsia = ({ nsia }) => {
+export const EtatCotationNsia = ({ nsia, onChoisirClient }) => {
   if (!nsia?.actif) return null;
   const { cotation, active, attente, panne, bloquant, applicable, idclient } = nsia;
   const recoter = applicable && idclient && !nsia.enCours && !nsia.dateEffetPassee && (
@@ -405,21 +413,22 @@ export const EtatCotationNsia = ({ nsia }) => {
     );
   }
   if (!idclient) {
-    return <Bandeau ton="neutre" icone={PlugZap} titre="Prix NSIA demandé dès que le souscripteur est choisi." />;
+    return <Bandeau ton="neutre" icone={PlugZap} titre="Prix NSIA demandé dès que le souscripteur est choisi." action={<BoutonClient onChoisirClient={onChoisirClient} />} />;
   }
   return null;
 };
 
 /** Choix propres à NSIA (offre, garanties d'une combinaison libre, modèle, options) et état de la cotation. */
-export const PanneauCotationNsia = ({ nsia }) => {
+export const PanneauCotationNsia = ({ nsia, onChoisirClient }) => {
   if (!nsia?.actif) return null;
   const { applicable, offres, offre, offreNsia, champs, choix, garanties } = nsia;
   return (
     <div className="glass-panel" style={{ padding: '1rem 1.1rem', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: '0.85rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 800, color: '#2563eb', textTransform: 'uppercase', fontSize: '0.85rem', letterSpacing: '0.04em' }}>
         <PlugZap size={16} /> Cotation NSIA
+        {nsia.environnement === 'recette' && <StatusBadge label="Recette" color="amber" />}
       </div>
-      <EtatCotationNsia nsia={nsia} />
+      <EtatCotationNsia nsia={nsia} onChoisirClient={onChoisirClient} />
       {applicable && (
         <div style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(220px, 1fr))', gap: '0.75rem' }}>
           <div className="form-group" style={{ margin: 0 }}>

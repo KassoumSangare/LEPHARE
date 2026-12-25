@@ -23,7 +23,7 @@ from autorisations.permissions import DroitDeLaRoute
 from institutionnel.authentication import KnoxOrDemoTokenAuthentication
 
 from . import auto, correspondances, emission, referentiels, voyage
-from .config import ECRAN, ENVIRONNEMENTS, configuration, domaines_autorises, hote_autorise, reglage_enregistre
+from .config import ECRAN, ENVIRONNEMENTS, configuration, discordance, domaines_autorises, hote_autorise, reglage_enregistre
 from .models import EchangeNsia, ReglageNsia
 from .passerelle import ErreurNsia, NsiaBloque, etat, tester
 from .secret import chiffrer
@@ -299,6 +299,8 @@ def reglage(request):
         url = _adresse(donnees.get("url"))
     except ValueError as erreur:
         return Response({"error": str(erreur)}, status=status.HTTP_400_BAD_REQUEST)
+    if discordance(environnement, url):
+        return Response({"error": discordance(environnement, url)}, status=status.HTTP_400_BAD_REQUEST)
     identifiant = str(donnees.get("identifiant") or "").strip()
     intermediaire = str(donnees.get("intermediaire") or "").strip()
     if len(identifiant) > 150 or len(intermediaire) > 60:
@@ -344,6 +346,8 @@ def reglage(request):
 # ------------------------------------------------------------------ cotation Auto (écran du devis Auto, droits des devis)
 def _erreur_cotation(erreur):
     """Réponse d'un échec de cotation : code lu par l'écran pour basculer au barème OREOLE et le signaler."""
+    if isinstance(erreur, emission.EmissionAVerifier):
+        return Response({"error": erreur.message, "code": "a_verifier"}, status=status.HTTP_409_CONFLICT)
     if isinstance(erreur, auto.ErreurCotation):
         return Response({"error": erreur.message, "code": "donnees", "champs": erreur.champs}, status=status.HTTP_400_BAD_REQUEST)
     if isinstance(erreur, NsiaBloque):
@@ -529,17 +533,25 @@ def emission_saisie(request, iddevis):
 @permission_classes(REGLAGE)
 @installee
 def emission_emettre(request, iddevis):
-    """Police NSIA d'un contrat confirmé sans elle (passerelle en panne ou émission fermée à la confirmation)."""
+    """Police NSIA d'un contrat confirmé sans elle (passerelle en panne ou émission fermée à la confirmation). Demande
+    précédente restée sans réponse sûre (Auto) : renvoyée seulement avec « verifiee » (l'utilisateur a vérifié auprès de
+    NSIA que la police n'existe pas), inscrit au journal d'audit."""
     if _devis_confirme(iddevis) is not True:
         return Response({"error": "La police NSIA s'émet à la confirmation du devis."}, status=status.HTTP_400_BAD_REQUEST)
     if not emission.ouverte():
         return Response({"error": "L'émission de polices chez NSIA n'est pas ouverte sur ce serveur.", "code": "bloque"},
                         status=status.HTTP_409_CONFLICT)
+    verifiee = str(request.data.get("verifiee") or "").lower() in ("1", "true", "oui")
     try:
-        cotation = emission.emettre(iddevis, utilisateur=request.user, apres_confirmation=True)
+        cotation = emission.emettre(iddevis, utilisateur=request.user, apres_confirmation=True, verifiee=verifiee)
     except (auto.ErreurCotation, ErreurNsia) as erreur:
+        if verifiee:
+            completer_audit(request, description="Police NSIA renvoyée après vérification auprès de NSIA (échec)",
+                            objet_type="devis", objet_id=str(iddevis))
         return _erreur_cotation(erreur)
     if cotation is None:
         return Response({"error": "Ce devis n'a pas été coté par NSIA."}, status=status.HTTP_400_BAD_REQUEST)
-    completer_audit(request, description="Police NSIA émise depuis la fiche du contrat", objet_type="devis", objet_id=str(iddevis))
+    completer_audit(request, description=("Police NSIA émise depuis la fiche du contrat, après vérification auprès de NSIA"
+                                          if verifiee else "Police NSIA émise depuis la fiche du contrat"),
+                    objet_type="devis", objet_id=str(iddevis))
     return Response(emission.etat(iddevis))

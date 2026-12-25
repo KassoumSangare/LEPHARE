@@ -47,7 +47,7 @@ const ChampEmission = ({ champ, valeur, fichier, onValeur, onFichier }) => {
 // Champs montrés : ceux exigés par NSIA et ceux déjà saisis à l'émission ; les autres sont repris de la fiche et du devis
 const aMontrer = (champ) => champ.obligatoire || champ.source === 'saisie';
 
-const FenetreEmission = ({ iddevis, message, etatInitial, onTermine }) => {
+const FenetreEmission = ({ iddevis, message, etatInitial, onTermine, libelleValider }) => {
   const [ouvert, setOuvert] = useState(true);
   const [etat, setEtat] = useState(etatInitial);
   const [client, setClient] = useState({});
@@ -131,7 +131,7 @@ const FenetreEmission = ({ iddevis, message, etatInitial, onTermine }) => {
         <div style={{ display: 'flex', justifyContent: 'flex-end', gap: '0.5rem', flexWrap: 'wrap' }}>
           <button type="button" className="btn btn-secondary" onClick={() => fermer(false)} disabled={enCours}>Annuler</button>
           <button type="button" className="btn btn-primary" onClick={valider} disabled={enCours} style={{ display: 'flex', alignItems: 'center', gap: '0.4rem' }}>
-            {enCours ? <Loader2 size={16} className="spin" /> : <PlugZap size={16} />} Enregistrer et confirmer
+            {enCours ? <Loader2 size={16} className="spin" /> : <PlugZap size={16} />} {libelleValider || 'Enregistrer et confirmer'}
           </button>
         </div>
       </div>
@@ -143,8 +143,9 @@ const FenetreEmission = ({ iddevis, message, etatInitial, onTermine }) => {
  * Fenêtre d'émission NSIA ouverte quand la confirmation d'un devis s'arrête sur des données exigées par NSIA (réponse
  * code « nsia_emission »). Rend true si la saisie est complète (la confirmation peut être relancée), false sinon. Rien
  * n'est ouvert pour un devis sans champ à saisir ici (Voyage, cotation à refaire) : le message de la confirmation suffit.
+ * Aussi ouverte depuis la fiche du devis, avant la confirmation (libelleValider : « Enregistrer »).
  */
-export const completerEmissionNsia = async (iddevis, corps) => {
+export const completerEmissionNsia = async (iddevis, corps, { libelleValider } = {}) => {
   let etat;
   try {
     etat = await nsiaApi.etatEmission(iddevis);
@@ -159,7 +160,7 @@ export const completerEmissionNsia = async (iddevis, corps) => {
     document.body.append(hote);
     const racine = createRoot(hote);
     racine.render(
-      <FenetreEmission iddevis={iddevis} message={corps?.error || corps?.OutputMessage} etatInitial={etat}
+      <FenetreEmission iddevis={iddevis} message={corps?.error || corps?.OutputMessage} etatInitial={etat} libelleValider={libelleValider}
         onTermine={(ok) => { racine.unmount(); hote.remove(); resolve(ok); }} />,
     );
   });

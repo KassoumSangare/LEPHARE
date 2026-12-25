@@ -3,9 +3,10 @@ import { useLocation } from 'react-router-dom';
 import { AlertTriangle, CheckCircle2, PlugZap, RefreshCw, SlidersHorizontal } from 'lucide-react';
 import { nsiaApi } from '../../../../api/endpoints';
 import { MontantSaisi } from '../../../../components/common/MontantSaisi';
+import { StatusBadge } from '../../../../components/common/StatusBadge';
 import { estSaisieReprise } from '../../../../utils/navigationDevis';
 import {
-  Bandeau, CATEGORIES_NSIA, DATE_EFFET_PASSEE, aujourdhuiIso, choixDeLePhare, etatErreur, montantFr, suggererModele,
+  Bandeau, BoutonClient, CATEGORIES_NSIA, DATE_EFFET_PASSEE, aujourdhuiIso, choixDeLePhare, etatErreur, montantFr, suggererModele,
   suggererOffre, valeurParDefaut,
 } from './CotationNsia';
 
@@ -178,6 +179,8 @@ export const useCotationFlotteNsia = ({ concerne, idclient, iddevis, vehicules, 
   }, [active, cotation]);
 
   return {
+    environnement: cotation?.environnement
+      || Object.values(preparations).find((p) => p?.environnement)?.environnement || '',
     actif, applicable, lignes, cotation, etat, enCours, attente, active, montants, bloquant, panne, prixVehicule, idclient,
     choisirOffre: (cle, code) => { setOffresChoisies((avant) => ({ ...avant, [cle]: code })); },
     choisir: (cle, variable, valeur) => setChoixSaisis((avant) => ({ ...avant, [cle]: { ...(avant[cle] || {}), [variable]: valeur } })),
@@ -204,7 +207,7 @@ const ChampNsia = ({ champ, valeur, onChange }) => (
 );
 
 /** État de la cotation NSIA de la flotte. */
-const EtatCotationFlotteNsia = ({ nsia }) => {
+const EtatCotationFlotteNsia = ({ nsia, onChoisirClient }) => {
   const { cotation, active, attente, panne, bloquant, applicable } = nsia;
   const recoter = !nsia.enCours && (
     <button type="button" className="btn btn-secondary" onClick={nsia.recoter} style={{ display: 'flex', alignItems: 'center', gap: '0.35rem' }}>
@@ -222,12 +225,12 @@ const EtatCotationFlotteNsia = ({ nsia }) => {
       </Bandeau>
     );
   }
-  if (!nsia.idclient) return <Bandeau ton="neutre" icone={PlugZap} titre="Prix NSIA demandé dès que le souscripteur est choisi." />;
+  if (!nsia.idclient) return <Bandeau ton="neutre" icone={PlugZap} titre="Prix NSIA demandé dès que le souscripteur est choisi." action={<BoutonClient onChoisirClient={onChoisirClient} />} />;
   return null;
 };
 
 /** Offre, modèle et options NSIA de chaque véhicule de la flotte, et prix NSIA rendus. */
-export const PanneauCotationFlotteNsia = ({ nsia }) => {
+export const PanneauCotationFlotteNsia = ({ nsia, onChoisirClient }) => {
   const [ouvert, setOuvert] = useState(null);
   if (!nsia?.actif) return null;
   const { lignes, applicable, prixVehicule } = nsia;
@@ -236,8 +239,9 @@ export const PanneauCotationFlotteNsia = ({ nsia }) => {
     <div className="glass-panel" style={{ padding: '1rem 1.1rem', borderRadius: 12, display: 'flex', flexDirection: 'column', gap: '0.85rem', marginBottom: '1.25rem' }}>
       <div style={{ display: 'flex', alignItems: 'center', gap: '0.5rem', fontWeight: 800, color: '#2563eb', textTransform: 'uppercase', fontSize: '0.85rem', letterSpacing: '0.04em' }}>
         <PlugZap size={16} /> Cotation NSIA de la flotte
+        {nsia.environnement === 'recette' && <StatusBadge label="Recette" color="amber" />}
       </div>
-      <EtatCotationFlotteNsia nsia={nsia} />
+      <EtatCotationFlotteNsia nsia={nsia} onChoisirClient={onChoisirClient} />
       {applicable && lignes.length > 0 && (
         <div style={{ overflowX: 'auto', border: '1px solid var(--border-subtle)', borderRadius: 8 }}>
           <table style={{ width: '100%', borderCollapse: 'collapse', fontSize: '0.84rem' }}>

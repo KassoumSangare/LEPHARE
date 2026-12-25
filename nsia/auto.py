@@ -131,7 +131,7 @@ def _client_oreole(idclient):
         raise ErreurCotation("Client introuvable.")
     nom, prenoms, mobile, telephone, idqualite, qualite, code_qualite, type_personne, particulier = ligne
     # Personne morale : qualité de type entreprise, ou fiche marquée entreprise (même règle que l'écran, « F » ou « 0 »)
-    return {"nom": _texte(nom), "prenoms": _texte(prenoms), "mobile": _texte(mobile) or _texte(telephone),
+    return {"nom": _texte(nom), "prenoms": _texte(prenoms), "mobile": _texte(mobile) if _mobile(mobile) else _texte(telephone),
             "idqualite": idqualite, "qualite": _texte(qualite), "code_qualite": _texte(code_qualite),
             "morale": type_personne == 2 or _texte(particulier) in ("F", "0")}
 
@@ -144,10 +144,17 @@ def type_client(idclient):
 
 
 def _mobile(numero):
-    chiffres = re.sub(r"\D", "", numero or "")
-    if len(chiffres) > 10 and chiffres.startswith("225"):
-        chiffres = chiffres[3:]
-    return chiffres
+    """Premier numéro de la fiche (certaines en ont plusieurs : « 07… / 05… »), en chiffres, sans l'indicatif 225 (format
+    local accepté en recette le 2026-12-25 : 0700000000). Aucun numéro d'au moins 8 chiffres : vide."""
+    for morceau in re.split(r"[/;,]|\bet\b|\bou\b", _texte(numero), flags=re.IGNORECASE):
+        chiffres = re.sub(r"\D", "", morceau)
+        if chiffres.startswith("00"):
+            chiffres = chiffres[2:]
+        if len(chiffres) > 10 and chiffres.startswith("225"):
+            chiffres = chiffres[3:]
+        if len(chiffres) >= 8:
+            return chiffres
+    return ""
 
 
 def _code(liste, valeur_oreole, libelle, code_oreole, champ):
@@ -444,6 +451,22 @@ def _identifiants(reprise):
     return {}
 
 
+def avec_libelles(message, corps, mode):
+    """Refus de NSIA par champ (« pieceIdentite : Pièce d'identité requise ») avec les libellés du formulaire NSIA de la
+    cotation ou de l'émission (« « PIÈCE D'IDENTITÉ » : Pièce d'identité requise »)."""
+    libelles = {}
+    client = corps.get("client") or {}
+    type_client = "particulier" if _texte(client.get("typeClient")).upper() == "PARTICULIER" else "entreprise"
+    for risque in corps.get("risques") or []:
+        formulaire = referentiels.formulaire(corps.get("produit"), risque.get("categorie"), type_client, mode) or {}
+        libelles.update({c.get("champ"): c.get("libelle") for c in formulaire.get("client") or [] if c.get("champ")})
+        libelles.update({c.get("variable"): c.get("libelle") for c in formulaire.get("risque") or [] if c.get("variable")})
+    for nom, libelle in sorted(libelles.items(), key=lambda paire: -len(paire[0])):
+        if _texte(libelle):
+            message = re.sub(rf"(?<![\w«]){re.escape(nom)}(?=\s*:)", lambda _, texte=_texte(libelle): f"« {texte} »", message)
+    return message
+
+
 def coter(donnees, utilisateur=None):
     """Demande le prix à NSIA (création ou modification du devis NSIA) et garde la cotation. Un devis flotte envoie tous
     ses véhicules dans la même cotation (un risque par véhicule, chacun avec sa catégorie, son offre et ses options) ;
@@ -507,8 +530,12 @@ def coter(donnees, utilisateur=None):
     if cfg.intermediaire:
         corps["intermediaire"] = cfg.intermediaire
 
-    reponse = passerelle.appeler("auto.cotation", "POST", "/api/produit/cotation", corps=corps, ecriture=True,
-                                 objet="devis", idobjet=iddevis, utilisateur=utilisateur)
+    try:
+        reponse = passerelle.appeler("auto.cotation", "POST", "/api/produit/cotation", corps=corps, ecriture=True,
+                                     objet="devis", idobjet=iddevis, utilisateur=utilisateur)
+    except passerelle.NsiaRefus as erreur:
+        erreur.message = avec_libelles(erreur.message, corps, "cotation")
+        raise
     data = reponse.data or {}
     if not data.get("police"):
         raise passerelle.NsiaIndisponible("NSIA n'a pas rendu de numéro de devis.", echange=reponse.echange)

@@ -26,8 +26,12 @@ Le mot de passe n'est jamais renvoyé à l'écran, ni écrit au journal des éch
 """
 
 import logging
+import re
 from dataclasses import dataclass, replace
 from urllib.parse import urlparse
+
+from urllib3.exceptions import LocationParseError
+from urllib3.util import parse_url
 
 from django.conf import settings
 
@@ -98,22 +102,49 @@ class ConfigurationNsia:
         }
 
 
+_NOM_DE_DOMAINE = re.compile(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)+")
+
+
 def domaines_autorises():
     valeur = str(getattr(settings, "NSIA_DOMAINES", "") or "nsiaholdingassurances.com")
     return [d.strip().strip(".").lower() for d in valeur.split(",") if d.strip().strip(".")]
 
 
 def hote_autorise(url):
-    """Adresse https d'un domaine NSIA autorisé, sans identifiant ni mot de passe dans l'adresse."""
+    """Adresse https d'un domaine NSIA autorisé, sans identifiant ni mot de passe dans l'adresse. L'hôte est relu par
+    l'analyseur qui envoie la requête (urllib3, sous requests) : une adresse que les deux lisent différemment (barre
+    oblique inverse, espace, caractère de contrôle) ou un hôte qui n'est pas un nom de domaine strict est refusé."""
+    url = str(url or "")
+    if "\\" in url or any(c.isspace() or ord(c) < 32 or ord(c) == 127 for c in url):
+        return False
     try:
-        morceaux = urlparse(str(url or ""))
+        morceaux = urlparse(url)
         hote = (morceaux.hostname or "").rstrip(".").lower()
         morceaux.port  # port invalide : ValueError
-    except ValueError:
+        hote_envoi = (parse_url(url).host or "").rstrip(".").lower()
+    except (ValueError, LocationParseError):
         return False
-    if morceaux.scheme != "https" or not hote or morceaux.username or morceaux.password:
+    if morceaux.scheme != "https" or morceaux.username or morceaux.password:
+        return False
+    if hote != hote_envoi or not _NOM_DE_DOMAINE.fullmatch(hote):
         return False
     return any(hote == d or hote.endswith("." + d) for d in domaines_autorises())
+
+
+# Préfixe de l'adresse de chaque environnement dans la documentation NSIA (guide de démarrage : recette
+# apitest.nsiaholdingassurances.com, production apiprod.nsiaholdingassurances.com)
+PREFIXES_ENVIRONNEMENT = {"recette": "apitest.", "production": "apiprod."}
+
+
+def discordance(environnement, url):
+    """Message si l'adresse est celle de l'autre environnement de NSIA (recette réglée sur l'adresse de production, ou
+    l'inverse) : l'écran dirait « Recette » pendant que les données partent en production. Adresse inconnue : rien."""
+    hote = (urlparse(str(url or "")).hostname or "").lower()
+    autre = next((nom for nom, prefixe in PREFIXES_ENVIRONNEMENT.items() if nom != environnement and hote.startswith(prefixe)), "")
+    if not autre:
+        return ""
+    return (f"L'adresse réglée est celle de la {autre} de NSIA alors que l'environnement choisi est la {environnement} : "
+            "corrigez l'un ou l'autre (Administration > Passerelle NSIA > Accès à NSIA).")
 
 
 def reglage_enregistre():

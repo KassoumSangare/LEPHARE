@@ -2918,7 +2918,8 @@ export const nsiaApi = {
     Object.entries(fichiers).forEach(([cle, fichier]) => { if (fichier) formulaire.append(cle, fichier); });
     return (await apiClient.post(`/nsia/emission/${Number(iddevis)}/saisie/`, formulaire, { timeout: 120000 })).data;
   },
-  emettre: async (iddevis) => (await apiClient.post(`/nsia/emission/${Number(iddevis)}/emettre/`, {}, { timeout: 120000, sansSignalement: true })).data,
+  // verifiee : demande précédente restée sans réponse sûre, l'utilisateur a vérifié auprès de NSIA que la police n'existe pas
+  emettre: async (iddevis, verifiee = false) => (await apiClient.post(`/nsia/emission/${Number(iddevis)}/emettre/`, verifiee ? { verifiee: true } : {}, { timeout: 120000, sansSignalement: true })).data,
 };
 
 /* =========================================================================

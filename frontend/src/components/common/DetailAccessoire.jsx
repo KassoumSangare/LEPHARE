@@ -61,7 +61,10 @@ export const DetailAccessoire = ({ detail, retenu, style }) => {
       <button type="button" className="da-bouton" style={style} onClick={() => setOuvert(true)} title="Détail de l'accessoire" aria-label="Détail de l'accessoire">
         <Receipt size={13} /> Détail
       </button>
-      <Modal isOpen={ouvert} onClose={() => setOuvert(false)} title="Accessoire" subtitle={[detail.Bareme, detail.DateEffetBareme && `à compter du ${dateFr(detail.DateEffetBareme)}`].filter(Boolean).join(', ')} maxWidth="440px">
+      {/* Phrase neutre, jamais le libellé interne du barème (validation, source) saisi dans l'administration */}
+      <Modal isOpen={ouvert} onClose={() => setOuvert(false)} title="Accessoire"
+        subtitle={detail.DateEffetBareme ? `Barème d'accessoires de la compagnie en vigueur depuis le ${dateFr(detail.DateEffetBareme)}` : "Barème d'accessoires de la compagnie"}
+        maxWidth="440px">
         <dl className="da-detail">
           {lignes.map(([libelle, valeur]) => <div key={libelle}><dt>{libelle}</dt><dd>{valeur}</dd></div>)}
           <div className="da-total"><dt>Résultat</dt><dd>{montant(detail.Total)}</dd></div>
